@@ -16,7 +16,11 @@ import {
 	parseWorktreeDeleteRequest,
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
-import { saveWorkspaceState, WorkspaceStateConflictError } from "../state/workspace-state";
+import {
+	invalidateGitRepositoryInfoCache,
+	saveWorkspaceState,
+	WorkspaceStateConflictError,
+} from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import {
 	createEmptyWorkspaceChangesResponse,
@@ -237,6 +241,7 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 					branch: body.branch,
 				});
 				if (response.ok) {
+					invalidateGitRepositoryInfoCache(workspaceScope.workspacePath);
 					void deps.broadcastRuntimeWorkspaceStateUpdated(
 						workspaceScope.workspaceId,
 						workspaceScope.workspacePath,

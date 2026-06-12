@@ -9,9 +9,9 @@ import type {
 } from "../core/api-contract";
 import { parseDirectoryListRequest, parseProjectAddRequest, parseProjectRemoveRequest } from "../core/api-validation";
 import {
+	findWorkspaceIndexEntryById,
 	listWorkspaceIndexEntries,
 	loadWorkspaceContext,
-	loadWorkspaceContextById,
 	loadWorkspaceState,
 	removeWorkspaceIndexEntry,
 	removeWorkspaceStateFiles,
@@ -71,10 +71,10 @@ export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeT
 		},
 		addProject: async (preferredWorkspaceId, input) => {
 			const body = parseProjectAddRequest(input);
-			const preferredWorkspaceContext = preferredWorkspaceId
-				? await loadWorkspaceContextById(preferredWorkspaceId)
+			const preferredWorkspaceEntry = preferredWorkspaceId
+				? await findWorkspaceIndexEntryById(preferredWorkspaceId)
 				: null;
-			const resolveBasePath = preferredWorkspaceContext?.repoPath ?? deps.getActiveWorkspacePath() ?? process.cwd();
+			const resolveBasePath = preferredWorkspaceEntry?.repoPath ?? deps.getActiveWorkspacePath() ?? process.cwd();
 			try {
 				let projectPath: string;
 				if (body.gitUrl) {

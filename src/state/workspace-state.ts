@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -16,9 +15,9 @@ import {
 	runtimeTaskSessionSummarySchema,
 	runtimeWorkspaceStateSaveRequestSchema,
 } from "../core/api-contract";
-import { createGitProcessEnv } from "../core/git-process-env";
 import { updateTaskDependencies } from "../core/task-board-mutations";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
+import { runGit } from "../workspace/git-utils";
 
 const RUNTIME_HOME_PARENT_DIR = ".cline";
 const RUNTIME_HOME_DIR = "kanban";
@@ -424,32 +423,26 @@ function findWorkspaceEntry(index: WorkspaceIndexFile, repoPath: string): Worksp
 	return entry;
 }
 
-function runGitCapture(cwd: string, args: string[]): string | null {
-	const result = spawnSync("git", args, {
-		cwd,
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "ignore"],
-		env: createGitProcessEnv(),
-	});
-	if (result.status !== 0 || typeof result.stdout !== "string") {
+async function runGitCapture(cwd: string, args: string[]): Promise<string | null> {
+	const result = await runGit(cwd, args);
+	if (!result.ok) {
 		return null;
 	}
-	const value = result.stdout.trim();
-	return value.length > 0 ? value : null;
+	return result.stdout.length > 0 ? result.stdout : null;
 }
 
-function detectGitRoot(cwd: string): string | null {
-	return runGitCapture(cwd, ["rev-parse", "--show-toplevel"]);
+async function detectGitRoot(cwd: string): Promise<string | null> {
+	return await runGitCapture(cwd, ["rev-parse", "--show-toplevel"]);
 }
 
-function detectGitCurrentBranch(repoPath: string): string | null {
-	return runGitCapture(repoPath, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+async function detectGitCurrentBranch(repoPath: string): Promise<string | null> {
+	return await runGitCapture(repoPath, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
 }
 
-function detectGitBranches(repoPath: string): string[] {
+async function detectGitBranches(repoPath: string): Promise<string[]> {
 	// TODO: support showing remote branches again once worktree creation can safely fetch/pull
 	// and resolve missing local tracking branches automatically.
-	const output = runGitCapture(repoPath, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+	const output = await runGitCapture(repoPath, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
 	if (!output) {
 		return [];
 	}
@@ -465,13 +458,18 @@ function detectGitBranches(repoPath: string): string[] {
 	return Array.from(unique).sort((left, right) => left.localeCompare(right));
 }
 
-function detectGitDefaultBranch(repoPath: string, branches: string[]): string | null {
-	const remoteHead = runGitCapture(repoPath, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
-	if (remoteHead) {
-		const normalized = remoteHead.startsWith("origin/") ? remoteHead.slice("origin/".length) : remoteHead;
-		if (normalized) {
-			return normalized;
-		}
+async function detectGitRemoteHeadBranch(repoPath: string): Promise<string | null> {
+	const remoteHead = await runGitCapture(repoPath, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+	if (!remoteHead) {
+		return null;
+	}
+	const normalized = remoteHead.startsWith("origin/") ? remoteHead.slice("origin/".length) : remoteHead;
+	return normalized || null;
+}
+
+function pickGitDefaultBranch(remoteHeadBranch: string | null, branches: string[]): string | null {
+	if (remoteHeadBranch) {
+		return remoteHeadBranch;
 	}
 	if (branches.includes("main")) {
 		return "main";
@@ -482,16 +480,19 @@ function detectGitDefaultBranch(repoPath: string, branches: string[]): string | 
 	return branches[0] ?? null;
 }
 
-function detectGitRepositoryInfo(repoPath: string): RuntimeGitRepositoryInfo {
-	const gitRoot = detectGitRoot(repoPath);
+async function detectGitRepositoryInfo(repoPath: string): Promise<RuntimeGitRepositoryInfo> {
+	const [gitRoot, currentBranch, branches, remoteHeadBranch] = await Promise.all([
+		detectGitRoot(repoPath),
+		detectGitCurrentBranch(repoPath),
+		detectGitBranches(repoPath),
+		detectGitRemoteHeadBranch(repoPath),
+	]);
 	if (!gitRoot) {
 		throw new Error(`No git repository detected at ${repoPath}`);
 	}
 
-	const currentBranch = detectGitCurrentBranch(repoPath);
-	const branches = detectGitBranches(repoPath);
 	const orderedBranches = currentBranch && !branches.includes(currentBranch) ? [currentBranch, ...branches] : branches;
-	const defaultBranch = detectGitDefaultBranch(repoPath, orderedBranches);
+	const defaultBranch = pickGitDefaultBranch(remoteHeadBranch, orderedBranches);
 
 	return {
 		currentBranch,
@@ -500,8 +501,71 @@ function detectGitRepositoryInfo(repoPath: string): RuntimeGitRepositoryInfo {
 	};
 }
 
+// The cwd→repo-root mapping and the repoPath→workspace-entry mapping are static
+// for a running server, so they are cached indefinitely (workspace removal
+// invalidates them). Branch info changes as agents work, so it is refreshed
+// with a short TTL and can be invalidated explicitly (e.g. after a checkout).
+const GIT_REPOSITORY_INFO_TTL_MS = 5_000;
+
+interface CachedGitRepositoryInfo {
+	info: RuntimeGitRepositoryInfo;
+	fetchedAt: number;
+}
+
+const repoPathByResolvedCwd = new Map<string, string>();
+const workspaceEntryByRepoPath = new Map<string, WorkspaceIndexEntry>();
+const gitRepositoryInfoByRepoPath = new Map<string, CachedGitRepositoryInfo>();
+const gitRepositoryInfoRefreshByRepoPath = new Map<string, Promise<RuntimeGitRepositoryInfo>>();
+
+async function getGitRepositoryInfo(repoPath: string): Promise<RuntimeGitRepositoryInfo> {
+	const cached = gitRepositoryInfoByRepoPath.get(repoPath);
+	if (cached && Date.now() - cached.fetchedAt < GIT_REPOSITORY_INFO_TTL_MS) {
+		return cached.info;
+	}
+	const inFlightRefresh = gitRepositoryInfoRefreshByRepoPath.get(repoPath);
+	if (inFlightRefresh) {
+		return await inFlightRefresh;
+	}
+	const refresh = (async () => {
+		const info = await detectGitRepositoryInfo(repoPath);
+		gitRepositoryInfoByRepoPath.set(repoPath, {
+			info,
+			fetchedAt: Date.now(),
+		});
+		return info;
+	})().finally(() => {
+		gitRepositoryInfoRefreshByRepoPath.delete(repoPath);
+	});
+	gitRepositoryInfoRefreshByRepoPath.set(repoPath, refresh);
+	return await refresh;
+}
+
+export function invalidateGitRepositoryInfoCache(repoPath: string): void {
+	gitRepositoryInfoByRepoPath.delete(repoPath);
+}
+
+function invalidateWorkspaceContextCacheForWorkspaceId(workspaceId: string): void {
+	for (const [repoPath, entry] of workspaceEntryByRepoPath) {
+		if (entry.workspaceId === workspaceId) {
+			workspaceEntryByRepoPath.delete(repoPath);
+			gitRepositoryInfoByRepoPath.delete(repoPath);
+		}
+	}
+}
+
+export function clearWorkspaceContextCaches(): void {
+	repoPathByResolvedCwd.clear();
+	workspaceEntryByRepoPath.clear();
+	gitRepositoryInfoByRepoPath.clear();
+}
+
 async function resolveWorkspacePath(cwd: string): Promise<string> {
 	const resolvedCwd = resolve(cwd);
+	const cachedRepoPath = repoPathByResolvedCwd.get(resolvedCwd);
+	if (cachedRepoPath) {
+		return cachedRepoPath;
+	}
+
 	let canonicalCwd = resolvedCwd;
 	try {
 		canonicalCwd = await realpath(resolvedCwd);
@@ -509,17 +573,20 @@ async function resolveWorkspacePath(cwd: string): Promise<string> {
 		canonicalCwd = resolvedCwd;
 	}
 
-	const gitRoot = detectGitRoot(canonicalCwd);
+	const gitRoot = await detectGitRoot(canonicalCwd);
 	if (!gitRoot) {
 		throw new Error(`No git repository detected at ${canonicalCwd}`);
 	}
 
 	const resolvedGitRoot = resolve(gitRoot);
+	let repoPath = resolvedGitRoot;
 	try {
-		return await realpath(resolvedGitRoot);
+		repoPath = await realpath(resolvedGitRoot);
 	} catch {
-		return resolvedGitRoot;
+		repoPath = resolvedGitRoot;
 	}
+	repoPathByResolvedCwd.set(resolvedCwd, repoPath);
+	return repoPath;
 }
 
 function toWorkspaceStateResponse(
@@ -554,43 +621,66 @@ export async function loadWorkspaceContext(
 ): Promise<RuntimeWorkspaceContext> {
 	const repoPath = await resolveWorkspacePath(cwd);
 	const autoCreateIfMissing = options.autoCreateIfMissing ?? true;
+
+	const cachedEntry = workspaceEntryByRepoPath.get(repoPath);
+	if (cachedEntry) {
+		return {
+			repoPath,
+			workspaceId: cachedEntry.workspaceId,
+			statePath: getWorkspaceDirectoryPath(cachedEntry.workspaceId),
+			git: await getGitRepositoryInfo(repoPath),
+		};
+	}
+
+	let entry: WorkspaceIndexEntry;
 	if (!autoCreateIfMissing) {
 		const index = await readWorkspaceIndex();
 		const existingEntry = findWorkspaceEntry(index, repoPath);
 		if (!existingEntry) {
 			throw new Error(`Project ${repoPath} is not added to Kanban yet.`);
 		}
-		return {
-			repoPath,
-			workspaceId: existingEntry.workspaceId,
-			statePath: getWorkspaceDirectoryPath(existingEntry.workspaceId),
-			git: detectGitRepositoryInfo(repoPath),
-		};
+		entry = existingEntry;
+	} else {
+		// The lock only needs to cover the index read-modify-write; git
+		// detection reads the repository, not index state, and stays outside.
+		entry = await lockedFileSystem.withLock(getWorkspaceIndexLockRequest(), async () => {
+			let index = await readWorkspaceIndex();
+			const existingEntry = findWorkspaceEntry(index, repoPath);
+			const ensured = existingEntry
+				? { index, entry: existingEntry, changed: false }
+				: ensureWorkspaceEntry(index, repoPath);
+			index = ensured.index;
+			if (ensured.changed) {
+				await writeWorkspaceIndex(index);
+			}
+			return ensured.entry;
+		});
 	}
 
-	return await lockedFileSystem.withLock(getWorkspaceIndexLockRequest(), async () => {
-		let index = await readWorkspaceIndex();
-		const existingEntry = findWorkspaceEntry(index, repoPath);
-		const ensured = existingEntry
-			? { index, entry: existingEntry, changed: false }
-			: ensureWorkspaceEntry(index, repoPath);
-		index = ensured.index;
-		if (ensured.changed) {
-			await writeWorkspaceIndex(index);
-		}
+	const git = await getGitRepositoryInfo(repoPath);
+	workspaceEntryByRepoPath.set(repoPath, entry);
+	return {
+		repoPath,
+		workspaceId: entry.workspaceId,
+		statePath: getWorkspaceDirectoryPath(entry.workspaceId),
+		git,
+	};
+}
 
-		return {
-			repoPath,
-			workspaceId: ensured.entry.workspaceId,
-			statePath: getWorkspaceDirectoryPath(ensured.entry.workspaceId),
-			git: detectGitRepositoryInfo(repoPath),
-		};
-	});
+export async function findWorkspaceIndexEntryById(workspaceId: string): Promise<RuntimeWorkspaceIndexEntry | null> {
+	const index = await readWorkspaceIndex();
+	const entry = index.entries[workspaceId];
+	if (!entry) {
+		return null;
+	}
+	return {
+		workspaceId: entry.workspaceId,
+		repoPath: entry.repoPath,
+	};
 }
 
 export async function loadWorkspaceContextById(workspaceId: string): Promise<RuntimeWorkspaceContext | null> {
-	const index = await readWorkspaceIndex();
-	const entry = index.entries[workspaceId];
+	const entry = await findWorkspaceIndexEntryById(workspaceId);
 	if (!entry) {
 		return null;
 	}
@@ -621,6 +711,7 @@ export async function removeWorkspaceIndexEntry(workspaceId: string): Promise<bo
 		delete index.entries[workspaceId];
 		delete index.repoPathToId[entry.repoPath];
 		await writeWorkspaceIndex(index);
+		invalidateWorkspaceContextCacheForWorkspaceId(workspaceId);
 		return true;
 	});
 }

@@ -36,7 +36,7 @@ import {
 	validatePasscode,
 	validateSession,
 } from "../security/passcode-manager";
-import { loadWorkspaceContextById } from "../state/workspace-state";
+import { findWorkspaceIndexEntryById } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { createTerminalWebSocketBridge } from "../terminal/ws-server";
 import { type RuntimeTrpcContext, type RuntimeTrpcWorkspaceScope, runtimeAppRouter } from "../trpc/app-router";
@@ -123,18 +123,32 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				workspaceScope: null,
 			};
 		}
-		const requestedWorkspaceContext = await loadWorkspaceContextById(requestedWorkspaceId);
-		if (!requestedWorkspaceContext) {
+		// This runs for every tRPC request, so it must stay free of git
+		// subprocesses: prefer the in-memory registry and fall back to the
+		// async workspace index read.
+		const knownWorkspacePath = deps.workspaceRegistry.getWorkspacePathById(requestedWorkspaceId);
+		if (knownWorkspacePath) {
+			return {
+				requestedWorkspaceId,
+				workspaceScope: {
+					workspaceId: requestedWorkspaceId,
+					workspacePath: knownWorkspacePath,
+				},
+			};
+		}
+		const indexEntry = await findWorkspaceIndexEntryById(requestedWorkspaceId);
+		if (!indexEntry) {
 			return {
 				requestedWorkspaceId,
 				workspaceScope: null,
 			};
 		}
+		deps.workspaceRegistry.rememberWorkspace(indexEntry.workspaceId, indexEntry.repoPath);
 		return {
 			requestedWorkspaceId,
 			workspaceScope: {
-				workspaceId: requestedWorkspaceContext.workspaceId,
-				workspacePath: requestedWorkspaceContext.repoPath,
+				workspaceId: indexEntry.workspaceId,
+				workspacePath: indexEntry.repoPath,
 			},
 		};
 	};

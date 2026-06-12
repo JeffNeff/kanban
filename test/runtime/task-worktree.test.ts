@@ -52,7 +52,11 @@ vi.mock("../../src/workspace/task-worktree-path.js", () => ({
 	normalizeTaskIdForWorktreePath: taskWorktreePathMocks.normalizeTaskIdForWorktreePath,
 }));
 
-import { ensureTaskWorktreeIfDoesntExist, removeTaskWorktreeSetupLock } from "../../src/workspace/task-worktree";
+import {
+	ensureTaskWorktreeIfDoesntExist,
+	removeTaskWorktreeSetupLock,
+	resolveTaskCwd,
+} from "../../src/workspace/task-worktree";
 
 type ExecFileOptions = {
 	cwd?: string;
@@ -271,6 +275,40 @@ describe.sequential("task-worktree serialization", () => {
 				lockfileName: "kanban-task-worktree-setup.lock",
 			});
 			expect(maxConcurrentSubmoduleUpdates).toBe(1);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("resolves an existing task worktree path without loading the workspace context", async () => {
+		const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-resolve-");
+		try {
+			const repoPath = join(sandboxRoot, "repo");
+			const worktreesHomePath = join(sandboxRoot, "worktrees-home");
+			const worktreePath = join(worktreesHomePath, "task-a", "repo");
+			mkdirSync(worktreePath, { recursive: true });
+
+			workspaceStateMocks.getTaskWorktreesHomePath.mockReturnValue(worktreesHomePath);
+			taskWorktreePathMocks.getWorkspaceFolderLabelForWorktreePath.mockReturnValue("repo");
+			taskWorktreePathMocks.normalizeTaskIdForWorktreePath.mockImplementation((taskId: string) => taskId);
+
+			await expect(
+				resolveTaskCwd({
+					cwd: repoPath,
+					taskId: "task-a",
+					baseRef: "main",
+					ensure: false,
+				}),
+			).resolves.toBe(worktreePath);
+			await expect(
+				resolveTaskCwd({
+					cwd: repoPath,
+					taskId: "task-missing",
+					baseRef: "main",
+					ensure: false,
+				}),
+			).rejects.toThrow('Task worktree not found for task "task-missing".');
+			expect(workspaceStateMocks.loadWorkspaceContext).not.toHaveBeenCalled();
 		} finally {
 			cleanup();
 		}

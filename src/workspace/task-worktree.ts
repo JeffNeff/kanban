@@ -612,8 +612,6 @@ export async function resolveTaskCwd(options: {
 	baseRef: string;
 	ensure?: boolean;
 }): Promise<string> {
-	const context = await loadWorkspaceContext(options.cwd);
-
 	const normalizedBaseRef = options.baseRef.trim();
 	if (!normalizedBaseRef) {
 		throw new Error("Task base branch is required for task workspace resolution.");
@@ -631,7 +629,9 @@ export async function resolveTaskCwd(options: {
 		return ensured.path;
 	}
 
-	const worktreePath = getTaskWorktreePath(context.repoPath, options.taskId);
+	// Callers pass the resolved workspace repo root (workspaceScope.workspacePath),
+	// so the worktree path can be derived without re-loading the workspace context.
+	const worktreePath = getTaskWorktreePath(options.cwd, options.taskId);
 	if (await pathExists(worktreePath)) {
 		return worktreePath;
 	}
