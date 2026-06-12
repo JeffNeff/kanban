@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
@@ -11,7 +11,6 @@ import { registerHooksCommand } from "./commands/hooks";
 import { registerTaskCommand } from "./commands/task";
 import { loadGlobalRuntimeConfig, loadRuntimeConfig } from "./config/runtime-config";
 import type { RuntimeCommandRunResponse } from "./core/api-contract";
-import { createGitProcessEnv } from "./core/git-process-env";
 import {
 	installGracefulShutdownHandlers,
 	shouldSuppressImmediateDuplicateShutdownSignals,
@@ -36,6 +35,7 @@ import type { RuntimeStateHub } from "./server/runtime-state-hub";
 import { captureNodeException, flushNodeTelemetry } from "./telemetry/sentry-node.js";
 import type { TerminalSessionManager } from "./terminal/session-manager";
 import { runOnDemandUpdate } from "./update/update";
+import { checkDirectoryPresence, createGitRepositoryStatusChecker } from "./workspace/repository-presence";
 
 interface CliOptions {
 	noOpen: boolean;
@@ -227,23 +227,10 @@ async function assertPathIsDirectory(path: string): Promise<void> {
 	}
 }
 
-async function pathIsDirectory(path: string): Promise<boolean> {
-	try {
-		const info = await stat(path);
-		return info.isDirectory();
-	} catch {
-		return false;
-	}
-}
+const gitRepositoryStatusChecker = createGitRepositoryStatusChecker();
 
-function hasGitRepository(path: string): boolean {
-	const result = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
-		cwd: path,
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "ignore"],
-		env: createGitProcessEnv(),
-	});
-	return result.status === 0 && result.stdout.trim() === "true";
+async function isGitRepository(path: string): Promise<boolean> {
+	return (await gitRepositoryStatusChecker.checkGitRepositoryStatus(path)) === "repository";
 }
 
 function isAddressInUseError(error: unknown): error is NodeJS.ErrnoException {
@@ -282,7 +269,7 @@ async function canReachKanbanServer(workspaceId: string | null): Promise<boolean
 
 async function tryOpenExistingServer(options: { noOpen: boolean; shouldAutoOpenBrowser: boolean }): Promise<boolean> {
 	let workspaceId: string | null = null;
-	if (hasGitRepository(process.cwd())) {
+	if (await isGitRepository(process.cwd())) {
 		const { loadWorkspaceContext } = await import("./state/workspace-state.js");
 		const context = await loadWorkspaceContext(process.cwd());
 		workspaceId = context.workspaceId;
@@ -411,8 +398,8 @@ async function startServer(): Promise<{
 		cwd: process.cwd(),
 		loadGlobalRuntimeConfig,
 		loadRuntimeConfig,
-		hasGitRepository,
-		pathIsDirectory,
+		checkGitRepositoryStatus: gitRepositoryStatusChecker.checkGitRepositoryStatus,
+		checkDirectoryPresence,
 		onTerminalManagerReady: (workspaceId, manager) => {
 			runtimeStateHub?.trackTerminalManager(workspaceId, manager);
 		},
@@ -449,7 +436,7 @@ async function startServer(): Promise<{
 		runCommand: runScopedCommand,
 		resolveProjectInputPath,
 		assertPathIsDirectory,
-		hasGitRepository,
+		checkGitRepositoryStatus: gitRepositoryStatusChecker.checkGitRepositoryStatus,
 		disposeWorkspace: disposeTrackedWorkspace,
 		collectProjectWorktreeTaskIdsForRemoval,
 		pickDirectoryPathFromSystemDialog,

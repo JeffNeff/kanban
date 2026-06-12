@@ -35,6 +35,7 @@ export type LockRequest = FileLockRequest | DirectoryLockRequest;
 
 interface NormalizedLockRequest {
 	path: string;
+	lockfilePath: string;
 	options: LockOptions;
 	sortKey: string;
 }
@@ -44,17 +45,28 @@ export interface AtomicTextWriteOptions {
 	executable?: boolean;
 }
 
+const compromisedLockfilePaths = new Set<string>();
+
+function createDefaultOnCompromisedHandler(lockfilePath: string): NonNullable<LockOptions["onCompromised"]> {
+	return (error) => {
+		// proper-lockfile invokes onCompromised from a timer callback, where its
+		// default handler rethrows and kills the whole process. It also marks the
+		// lock as released before calling this, so there is no lockfile cleanup to
+		// do here — just record the compromise and keep the process alive.
+		compromisedLockfilePaths.add(lockfilePath);
+		const message = error instanceof Error ? error.message : String(error);
+		process.stderr.write(`[kanban] File lock compromised; continuing without it: ${lockfilePath} (${message})\n`);
+	};
+}
+
 function createLockOptions(request: LockRequest, lockfilePath: string): LockOptions {
-	const options: LockOptions = {
+	return {
 		stale: request.staleMs ?? DEFAULT_LOCK_STALE_MS,
 		retries: request.retries ?? DEFAULT_LOCK_RETRIES,
 		realpath: false,
 		lockfilePath,
+		onCompromised: request.onCompromised ?? createDefaultOnCompromisedHandler(lockfilePath),
 	};
-	if (typeof request.onCompromised === "function") {
-		options.onCompromised = request.onCompromised;
-	}
-	return options;
 }
 
 async function readFileIfExists(path: string): Promise<string | null> {
@@ -75,6 +87,7 @@ export class LockedFileSystem {
 			const lockfilePath = request.lockfilePath ?? join(request.path, request.lockfileName ?? ".lock");
 			return {
 				path: request.path,
+				lockfilePath,
 				options: createLockOptions(request, lockfilePath),
 				sortKey: lockfilePath,
 			};
@@ -84,6 +97,7 @@ export class LockedFileSystem {
 		const lockfilePath = request.lockfilePath ?? `${request.path}.lock`;
 		return {
 			path: request.path,
+			lockfilePath,
 			options: createLockOptions(request, lockfilePath),
 			sortKey: lockfilePath,
 		};
@@ -100,15 +114,29 @@ export class LockedFileSystem {
 		const orderedRequests = normalizedRequests
 			.slice()
 			.sort((left, right) => left.sortKey.localeCompare(right.sortKey));
-		const releases: Array<() => Promise<void>> = [];
+		const heldLocks: Array<{ lockfilePath: string; release: () => Promise<void> }> = [];
 		try {
 			for (const request of orderedRequests) {
-				releases.push(await lockfile.lock(request.path, request.options));
+				heldLocks.push({
+					lockfilePath: request.lockfilePath,
+					release: await lockfile.lock(request.path, request.options),
+				});
 			}
 			return await operation();
 		} finally {
-			for (const release of releases.reverse()) {
-				await release();
+			for (const heldLock of heldLocks.reverse()) {
+				try {
+					await heldLock.release();
+				} catch (error) {
+					// A compromised lock is already marked released by proper-lockfile,
+					// so releasing it rejects with ERELEASED. Release failures must not
+					// mask the operation result or crash the server.
+					const wasCompromised = compromisedLockfilePaths.delete(heldLock.lockfilePath);
+					if (!wasCompromised) {
+						const message = error instanceof Error ? error.message : String(error);
+						process.stderr.write(`[kanban] Failed to release file lock: ${heldLock.lockfilePath} (${message})\n`);
+					}
+				}
 			}
 		}
 	}

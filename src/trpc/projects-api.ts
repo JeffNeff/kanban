@@ -20,6 +20,7 @@ import type { TerminalSessionManager } from "../terminal/session-manager";
 import { cloneGitRepository } from "../workspace/git-clone";
 import { ensureInitialCommit, initializeGitRepository } from "../workspace/initialize-repo";
 import { isPathWithinRoot } from "../workspace/path-sandbox";
+import type { GitRepositoryStatus } from "../workspace/repository-presence";
 import { deleteTaskWorktree } from "../workspace/task-worktree";
 import type { RuntimeTrpcContext } from "./app-router";
 
@@ -35,7 +36,7 @@ export interface CreateProjectsApiDependencies {
 	clearActiveWorkspace: () => void;
 	resolveProjectInputPath: (inputPath: string, cwd: string) => string;
 	assertPathIsDirectory: (path: string) => Promise<void>;
-	hasGitRepository: (path: string) => boolean;
+	checkGitRepositoryStatus: (path: string) => Promise<GitRepositoryStatus>;
 	summarizeProjectTaskCounts: (workspaceId: string, repoPath: string) => Promise<RuntimeProjectTaskCounts>;
 	createProjectSummary: (project: {
 		workspaceId: string;
@@ -99,7 +100,15 @@ export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeT
 					projectPath = deps.resolveProjectInputPath(body.path as string, resolveBasePath);
 				}
 				await deps.assertPathIsDirectory(projectPath);
-				if (!deps.hasGitRepository(projectPath)) {
+				const gitRepositoryStatus = await deps.checkGitRepositoryStatus(projectPath);
+				if (gitRepositoryStatus === "unknown") {
+					return {
+						ok: false,
+						project: null,
+						error: "Could not verify whether this folder is a git repository. Please try again.",
+					} satisfies RuntimeProjectAddResponse;
+				}
+				if (gitRepositoryStatus === "not-repository") {
 					if (!body.initializeGit) {
 						return {
 							ok: false,

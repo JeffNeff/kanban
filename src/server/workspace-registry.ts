@@ -13,9 +13,9 @@ import {
 	loadWorkspaceState,
 	type RuntimeWorkspaceIndexEntry,
 	removeWorkspaceIndexEntry,
-	removeWorkspaceStateFiles,
 } from "../state/workspace-state";
 import { TerminalSessionManager } from "../terminal/session-manager";
+import type { DirectoryPresence, GitRepositoryStatus } from "../workspace/repository-presence";
 
 export interface WorkspaceRegistryScope {
 	workspaceId: string;
@@ -26,8 +26,8 @@ export interface CreateWorkspaceRegistryDependencies {
 	cwd: string;
 	loadGlobalRuntimeConfig: () => Promise<RuntimeConfigState>;
 	loadRuntimeConfig: (cwd: string) => Promise<RuntimeConfigState>;
-	hasGitRepository: (path: string) => boolean;
-	pathIsDirectory: (path: string) => Promise<boolean>;
+	checkGitRepositoryStatus: (path: string) => Promise<GitRepositoryStatus>;
+	checkDirectoryPresence: (path: string) => Promise<DirectoryPresence>;
 	onTerminalManagerReady?: (workspaceId: string, manager: TerminalSessionManager) => void;
 }
 
@@ -183,8 +183,17 @@ function toProjectSummary(project: {
 	};
 }
 
+/**
+ * A project is only pruned from the index after this many authoritative
+ * "missing" answers, each separated by at least
+ * MISSING_PROJECT_STRIKE_SPACING_MS, so a reconnect storm that re-checks a
+ * project many times in a burst counts as a single observation.
+ */
+const MISSING_PROJECT_STRIKE_LIMIT = 3;
+const MISSING_PROJECT_STRIKE_SPACING_MS = 10_000;
+
 export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDependencies): Promise<WorkspaceRegistry> {
-	const launchedFromGitRepo = deps.hasGitRepository(deps.cwd);
+	const launchedFromGitRepo = (await deps.checkGitRepositoryStatus(deps.cwd)) === "repository";
 	const initialWorkspace = launchedFromGitRepo ? await loadWorkspaceContext(deps.cwd) : null;
 	let indexedWorkspace: RuntimeWorkspaceIndexEntry | null = null;
 	if (!initialWorkspace) {
@@ -351,6 +360,49 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		};
 	};
 
+	const missingProjectStrikes = new Map<string, { count: number; lastCountedAt: number }>();
+
+	const recordMissingProjectStrike = (workspaceId: string): number => {
+		const now = Date.now();
+		const existing = missingProjectStrikes.get(workspaceId);
+		if (!existing) {
+			missingProjectStrikes.set(workspaceId, { count: 1, lastCountedAt: now });
+			return 1;
+		}
+		if (now - existing.lastCountedAt < MISSING_PROJECT_STRIKE_SPACING_MS) {
+			return existing.count;
+		}
+		existing.count += 1;
+		existing.lastCountedAt = now;
+		return existing.count;
+	};
+
+	const classifyProjectPresence = async (
+		repoPath: string,
+	): Promise<{ verdict: "present" | "missing" | "unknown"; removalMessage: string | null }> => {
+		const directoryPresence = await deps.checkDirectoryPresence(repoPath);
+		if (directoryPresence === "unknown") {
+			return { verdict: "unknown", removalMessage: null };
+		}
+		if (directoryPresence === "not-directory") {
+			return {
+				verdict: "missing",
+				removalMessage: `Project no longer exists on disk and was removed: ${repoPath}`,
+			};
+		}
+		const gitStatus = await deps.checkGitRepositoryStatus(repoPath);
+		if (gitStatus === "unknown") {
+			return { verdict: "unknown", removalMessage: null };
+		}
+		if (gitStatus === "not-repository") {
+			return {
+				verdict: "missing",
+				removalMessage: `Project is not a git repository and was removed: ${repoPath}`,
+			};
+		}
+		return { verdict: "present", removalMessage: null };
+	};
+
 	const resolveWorkspaceForStream = async (
 		requestedWorkspaceId: string | null,
 		options?: {
@@ -361,27 +413,46 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		const existingProjects: RuntimeWorkspaceIndexEntry[] = [];
 		const removedProjects: RuntimeWorkspaceIndexEntry[] = [];
 
-		for (const project of allProjects) {
-			let removalMessage: string | null = null;
-			if (!(await deps.pathIsDirectory(project.repoPath))) {
-				removalMessage = `Project no longer exists on disk and was removed: ${project.repoPath}`;
-			} else if (!deps.hasGitRepository(project.repoPath)) {
-				removalMessage = `Project is not a git repository and was removed: ${project.repoPath}`;
+		const indexedWorkspaceIds = new Set(allProjects.map((project) => project.workspaceId));
+		for (const workspaceId of missingProjectStrikes.keys()) {
+			if (!indexedWorkspaceIds.has(workspaceId)) {
+				missingProjectStrikes.delete(workspaceId);
 			}
+		}
 
-			if (!removalMessage) {
+		for (const project of allProjects) {
+			const { verdict, removalMessage } = await classifyProjectPresence(project.repoPath);
+
+			if (verdict === "present") {
+				missingProjectStrikes.delete(project.workspaceId);
 				existingProjects.push(project);
 				continue;
 			}
 
+			// "unknown" carries no information (transient spawn/stat failure):
+			// never prune, and never count it toward removal.
+			if (verdict === "unknown") {
+				existingProjects.push(project);
+				continue;
+			}
+
+			const strikes = recordMissingProjectStrike(project.workspaceId);
+			if (strikes < MISSING_PROJECT_STRIKE_LIMIT) {
+				existingProjects.push(project);
+				continue;
+			}
+
+			// Confirmed missing: prune the index entry only. State files are kept —
+			// the stream-connect path must never delete them; explicit project
+			// removal via the projects API remains the only place that does.
+			missingProjectStrikes.delete(project.workspaceId);
 			removedProjects.push(project);
 			await removeWorkspaceIndexEntry(project.workspaceId);
-			await removeWorkspaceStateFiles(project.workspaceId);
 			disposeWorkspace(project.workspaceId);
 			options?.onRemovedWorkspace?.({
 				workspaceId: project.workspaceId,
 				repoPath: project.repoPath,
-				message: removalMessage,
+				message: removalMessage ?? `Project was removed: ${project.repoPath}`,
 			});
 		}
 
@@ -389,31 +460,30 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 			? (removedProjects.find((project) => project.workspaceId === requestedWorkspaceId)?.repoPath ?? null)
 			: null;
 
+		const requestedWorkspace = requestedWorkspaceId
+			? (existingProjects.find((project) => project.workspaceId === requestedWorkspaceId) ?? null)
+			: null;
+
 		const activeWorkspaceMissing = !existingProjects.some((project) => project.workspaceId === activeWorkspaceId);
 		if (activeWorkspaceMissing) {
-			if (existingProjects[0]) {
-				await setActiveWorkspace(existingProjects[0].workspaceId, existingProjects[0].repoPath);
+			const replacementWorkspace = requestedWorkspace ?? existingProjects[0] ?? null;
+			if (replacementWorkspace) {
+				await setActiveWorkspace(replacementWorkspace.workspaceId, replacementWorkspace.repoPath);
 			} else {
 				clearActiveWorkspace();
 			}
 		}
 
-		if (requestedWorkspaceId) {
-			const requestedWorkspace = existingProjects.find((project) => project.workspaceId === requestedWorkspaceId);
-			if (requestedWorkspace) {
-				if (
-					activeWorkspaceId !== requestedWorkspace.workspaceId ||
-					activeWorkspacePath !== requestedWorkspace.repoPath
-				) {
-					await setActiveWorkspace(requestedWorkspace.workspaceId, requestedWorkspace.repoPath);
-				}
-				return {
-					workspaceId: requestedWorkspace.workspaceId,
-					workspacePath: requestedWorkspace.repoPath,
-					removedRequestedWorkspacePath,
-					didPruneProjects: removedProjects.length > 0,
-				};
-			}
+		if (requestedWorkspace) {
+			// Workspace targeting is scoped to the connection: resolving a stream
+			// for a non-active project must not flip the global active workspace.
+			rememberWorkspace(requestedWorkspace.workspaceId, requestedWorkspace.repoPath);
+			return {
+				workspaceId: requestedWorkspace.workspaceId,
+				workspacePath: requestedWorkspace.repoPath,
+				removedRequestedWorkspacePath,
+				didPruneProjects: removedProjects.length > 0,
+			};
 		}
 
 		const fallbackWorkspace =
