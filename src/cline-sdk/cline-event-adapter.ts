@@ -25,6 +25,13 @@ import {
 import { formatClineToolCallLabel, getClineToolCallDisplay } from "./cline-tool-call-display";
 import type { ClineSdkAgentEvent, ClineSdkSessionEvent } from "./sdk-runtime-boundary";
 
+const ACTIVITY_PREVIEW_MAX_LENGTH = 160;
+const FINAL_MESSAGE_PREVIEW_MAX_LENGTH = 600;
+// Whitespace collapsing only ever shrinks text, so normalizing a 4x slice of the
+// source is enough to fill a preview except for pathological all-whitespace runs,
+// which just produce a shorter preview instead of forcing a full-text regex scan.
+const PREVIEW_SOURCE_WINDOW_FACTOR = 4;
+
 function normalizePreviewText(value: string | null | undefined): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -33,12 +40,36 @@ function normalizePreviewText(value: string | null | undefined): string | null {
 	return normalized || null;
 }
 
-function toPreviewText(value: string | null | undefined, maxLength = 160): string | null {
+function toPreviewText(value: string | null | undefined, maxLength = ACTIVITY_PREVIEW_MAX_LENGTH): string | null {
 	const normalized = normalizePreviewText(value);
 	if (!normalized) {
 		return null;
 	}
 	return normalized.length > maxLength ? `${normalized.slice(0, maxLength - 1).trimEnd()}…` : normalized;
+}
+
+function toBoundedHeadPreviewText(
+	value: string | null | undefined,
+	maxLength = ACTIVITY_PREVIEW_MAX_LENGTH,
+): string | null {
+	if (typeof value !== "string") {
+		return null;
+	}
+	return toPreviewText(value.slice(0, maxLength * PREVIEW_SOURCE_WINDOW_FACTOR), maxLength);
+}
+
+function toBoundedTailPreviewText(value: string | null | undefined, maxLength: number): string | null {
+	if (typeof value !== "string") {
+		return null;
+	}
+	const normalized = normalizePreviewText(value.slice(-(maxLength * PREVIEW_SOURCE_WINDOW_FACTOR)));
+	if (!normalized) {
+		return null;
+	}
+	if (normalized.length <= maxLength) {
+		return normalized;
+	}
+	return `…${normalized.slice(normalized.length - (maxLength - 1)).trimStart()}`;
 }
 
 export interface ApplyClineSessionEventInput {
@@ -163,8 +194,12 @@ function extractAgentErrorMessage(error: unknown): string | null {
 }
 
 function emitAssistantTextSummary(input: ApplyClineSessionEventInput, text: string | null): void {
-	const fullPreviewText = normalizePreviewText(text);
-	const previewText = toPreviewText(fullPreviewText);
+	// Streaming deltas pass the full accumulated text here on every chunk, so
+	// both previews must be computed from bounded slices: normalizing the whole
+	// string per delta costs O(text^2) regex work over a streamed turn, and an
+	// unbounded finalMessage re-ships the entire reply in every summary frame.
+	const previewText = toBoundedHeadPreviewText(text);
+	const finalMessagePreview = toBoundedTailPreviewText(text, FINAL_MESSAGE_PREVIEW_MAX_LENGTH);
 	const retainedToolActivity = getRetainedClineToolActivity(input.entry);
 	emitSummary(input, {
 		state: "running",
@@ -174,7 +209,7 @@ function emitAssistantTextSummary(input: ApplyClineSessionEventInput, text: stri
 			activityText: previewText ?? "Agent active",
 			toolName: retainedToolActivity.toolName,
 			toolInputSummary: retainedToolActivity.toolInputSummary,
-			finalMessage: fullPreviewText,
+			finalMessage: finalMessagePreview,
 			hookEventName: "assistant_delta",
 			notificationType: null,
 			source: "cline-sdk",
@@ -704,23 +739,7 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 			return;
 		}
 		input.emitMessage(taskId, appendAssistantChunk(entry, taskId, chunk));
-		const fullPreviewText = normalizePreviewText(chunk);
-		const previewText = toPreviewText(fullPreviewText);
-		const retainedToolActivity = getRetainedClineToolActivity(entry);
-		emitSummary(input, {
-			state: "running",
-			lastOutputAt: now(),
-			lastHookAt: now(),
-			latestHookActivity: {
-				activityText: previewText ?? "Agent active",
-				toolName: retainedToolActivity.toolName,
-				toolInputSummary: retainedToolActivity.toolInputSummary,
-				finalMessage: fullPreviewText,
-				hookEventName: "assistant_delta",
-				notificationType: null,
-				source: "cline-sdk",
-			},
-		});
+		emitAssistantTextSummary(input, chunk);
 		return;
 	}
 

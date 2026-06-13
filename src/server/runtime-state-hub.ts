@@ -23,8 +23,22 @@ import type {
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { createWorkspaceMetadataMonitor } from "./workspace-metadata-monitor";
 import type { ResolvedWorkspaceStreamTarget, WorkspaceRegistry } from "./workspace-registry";
+import { createCoalescingWebSocketSender } from "./ws-coalescing-sender";
+import { startWebSocketHeartbeat } from "./ws-heartbeat";
 
 const TASK_SESSION_STREAM_BATCH_MS = 150;
+
+function buildWorkspaceStateSupersedeKey(workspaceId: string): string {
+	return `workspace_state:${workspaceId}`;
+}
+
+function buildTaskChatSupersedeKeyPrefix(workspaceId: string, taskId: string): string {
+	return `task_chat:${workspaceId}:${taskId}:`;
+}
+
+function buildTaskChatSupersedeKey(workspaceId: string, taskId: string, messageId: string): string {
+	return `${buildTaskChatSupersedeKeyPrefix(workspaceId, taskId)}${messageId}`;
+}
 
 export interface DisposeRuntimeStateWorkspaceOptions {
 	disconnectClients?: boolean;
@@ -67,11 +81,19 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 	const clinePreviousSummaryByWorkspaceId = new Map<string, Map<string, RuntimeTaskSessionSummary>>();
 	const pendingTaskSessionSummariesByWorkspaceId = new Map<string, Map<string, RuntimeTaskSessionSummary>>();
 	const taskSessionBroadcastTimersByWorkspaceId = new Map<string, NodeJS.Timeout>();
+	// Streaming deltas re-broadcast the full accumulated chat message, so pending
+	// frames are coalesced per (taskId, messageId) and flushed on the shared batch
+	// interval. Messages are full-replacement upserts client-side, which makes
+	// latest-wins per message id lossless while distinct messages all still flush.
+	const pendingTaskChatMessagesByWorkspaceId = new Map<string, Map<string, RuntimeStateStreamTaskChatMessage>>();
+	const taskChatBroadcastTimersByWorkspaceId = new Map<string, NodeJS.Timeout>();
 	const runtimeStateClientsByWorkspaceId = new Map<string, Set<WebSocket>>();
 	const runtimeStateClients = new Set<WebSocket>();
 	const runtimeStateWorkspaceIdByClient = new Map<WebSocket, string>();
 	let clineSessionContextVersion = 0;
 	const runtimeStateWebSocketServer = new WebSocketServer({ noServer: true });
+	const stopHeartbeat = startWebSocketHeartbeat([runtimeStateWebSocketServer]);
+	const messageSender = createCoalescingWebSocketSender();
 	const workspaceMetadataMonitor = createWorkspaceMetadataMonitor({
 		onMetadataUpdated: (workspaceId, workspaceMetadata) => {
 			const clients = runtimeStateClientsByWorkspaceId.get(workspaceId);
@@ -83,21 +105,23 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				workspaceId,
 				workspaceMetadata,
 			};
+			const serializedPayload = JSON.stringify(payload);
 			for (const client of clients) {
-				sendRuntimeStateMessage(client, payload);
+				sendRuntimeStateMessage(client, payload, { serializedPayload });
 			}
 		},
 	});
 
-	const sendRuntimeStateMessage = (client: WebSocket, payload: RuntimeStateStreamMessage) => {
-		if (client.readyState !== WebSocket.OPEN) {
-			return;
-		}
-		try {
-			client.send(JSON.stringify(payload));
-		} catch {
-			// Ignore websocket write errors; close handlers clean up disconnected sockets.
-		}
+	// Broadcast loops serialize each payload once and pass it through so the
+	// JSON.stringify cost is paid per broadcast, not per connected client. A
+	// supersedeKey marks frames that are safe to coalesce latest-wins while a
+	// client's socket is backed up (see ws-coalescing-sender).
+	const sendRuntimeStateMessage = (
+		client: WebSocket,
+		payload: RuntimeStateStreamMessage,
+		options?: { serializedPayload?: string; supersedeKey?: string },
+	) => {
+		messageSender.send(client, options?.serializedPayload ?? JSON.stringify(payload), options?.supersedeKey);
 	};
 
 	const broadcastRuntimeProjectsUpdated = async (preferredCurrentProjectId: string | null): Promise<void> => {
@@ -105,13 +129,15 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			return;
 		}
 		try {
-			const payload = await deps.workspaceRegistry.buildProjectsPayload(preferredCurrentProjectId);
+			const projectsPayload = await deps.workspaceRegistry.buildProjectsPayload(preferredCurrentProjectId);
+			const payload: RuntimeStateStreamProjectsMessage = {
+				type: "projects_updated",
+				currentProjectId: projectsPayload.currentProjectId,
+				projects: projectsPayload.projects,
+			};
+			const serializedPayload = JSON.stringify(payload);
 			for (const client of runtimeStateClients) {
-				sendRuntimeStateMessage(client, {
-					type: "projects_updated",
-					currentProjectId: payload.currentProjectId,
-					projects: payload.projects,
-				} satisfies RuntimeStateStreamProjectsMessage);
+				sendRuntimeStateMessage(client, payload, { serializedPayload });
 			}
 		} catch {
 			// Ignore transient project summary failures; next update will resync.
@@ -126,8 +152,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			type: "mcp_auth_updated",
 			statuses,
 		};
+		const serializedPayload = JSON.stringify(payload);
 		for (const client of runtimeStateClients) {
-			sendRuntimeStateMessage(client, payload);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -140,8 +167,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			type: "cline_session_context_updated",
 			version: clineSessionContextVersion,
 		};
+		const serializedPayload = JSON.stringify(payload);
 		for (const client of runtimeStateClients) {
-			sendRuntimeStateMessage(client, payload);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -159,8 +187,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				workspaceId,
 				summaries,
 			};
+			const serializedPayload = JSON.stringify(payload);
 			for (const client of runtimeClients) {
-				sendRuntimeStateMessage(client, payload);
+				sendRuntimeStateMessage(client, payload, { serializedPayload });
 			}
 		}
 		void broadcastRuntimeProjectsUpdated(workspaceId);
@@ -182,23 +211,61 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		taskSessionBroadcastTimersByWorkspaceId.set(workspaceId, timer);
 	};
 
+	const flushTaskChatMessages = (workspaceId: string) => {
+		const pending = pendingTaskChatMessagesByWorkspaceId.get(workspaceId);
+		if (!pending || pending.size === 0) {
+			return;
+		}
+		pendingTaskChatMessagesByWorkspaceId.delete(workspaceId);
+		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
+		if (!runtimeClients || runtimeClients.size === 0) {
+			return;
+		}
+		for (const payload of pending.values()) {
+			const serializedPayload = JSON.stringify(payload);
+			const supersedeKey = buildTaskChatSupersedeKey(workspaceId, payload.taskId, payload.message.id);
+			for (const client of runtimeClients) {
+				sendRuntimeStateMessage(client, payload, { serializedPayload, supersedeKey });
+			}
+		}
+	};
+
 	const broadcastTaskChatMessage = (workspaceId: string, taskId: string, message: ClineTaskMessage) => {
 		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!runtimeClients || runtimeClients.size === 0) {
 			return;
 		}
-		const payload: RuntimeStateStreamTaskChatMessage = {
+		const pending =
+			pendingTaskChatMessagesByWorkspaceId.get(workspaceId) ?? new Map<string, RuntimeStateStreamTaskChatMessage>();
+		pending.set(`${taskId}:${message.id}`, {
 			type: "task_chat_message",
 			workspaceId,
 			taskId,
 			message,
-		};
-		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+		});
+		pendingTaskChatMessagesByWorkspaceId.set(workspaceId, pending);
+		if (taskChatBroadcastTimersByWorkspaceId.has(workspaceId)) {
+			return;
 		}
+		const timer = setTimeout(() => {
+			taskChatBroadcastTimersByWorkspaceId.delete(workspaceId);
+			flushTaskChatMessages(workspaceId);
+		}, TASK_SESSION_STREAM_BATCH_MS);
+		timer.unref();
+		taskChatBroadcastTimersByWorkspaceId.set(workspaceId, timer);
 	};
 
 	const broadcastTaskChatCleared = (workspaceId: string, taskId: string) => {
+		// Drop queued and parked chat frames for this task so a delayed flush
+		// cannot resurrect messages the client just cleared.
+		const pending = pendingTaskChatMessagesByWorkspaceId.get(workspaceId);
+		if (pending) {
+			for (const pendingKey of pending.keys()) {
+				if (pendingKey.startsWith(`${taskId}:`)) {
+					pending.delete(pendingKey);
+				}
+			}
+		}
 		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!runtimeClients || runtimeClients.size === 0) {
 			return;
@@ -208,8 +275,11 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			workspaceId,
 			taskId,
 		};
+		const serializedPayload = JSON.stringify(payload);
+		const deferredChatPrefix = buildTaskChatSupersedeKeyPrefix(workspaceId, taskId);
 		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+			messageSender.dropDeferredFrames(client, deferredChatPrefix);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -220,9 +290,16 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		}
 		taskSessionBroadcastTimersByWorkspaceId.delete(workspaceId);
 		pendingTaskSessionSummariesByWorkspaceId.delete(workspaceId);
+		const chatTimer = taskChatBroadcastTimersByWorkspaceId.get(workspaceId);
+		if (chatTimer) {
+			clearTimeout(chatTimer);
+		}
+		taskChatBroadcastTimersByWorkspaceId.delete(workspaceId);
+		pendingTaskChatMessagesByWorkspaceId.delete(workspaceId);
 	};
 
 	const cleanupRuntimeStateClient = (client: WebSocket) => {
+		messageSender.clearClient(client);
 		const workspaceId = runtimeStateWorkspaceIdByClient.get(client);
 		if (workspaceId) {
 			workspaceMetadataMonitor.disconnectWorkspace(workspaceId);
@@ -309,8 +386,10 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				workspaceId,
 				workspaceState,
 			};
+			const serializedPayload = JSON.stringify(payload);
+			const supersedeKey = buildWorkspaceStateSupersedeKey(workspaceId);
 			for (const client of clients) {
-				sendRuntimeStateMessage(client, payload);
+				sendRuntimeStateMessage(client, payload, { serializedPayload, supersedeKey });
 			}
 			await workspaceMetadataMonitor.updateWorkspaceState({
 				workspaceId,
@@ -333,8 +412,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			taskId,
 			triggeredAt: Date.now(),
 		};
+		const serializedPayload = JSON.stringify(payload);
 		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -553,11 +633,18 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		bumpClineSessionContextVersion,
 		broadcastTaskReadyForReview,
 		close: async () => {
+			stopHeartbeat();
 			for (const timer of taskSessionBroadcastTimersByWorkspaceId.values()) {
 				clearTimeout(timer);
 			}
 			taskSessionBroadcastTimersByWorkspaceId.clear();
 			pendingTaskSessionSummariesByWorkspaceId.clear();
+			for (const timer of taskChatBroadcastTimersByWorkspaceId.values()) {
+				clearTimeout(timer);
+			}
+			taskChatBroadcastTimersByWorkspaceId.clear();
+			pendingTaskChatMessagesByWorkspaceId.clear();
+			messageSender.close();
 			for (const unsubscribe of terminalSummaryUnsubscribeByWorkspaceId.values()) {
 				try {
 					unsubscribe();

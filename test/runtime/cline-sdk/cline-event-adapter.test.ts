@@ -247,6 +247,36 @@ describe("applyClineSessionEvent", () => {
 		expect(latestHookActivity?.activityText).toContain("…");
 	});
 
+	it("bounds streamed summary previews to a tail window for long assistant text", () => {
+		const entry = createEntry("task-1");
+		const longText = `${"Opening sentence about the plan. ".repeat(200)}Closing tail marker.`;
+
+		const result = applyEvent({
+			entry,
+			event: {
+				type: "agent_event",
+				payload: {
+					sessionId: "session-1",
+					event: {
+						type: "assistant-text-delta",
+						snapshot: runtimeSnapshot(),
+						iteration: 1,
+						text: " marker.",
+						accumulatedText: longText,
+					},
+				},
+			},
+		});
+
+		const latestHookActivity = result.summaries.at(-1)?.latestHookActivity;
+		expect(latestHookActivity?.finalMessage?.length ?? 0).toBeLessThanOrEqual(600);
+		expect(latestHookActivity?.finalMessage?.startsWith("…")).toBe(true);
+		expect(latestHookActivity?.finalMessage?.endsWith("Closing tail marker.")).toBe(true);
+		expect(latestHookActivity?.activityText?.length ?? 0).toBeLessThanOrEqual(160);
+		expect(latestHookActivity?.activityText?.startsWith("Opening sentence")).toBe(true);
+		expect(latestHookActivity?.activityText?.endsWith("…")).toBe(true);
+	});
+
 	it("shows full assistant text received only at content_end", () => {
 		const entry = createEntry("task-1");
 		entry.summary.state = "running";

@@ -8,6 +8,7 @@ import type { RuntimeTerminalWsServerMessage } from "../core/api-contract";
 import { parseTerminalWsClientMessage } from "../core/api-validation";
 import { getKanbanRuntimeOrigin } from "../core/runtime-endpoint";
 import { handleSocketUpgrade } from "../server/middleware";
+import { startWebSocketHeartbeat } from "../server/ws-heartbeat";
 import type { TerminalSessionService } from "./terminal-session-service";
 
 interface TerminalWebSocketConnectionContext {
@@ -144,6 +145,7 @@ export function createTerminalWebSocketBridge({
 
 	const ioServer = new WebSocketServer({ noServer: true });
 	const controlServer = new WebSocketServer({ noServer: true });
+	const stopHeartbeat = startWebSocketHeartbeat([ioServer, controlServer]);
 
 	const getOrCreateTerminalStreamState = (connectionKey: string): TerminalStreamState => {
 		const existing = terminalStreamStates.get(connectionKey);
@@ -558,6 +560,7 @@ export function createTerminalWebSocketBridge({
 
 	return {
 		close: async () => {
+			stopHeartbeat();
 			for (const client of ioServer.clients) {
 				try {
 					client.terminate();
