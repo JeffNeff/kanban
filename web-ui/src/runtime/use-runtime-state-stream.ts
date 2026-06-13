@@ -8,14 +8,12 @@ import type {
 	RuntimeStateStreamMessage,
 	RuntimeStateStreamProjectsMessage,
 	RuntimeStateStreamSnapshotMessage,
-	RuntimeStateStreamTaskChatClearedMessage,
-	RuntimeStateStreamTaskChatMessage,
 	RuntimeStateStreamTaskReadyForReviewMessage,
-	RuntimeTaskChatMessage,
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceMetadata,
 	RuntimeWorkspaceStateResponse,
 } from "@/runtime/types";
+import { applyTaskChatMessage, clearTaskChatMessages, resetTaskChatStore } from "@/stores/task-chat-store";
 
 const STREAM_RECONNECT_BASE_DELAY_MS = 500;
 const STREAM_RECONNECT_MAX_DELAY_MS = 5_000;
@@ -51,8 +49,6 @@ export interface UseRuntimeStateStreamResult {
 	projects: RuntimeProjectSummary[];
 	workspaceState: RuntimeWorkspaceStateResponse | null;
 	workspaceMetadata: RuntimeWorkspaceMetadata | null;
-	latestTaskChatMessage: RuntimeStateStreamTaskChatMessage | null;
-	taskChatMessagesByTaskId: Record<string, RuntimeTaskChatMessage[]>;
 	latestTaskReadyForReview: RuntimeStateStreamTaskReadyForReviewMessage | null;
 	latestMcpAuthStatuses: RuntimeClineMcpServerAuthStatus[] | null;
 	clineSessionContextVersion: number;
@@ -66,8 +62,6 @@ interface RuntimeStateStreamStore {
 	projects: RuntimeProjectSummary[];
 	workspaceState: RuntimeWorkspaceStateResponse | null;
 	workspaceMetadata: RuntimeWorkspaceMetadata | null;
-	latestTaskChatMessage: RuntimeStateStreamTaskChatMessage | null;
-	taskChatMessagesByTaskId: Record<string, RuntimeTaskChatMessage[]>;
 	latestTaskReadyForReview: RuntimeStateStreamTaskReadyForReviewMessage | null;
 	latestMcpAuthStatuses: RuntimeClineMcpServerAuthStatus[] | null;
 	clineSessionContextVersion: number;
@@ -85,8 +79,6 @@ type RuntimeStateStreamAction =
 			payload: RuntimeStateStreamProjectsMessage;
 			nextProjectId: string | null;
 	  }
-	| { type: "task_chat_message"; payload: RuntimeStateStreamTaskChatMessage }
-	| { type: "task_chat_cleared"; payload: RuntimeStateStreamTaskChatClearedMessage }
 	| { type: "workspace_metadata_updated"; workspaceMetadata: RuntimeWorkspaceMetadata }
 	| { type: "task_ready_for_review"; payload: RuntimeStateStreamTaskReadyForReviewMessage }
 	| { type: "mcp_auth_updated"; payload: RuntimeStateStreamMcpAuthUpdatedMessage }
@@ -102,8 +94,6 @@ function createInitialRuntimeStateStreamStore(requestedWorkspaceId: string | nul
 		projects: [],
 		workspaceState: null,
 		workspaceMetadata: null,
-		latestTaskChatMessage: null,
-		taskChatMessagesByTaskId: {},
 		latestTaskReadyForReview: null,
 		latestMcpAuthStatuses: null,
 		clineSessionContextVersion: 0,
@@ -111,29 +101,6 @@ function createInitialRuntimeStateStreamStore(requestedWorkspaceId: string | nul
 		isRuntimeDisconnected: false,
 		hasReceivedSnapshot: false,
 	};
-}
-
-function upsertTaskChatMessage(
-	currentMessages: RuntimeTaskChatMessage[],
-	nextMessage: RuntimeTaskChatMessage,
-): RuntimeTaskChatMessage[] {
-	const existingIndex = currentMessages.findIndex((message) => message.id === nextMessage.id);
-	if (existingIndex < 0) {
-		return [...currentMessages, nextMessage];
-	}
-	const existingMessage = currentMessages[existingIndex];
-	if (
-		existingMessage &&
-		existingMessage.content === nextMessage.content &&
-		existingMessage.role === nextMessage.role &&
-		existingMessage.createdAt === nextMessage.createdAt &&
-		JSON.stringify(existingMessage.meta ?? null) === JSON.stringify(nextMessage.meta ?? null)
-	) {
-		return currentMessages;
-	}
-	const nextMessages = [...currentMessages];
-	nextMessages[existingIndex] = nextMessage;
-	return nextMessages;
 }
 
 function resolveProjectIdAfterProjectsUpdate(
@@ -155,8 +122,6 @@ function runtimeStateStreamReducer(
 			...state,
 			workspaceState: null,
 			workspaceMetadata: null,
-			latestTaskChatMessage: null,
-			taskChatMessagesByTaskId: {},
 			streamError: null,
 			isRuntimeDisconnected: false,
 			hasReceivedSnapshot: false,
@@ -186,8 +151,6 @@ function runtimeStateStreamReducer(
 			projects: action.payload.projects,
 			workspaceState: nextWorkspaceState,
 			workspaceMetadata: action.payload.workspaceMetadata,
-			latestTaskChatMessage: null,
-			taskChatMessagesByTaskId: {},
 			latestTaskReadyForReview: state.latestTaskReadyForReview,
 			latestMcpAuthStatuses: state.latestMcpAuthStatuses,
 			clineSessionContextVersion: action.payload.clineSessionContextVersion,
@@ -204,31 +167,8 @@ function runtimeStateStreamReducer(
 			projects: action.payload.projects,
 			workspaceState: didProjectChange ? null : state.workspaceState,
 			workspaceMetadata: didProjectChange ? null : state.workspaceMetadata,
-			latestTaskChatMessage: didProjectChange ? null : state.latestTaskChatMessage,
-			taskChatMessagesByTaskId: didProjectChange ? {} : state.taskChatMessagesByTaskId,
 			latestTaskReadyForReview: didProjectChange ? null : state.latestTaskReadyForReview,
 			hasReceivedSnapshot: true,
-		};
-	}
-	if (action.type === "task_chat_message") {
-		const currentTaskMessages = state.taskChatMessagesByTaskId[action.payload.taskId] ?? [];
-		return {
-			...state,
-			latestTaskChatMessage: action.payload,
-			taskChatMessagesByTaskId: {
-				...state.taskChatMessagesByTaskId,
-				[action.payload.taskId]: upsertTaskChatMessage(currentTaskMessages, action.payload.message),
-			},
-		};
-	}
-	if (action.type === "task_chat_cleared") {
-		return {
-			...state,
-			latestTaskChatMessage: null,
-			taskChatMessagesByTaskId: {
-				...state.taskChatMessagesByTaskId,
-				[action.payload.taskId]: [],
-			},
 		};
 	}
 	if (action.type === "workspace_metadata_updated") {
@@ -312,6 +252,7 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 		let requestedWorkspaceForConnection = requestedWorkspaceId;
 
 		dispatch({ type: "requested_workspace_changed" });
+		resetTaskChatStore();
 
 		const cleanupSocket = () => {
 			if (socket) {
@@ -366,6 +307,7 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 					const payload = JSON.parse(String(event.data)) as RuntimeStateStreamMessage;
 					if (payload.type === "snapshot") {
 						activeWorkspaceId = payload.currentProjectId;
+						resetTaskChatStore();
 						dispatch({ type: "snapshot", payload });
 						return;
 					}
@@ -381,6 +323,7 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 						if (nextProjectId && nextProjectId !== previousWorkspaceId) {
 							requestedWorkspaceForConnection = nextProjectId;
 							dispatch({ type: "requested_workspace_changed" });
+							resetTaskChatStore();
 							connect();
 						}
 						return;
@@ -409,20 +352,14 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 						if (payload.workspaceId !== activeWorkspaceId) {
 							return;
 						}
-						dispatch({
-							type: "task_chat_message",
-							payload,
-						});
+						applyTaskChatMessage(payload.taskId, payload.message);
 						return;
 					}
 					if (payload.type === "task_chat_cleared") {
 						if (payload.workspaceId !== activeWorkspaceId) {
 							return;
 						}
-						dispatch({
-							type: "task_chat_cleared",
-							payload,
-						});
+						clearTaskChatMessages(payload.taskId);
 						return;
 					}
 					if (payload.type === "task_sessions_updated") {
@@ -506,8 +443,6 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 		projects: state.projects,
 		workspaceState: state.workspaceState,
 		workspaceMetadata: state.workspaceMetadata,
-		latestTaskChatMessage: state.latestTaskChatMessage,
-		taskChatMessagesByTaskId: state.taskChatMessagesByTaskId,
 		latestTaskReadyForReview: state.latestTaskReadyForReview,
 		latestMcpAuthStatuses: state.latestMcpAuthStatuses,
 		clineSessionContextVersion: state.clineSessionContextVersion,

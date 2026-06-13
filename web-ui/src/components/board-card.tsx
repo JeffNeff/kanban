@@ -4,7 +4,7 @@ import { formatClineToolCallLabel } from "@runtime-cline-tool-call-display";
 import { buildTaskWorktreeDisplayPath } from "@runtime-task-worktree-path";
 import { AlertCircle, AlertTriangle, Bot, GitBranch, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
 	formatClineReasoningEffortLabel,
@@ -210,13 +210,15 @@ function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined):
 	return null;
 }
 
-export function BoardCard({
+// Memoized so board-wide re-renders (session updates, drag state) only reach
+// cards whose props actually changed; callers must pass stable callbacks.
+export const BoardCard = React.memo(function BoardCard({
 	card,
 	index,
 	columnId,
 	sessionSummary,
 	selected = false,
-	onClick,
+	onCardClick,
 	onStart,
 	onMoveToTrash,
 	onRestoreFromTrash,
@@ -240,7 +242,7 @@ export function BoardCard({
 	columnId: BoardColumnId;
 	sessionSummary?: RuntimeTaskSessionSummary;
 	selected?: boolean;
-	onClick?: () => void;
+	onCardClick?: (card: BoardCardModel) => void;
 	onStart?: (taskId: string) => void;
 	onMoveToTrash?: (taskId: string) => void;
 	onRestoreFromTrash?: (taskId: string) => void;
@@ -518,8 +520,8 @@ export function BoardCard({
 							if (target?.closest("button, a, input, textarea, [contenteditable='true']")) {
 								return;
 							}
-							if (!snapshot.isDragging && onClick) {
-								onClick();
+							if (!snapshot.isDragging && onCardClick) {
+								onCardClick(card);
 							}
 						}}
 						style={{
@@ -854,4 +856,4 @@ export function BoardCard({
 			}}
 		</Draggable>
 	);
-}
+});

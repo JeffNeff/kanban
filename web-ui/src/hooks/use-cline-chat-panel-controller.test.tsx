@@ -9,6 +9,7 @@ import type {
 	RuntimeTaskSessionMode,
 	RuntimeTaskSessionSummary,
 } from "@/runtime/types";
+import { applyTaskChatMessage, resetTaskChatStore } from "@/stores/task-chat-store";
 import { resetWorkspaceMetadataStore, setTaskWorkspaceSnapshot } from "@/stores/workspace-metadata-store";
 
 interface HookSnapshot {
@@ -71,8 +72,6 @@ function HookHarness({
 	summary,
 	taskColumnId,
 	onSendMessage,
-	incomingMessages,
-	incomingMessage,
 	onSnapshot,
 }: {
 	summary: RuntimeTaskSessionSummary | null;
@@ -91,32 +90,6 @@ function HookHarness({
 			createdAt: number;
 		} | null;
 	}>;
-	incomingMessage?: {
-		id: string;
-		role: "user" | "assistant" | "system" | "tool" | "reasoning" | "status";
-		content: string;
-		createdAt: number;
-		meta?: {
-			toolName?: string | null;
-			hookEventName?: string | null;
-			toolCallId?: string | null;
-			streamType?: string | null;
-		} | null;
-	} | null;
-	incomingMessages?:
-		| {
-				id: string;
-				role: "user" | "assistant" | "system" | "tool" | "reasoning" | "status";
-				content: string;
-				createdAt: number;
-				meta?: {
-					toolName?: string | null;
-					hookEventName?: string | null;
-					toolCallId?: string | null;
-					streamType?: string | null;
-				} | null;
-		  }[]
-		| null;
 	onSnapshot: (snapshot: HookSnapshot) => void;
 }): null {
 	const loadMessages = useCallback(async () => [], []);
@@ -130,8 +103,6 @@ function HookHarness({
 		taskColumnId,
 		onSendMessage,
 		onLoadMessages: loadMessages,
-		incomingMessages,
-		incomingMessage,
 		onCommit: handleCommit,
 		onOpenPr: handleOpenPr,
 		onMoveToTrash: handleMoveToTrash,
@@ -170,6 +141,7 @@ describe("useClineChatPanelController", () => {
 			.IS_REACT_ACT_ENVIRONMENT;
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		resetWorkspaceMetadataStore();
+		resetTaskChatStore();
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -180,6 +152,7 @@ describe("useClineChatPanelController", () => {
 			root.unmount();
 		});
 		resetWorkspaceMetadataStore();
+		resetTaskChatStore();
 		container.remove();
 		if (previousActEnvironment === undefined) {
 			delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -320,38 +293,34 @@ describe("useClineChatPanelController", () => {
 					summary={createSummary("running", {
 						latestHookActivity: createHookActivity("assistant_delta"),
 					})}
-					incomingMessage={{
-						id: "assistant-1",
-						role: "assistant",
-						content: "H",
-						createdAt: 2,
-					}}
 					onSnapshot={(snapshot) => {
 						latestSnapshot = snapshot;
 					}}
 				/>,
 			);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			applyTaskChatMessage("task-1", {
+				id: "assistant-1",
+				role: "assistant",
+				content: "H",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
 		expect(requireSnapshot(latestSnapshot).showAgentProgressIndicator).toBe(true);
 	});
 
-	it("keeps the thinking indicator visible when assistant chunks arrive through incomingMessages only", async () => {
+	it("keeps the thinking indicator visible when assistant chunks arrive through the streamed store only", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 
 		await act(async () => {
 			root.render(
 				<HookHarness
 					summary={createSummary("running")}
-					incomingMessages={[
-						{
-							id: "assistant-1",
-							role: "assistant",
-							content: "H",
-							createdAt: 2,
-						},
-					]}
 					onSnapshot={(snapshot) => {
 						latestSnapshot = snapshot;
 					}}
@@ -359,56 +328,32 @@ describe("useClineChatPanelController", () => {
 			);
 			await Promise.resolve();
 		});
-
-		expect(requireSnapshot(latestSnapshot).showAgentProgressIndicator).toBe(true);
 
 		await act(async () => {
-			root.render(
-				<HookHarness
-					summary={createSummary("running")}
-					incomingMessages={[
-						{
-							id: "assistant-1",
-							role: "assistant",
-							content: "Hello",
-							createdAt: 2,
-						},
-					]}
-					onSnapshot={(snapshot) => {
-						latestSnapshot = snapshot;
-					}}
-				/>,
-			);
+			applyTaskChatMessage("task-1", {
+				id: "assistant-1",
+				role: "assistant",
+				content: "H",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
 		expect(requireSnapshot(latestSnapshot).showAgentProgressIndicator).toBe(true);
-	});
-
-	it("keeps the thinking indicator visible after assistant activity begins", async () => {
-		let latestSnapshot: HookSnapshot | null = null;
+		expect(requireSnapshot(latestSnapshot).messageIds).toEqual(["assistant-1"]);
 
 		await act(async () => {
-			root.render(
-				<HookHarness
-					summary={createSummary("running", {
-						latestHookActivity: createHookActivity("assistant_delta"),
-					})}
-					incomingMessage={{
-						id: "assistant-1",
-						role: "assistant",
-						content: "Let me edit this file",
-						createdAt: 2,
-					}}
-					onSnapshot={(snapshot) => {
-						latestSnapshot = snapshot;
-					}}
-				/>,
-			);
+			applyTaskChatMessage("task-1", {
+				id: "assistant-1",
+				role: "assistant",
+				content: "Hello",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
 		expect(requireSnapshot(latestSnapshot).showAgentProgressIndicator).toBe(true);
+		expect(requireSnapshot(latestSnapshot).lastMessageContent).toBe("Hello");
 	});
 
 	it("keeps the thinking indicator visible when a new turn starts", async () => {
@@ -420,17 +365,21 @@ describe("useClineChatPanelController", () => {
 					summary={createSummary("running", {
 						latestHookActivity: createHookActivity("assistant_delta"),
 					})}
-					incomingMessage={{
-						id: "assistant-1",
-						role: "assistant",
-						content: "Let me edit this file",
-						createdAt: 2,
-					}}
 					onSnapshot={(snapshot) => {
 						latestSnapshot = snapshot;
 					}}
 				/>,
 			);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			applyTaskChatMessage("task-1", {
+				id: "assistant-1",
+				role: "assistant",
+				content: "Let me edit this file",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
@@ -470,38 +419,42 @@ describe("useClineChatPanelController", () => {
 					summary={createSummary("running", {
 						latestHookActivity: createHookActivity("assistant_delta"),
 					})}
-					incomingMessage={{
-						id: "assistant-1",
-						role: "assistant",
-						content: "Let me edit this file",
-						createdAt: 2,
-					}}
 					onSnapshot={(snapshot) => {
 						latestSnapshot = snapshot;
 					}}
 				/>,
 			);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			applyTaskChatMessage("task-1", {
+				id: "assistant-1",
+				role: "assistant",
+				content: "Let me edit this file",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
 		expect(requireSnapshot(latestSnapshot).showAgentProgressIndicator).toBe(true);
 
 		await act(async () => {
+			applyTaskChatMessage("task-1", {
+				id: "tool-1",
+				role: "tool",
+				content: "Tool: Edit",
+				createdAt: 3,
+				meta: {
+					hookEventName: "tool_call_start",
+					toolName: "Edit",
+				},
+			});
 			root.render(
 				<HookHarness
 					summary={createSummary("running", {
 						latestHookActivity: createHookActivity("tool_call"),
 					})}
-					incomingMessage={{
-						id: "tool-1",
-						role: "tool",
-						content: "Tool: Edit",
-						createdAt: 3,
-						meta: {
-							hookEventName: "tool_call_start",
-							toolName: "Edit",
-						},
-					}}
 					onSnapshot={(snapshot) => {
 						latestSnapshot = snapshot;
 					}}
@@ -511,5 +464,6 @@ describe("useClineChatPanelController", () => {
 		});
 
 		expect(requireSnapshot(latestSnapshot).showAgentProgressIndicator).toBe(true);
+		expect(requireSnapshot(latestSnapshot).messageIds).toEqual(["assistant-1", "tool-1"]);
 	});
 });

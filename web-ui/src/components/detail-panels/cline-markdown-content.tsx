@@ -1,5 +1,5 @@
 import Prism from "prismjs";
-import type { ReactElement, ReactNode } from "react";
+import React, { type ReactElement, type ReactNode } from "react";
 import "prismjs/components/prism-bash";
 import "prismjs/components/prism-c";
 import "prismjs/components/prism-clike";
@@ -146,15 +146,25 @@ const markdownComponents: Components = {
 	},
 };
 
-export function ClineMarkdownContent({ content }: { content: string }): ReactElement {
+// A stable plugin array keeps ReactMarkdown's props shallow-equal between
+// renders; an inline `[remarkGfm]` would defeat the memoization below.
+const remarkPlugins = [remarkGfm];
+
+// Memoized on content so markdown parsing and highlighting only re-run for the
+// message that is actually streaming, not for every list re-render.
+export const ClineMarkdownContent = React.memo(function ClineMarkdownContent({
+	content,
+}: {
+	content: string;
+}): ReactElement {
 	if (!content.trim()) {
 		return <span className="text-text-secondary" />;
 	}
 	return (
 		<div className="kb-markdown min-w-0">
-			<ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+			<ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
 				{content}
 			</ReactMarkdown>
 		</div>
 	);
-}
+});

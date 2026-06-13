@@ -65,6 +65,17 @@ function ColumnSection({
 	const canClearTrash = column.id === "trash" && onClearTrash;
 	const cardDropType = "CARD";
 	const isDropDisabled = isCardDropDisabled(column.id, activeDragSourceColumnId ?? null);
+	const columnId = column.id;
+	const handleCardActivate = useCallback(
+		(card: BoardCardModel) => {
+			if (columnId === "backlog") {
+				onEditTask?.(card);
+				return;
+			}
+			onCardClick(card);
+		},
+		[columnId, onCardClick, onEditTask],
+	);
 
 	useEffect(() => {
 		if (!column.cards.some((card) => card.id === selectedCardId)) {
@@ -201,13 +212,7 @@ function ColumnSection({
 												workspacePath={workspacePath}
 												defaultClineModelId={defaultClineModelId}
 												onSaveTitle={onSaveTitle}
-												onClick={() => {
-													if (column.id === "backlog") {
-														onEditTask?.(card);
-														return;
-													}
-													onCardClick(card);
-												}}
+												onCardClick={handleCardActivate}
 											/>,
 										);
 										draggableIndex += 1;

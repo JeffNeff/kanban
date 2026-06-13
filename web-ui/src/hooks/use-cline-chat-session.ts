@@ -1,9 +1,12 @@
 // Manages the message list and send or cancel lifecycle for one native Cline session.
-// It merges loaded history with streamed updates and guards against stale task
-// switches so chat surfaces can stay reactive without duplicating logic.
+// It merges loaded history with streamed updates from the task chat store and
+// guards against stale task switches so chat surfaces stay reactive without
+// routing every streamed chunk through app-level state.
 import { useCallback, useEffect, useState } from "react";
 import type { ClineChatActionResult } from "@/hooks/use-cline-chat-runtime-actions";
 import type { RuntimeTaskChatMessage, RuntimeTaskImage, RuntimeTaskSessionMode } from "@/runtime/types";
+import { getTaskChatMessages, useLatestTaskChatMessageValue, useTaskChatMessagesValue } from "@/stores/task-chat-store";
+import { mergeTaskChatMessages, upsertTaskChatMessage } from "@/utils/task-chat-message-list";
 
 export type ClineChatMessage = RuntimeTaskChatMessage;
 
@@ -16,8 +19,6 @@ interface UseClineChatSessionInput {
 	) => Promise<ClineChatActionResult>;
 	onCancelTurn?: (taskId: string) => Promise<{ ok: boolean; message?: string }>;
 	onLoadMessages?: (taskId: string) => Promise<ClineChatMessage[] | null>;
-	incomingMessages?: ClineChatMessage[] | null;
-	incomingMessage?: ClineChatMessage | null;
 }
 
 interface UseClineChatSessionResult {
@@ -32,55 +33,29 @@ interface UseClineChatSessionResult {
 	cancelTurn: () => Promise<boolean>;
 }
 
-function areMessagesEqual(left: ClineChatMessage, right: ClineChatMessage): boolean {
-	return (
-		left.content === right.content &&
-		left.role === right.role &&
-		left.createdAt === right.createdAt &&
-		JSON.stringify(left.meta ?? null) === JSON.stringify(right.meta ?? null)
-	);
-}
-
-function upsertMessage(currentMessages: ClineChatMessage[], nextMessage: ClineChatMessage): ClineChatMessage[] {
-	const existingIndex = currentMessages.findIndex((message) => message.id === nextMessage.id);
-	if (existingIndex < 0) {
-		return [...currentMessages, nextMessage];
-	}
-	const existingMessage = currentMessages[existingIndex];
-	if (!existingMessage || areMessagesEqual(existingMessage, nextMessage)) {
-		return currentMessages;
-	}
-	const nextMessages = [...currentMessages];
-	nextMessages[existingIndex] = nextMessage;
-	return nextMessages;
-}
-
-function mergeMessages(baseMessages: ClineChatMessage[], additionalMessages: ClineChatMessage[]): ClineChatMessage[] {
-	return additionalMessages.reduce((nextMessages, message) => upsertMessage(nextMessages, message), [...baseMessages]);
-}
-
 export function useClineChatSession({
 	taskId,
 	onSendMessage,
 	onCancelTurn,
 	onLoadMessages,
-	incomingMessages = null,
-	incomingMessage = null,
 }: UseClineChatSessionInput): UseClineChatSessionResult {
 	const [messages, setMessages] = useState<ClineChatMessage[]>([]);
 	const [isSending, setIsSending] = useState(false);
 	const [isCanceling, setIsCanceling] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const streamedMessages = useTaskChatMessagesValue(taskId);
+	const latestStreamedMessage = useLatestTaskChatMessageValue(taskId);
 
 	useEffect(() => {
-		setMessages([]);
+		// Seed with the streamed tail so messages that arrived before this
+		// surface mounted are visible while history loads.
+		setMessages(getTaskChatMessages(taskId) ?? []);
 		setError(null);
 	}, [taskId]);
 
 	useEffect(() => {
 		if (!onLoadMessages) {
-			setMessages([]);
 			return;
 		}
 		setError(null);
@@ -91,7 +66,7 @@ export function useClineChatSession({
 				if (cancelled) {
 					return;
 				}
-				setMessages((currentMessages) => mergeMessages(loadedMessages ?? [], currentMessages));
+				setMessages((currentMessages) => mergeTaskChatMessages(loadedMessages ?? [], currentMessages));
 			})
 			.catch((loadError) => {
 				if (cancelled) {
@@ -111,22 +86,18 @@ export function useClineChatSession({
 	}, [onLoadMessages, taskId]);
 
 	useEffect(() => {
-		if (incomingMessages === null) {
-			return;
-		}
-		if (incomingMessages.length === 0) {
+		// An explicit empty streamed list means the task chat was cleared.
+		if (streamedMessages !== null && streamedMessages.length === 0) {
 			setMessages([]);
-			return;
 		}
-		setMessages((currentMessages) => mergeMessages(currentMessages, incomingMessages));
-	}, [incomingMessages]);
+	}, [streamedMessages]);
 
 	useEffect(() => {
-		if (!incomingMessage) {
+		if (!latestStreamedMessage) {
 			return;
 		}
-		setMessages((currentMessages) => upsertMessage(currentMessages, incomingMessage));
-	}, [incomingMessage]);
+		setMessages((currentMessages) => upsertTaskChatMessage(currentMessages, latestStreamedMessage));
+	}, [latestStreamedMessage]);
 
 	const cancelTurn = useCallback(async (): Promise<boolean> => {
 		if (!onCancelTurn || isCanceling) {
@@ -175,7 +146,7 @@ export function useClineChatSession({
 				}
 				const sentMessage = result.chatMessage ?? null;
 				if (sentMessage) {
-					setMessages((currentMessages) => upsertMessage(currentMessages, sentMessage));
+					setMessages((currentMessages) => upsertTaskChatMessage(currentMessages, sentMessage));
 				} else if (onLoadMessages) {
 					const loadedMessages = await onLoadMessages(taskId);
 					setMessages(loadedMessages ?? []);

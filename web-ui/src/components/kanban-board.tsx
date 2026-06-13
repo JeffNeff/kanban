@@ -9,7 +9,7 @@ import {
 	type SnapDragActions,
 } from "@hello-pangea/dnd";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { BoardColumn } from "@/components/board-column";
 import { DependencyOverlay } from "@/components/dependencies/dependency-overlay";
@@ -27,7 +27,9 @@ function isRectVerticallyVisibleWithinContainer(rect: DOMRect, containerRect: DO
 	return rect.top >= containerRect.top && rect.bottom <= containerRect.bottom;
 }
 
-export function KanbanBoard({
+// Memoized so app-level state churn (sessions, chat, dialogs) only re-renders
+// the board when board-facing props actually change.
+export const KanbanBoard = React.memo(function KanbanBoard({
 	data,
 	taskSessions,
 	onCardSelect,
@@ -361,6 +363,15 @@ export function KanbanBoard({
 		[clearProgrammaticCardMoveInFlight, onDragEnd],
 	);
 
+	const handleCardClick = useCallback(
+		(card: BoardCard) => {
+			if (!dragOccurredRef.current) {
+				onCardSelect(card.id);
+			}
+		},
+		[onCardSelect],
+	);
+
 	// Dependency links should reroute as soon as motion starts, not only after drop.
 	// Treat the active card as already belonging to its destination/effective column
 	// so the edge transition can animate alongside the move.
@@ -411,11 +422,7 @@ export function KanbanBoard({
 						isDependencyLinking={dependencyLinking.draft !== null}
 						workspacePath={workspacePath}
 						defaultClineModelId={defaultClineModelId}
-						onCardClick={(card) => {
-							if (!dragOccurredRef.current) {
-								onCardSelect(card.id);
-							}
-						}}
+						onCardClick={handleCardClick}
 					/>
 				))}
 				<DependencyOverlay
@@ -430,4 +437,4 @@ export function KanbanBoard({
 			</section>
 		</DragDropContext>
 	);
-}
+});

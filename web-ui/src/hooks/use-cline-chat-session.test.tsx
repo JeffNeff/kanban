@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type ClineChatMessage, useClineChatSession } from "@/hooks/use-cline-chat-session";
 import type { RuntimeTaskImage, RuntimeTaskSessionMode } from "@/runtime/types";
+import { applyTaskChatMessage, clearTaskChatMessages, resetTaskChatStore } from "@/stores/task-chat-store";
 
 interface HookSnapshot {
 	messageIds: string[];
@@ -35,8 +36,6 @@ function HookHarness({
 	taskId,
 	onSendMessage,
 	onLoadMessages,
-	incomingMessages,
-	incomingMessage,
 	onSnapshot,
 }: {
 	taskId: string;
@@ -46,16 +45,12 @@ function HookHarness({
 		options?: { mode?: RuntimeTaskSessionMode; images?: RuntimeTaskImage[] },
 	) => Promise<{ ok: boolean; message?: string; chatMessage?: ClineChatMessage | null }>;
 	onLoadMessages?: (taskId: string) => Promise<ClineChatMessage[] | null>;
-	incomingMessages?: ClineChatMessage[] | null;
-	incomingMessage?: ClineChatMessage | null;
 	onSnapshot: (snapshot: HookSnapshot) => void;
 }): null {
 	const state = useClineChatSession({
 		taskId,
 		onSendMessage,
 		onLoadMessages,
-		incomingMessages,
-		incomingMessage,
 	});
 
 	useEffect(() => {
@@ -82,6 +77,7 @@ describe("useClineChatSession", () => {
 		previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
 			.IS_REACT_ACT_ENVIRONMENT;
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		resetTaskChatStore();
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -91,6 +87,7 @@ describe("useClineChatSession", () => {
 		act(() => {
 			root.unmount();
 		});
+		resetTaskChatStore();
 		container.remove();
 		if (previousActEnvironment === undefined) {
 			delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -100,7 +97,7 @@ describe("useClineChatSession", () => {
 		}
 	});
 
-	it("appends incoming stream messages and updates existing messages by id", async () => {
+	it("appends streamed store messages and updates existing messages by id", async () => {
 		const initialMessage: ClineChatMessage = {
 			id: "initial",
 			role: "assistant",
@@ -130,34 +127,18 @@ describe("useClineChatSession", () => {
 		expect(snapshots.at(-1)?.messageIds).toEqual(["initial"]);
 
 		await act(async () => {
-			root.render(
-				<HookHarness
-					taskId="task-1"
-					onLoadMessages={onLoadMessages}
-					incomingMessage={streamedMessage}
-					onSnapshot={(snapshot) => snapshots.push(snapshot)}
-				/>,
-			);
+			applyTaskChatMessage("task-1", streamedMessage);
 			await Promise.resolve();
 		});
 
 		expect(snapshots.at(-1)?.messageIds).toEqual(["initial", "streamed"]);
 		expect(snapshots.at(-1)?.lastMessageContent).toBe("Stream update");
 
-		const streamedMessageUpdate: ClineChatMessage = {
-			...streamedMessage,
-			content: "Stream update (continued)",
-		};
-
 		await act(async () => {
-			root.render(
-				<HookHarness
-					taskId="task-1"
-					onLoadMessages={onLoadMessages}
-					incomingMessage={streamedMessageUpdate}
-					onSnapshot={(snapshot) => snapshots.push(snapshot)}
-				/>,
-			);
+			applyTaskChatMessage("task-1", {
+				...streamedMessage,
+				content: "Stream update (continued)",
+			});
 			await Promise.resolve();
 		});
 
@@ -195,25 +176,41 @@ describe("useClineChatSession", () => {
 		expect(snapshots.at(-1)?.lastMessageHookEvent).toBe("tool_call_start");
 
 		await act(async () => {
-			root.render(
-				<HookHarness
-					taskId="task-1"
-					onLoadMessages={onLoadMessages}
-					incomingMessage={{
-						...toolStart,
-						meta: {
-							...toolStart.meta,
-							hookEventName: "tool_call_end",
-						},
-					}}
-					onSnapshot={(snapshot) => snapshots.push(snapshot)}
-				/>,
-			);
+			applyTaskChatMessage("task-1", {
+				...toolStart,
+				meta: {
+					...toolStart.meta,
+					hookEventName: "tool_call_end",
+				},
+			});
 			await Promise.resolve();
 		});
 
 		expect(snapshots.at(-1)?.messageIds).toEqual(["tool-1"]);
 		expect(snapshots.at(-1)?.lastMessageHookEvent).toBe("tool_call_end");
+	});
+
+	it("seeds the streamed backlog that arrived before the surface mounted", async () => {
+		const snapshots: HookSnapshot[] = [];
+		applyTaskChatMessage("task-1", {
+			id: "backlog-1",
+			role: "assistant",
+			content: "Arrived early",
+			createdAt: 1,
+		});
+		applyTaskChatMessage("task-1", {
+			id: "backlog-2",
+			role: "assistant",
+			content: "Arrived later",
+			createdAt: 2,
+		});
+
+		await act(async () => {
+			root.render(<HookHarness taskId="task-1" onSnapshot={(snapshot) => snapshots.push(snapshot)} />);
+			await Promise.resolve();
+		});
+
+		expect(snapshots.at(-1)?.messageIds).toEqual(["backlog-1", "backlog-2"]);
 	});
 
 	it("appends the returned chat message after send without reloading history", async () => {
@@ -347,19 +344,12 @@ describe("useClineChatSession", () => {
 		});
 
 		await act(async () => {
-			root.render(
-				<HookHarness
-					taskId="task-1"
-					onLoadMessages={() => deferredLoad.promise}
-					incomingMessage={{
-						id: "streamed-1",
-						role: "assistant",
-						content: "Streaming first",
-						createdAt: 2,
-					}}
-					onSnapshot={(snapshot) => snapshots.push(snapshot)}
-				/>,
-			);
+			applyTaskChatMessage("task-1", {
+				id: "streamed-1",
+				role: "assistant",
+				content: "Streaming first",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
@@ -433,7 +423,7 @@ describe("useClineChatSession", () => {
 		expect(snapshots.at(-1)?.lastMessageContent).toBe("Task two");
 	});
 
-	it("clears local messages when incomingMessages transitions to an explicit empty array", async () => {
+	it("clears local messages when the task chat is cleared in the store", async () => {
 		const loadedMessages: ClineChatMessage[] = [
 			{
 				id: "loaded-1",
@@ -456,7 +446,6 @@ describe("useClineChatSession", () => {
 				<HookHarness
 					taskId="task-1"
 					onLoadMessages={onLoadMessages}
-					incomingMessages={null}
 					onSnapshot={(snapshot) => snapshots.push(snapshot)}
 				/>,
 			);
@@ -466,21 +455,14 @@ describe("useClineChatSession", () => {
 		expect(snapshots.at(-1)?.messageIds).toEqual(["loaded-1", "loaded-2"]);
 
 		await act(async () => {
-			root.render(
-				<HookHarness
-					taskId="task-1"
-					onLoadMessages={onLoadMessages}
-					incomingMessages={[]}
-					onSnapshot={(snapshot) => snapshots.push(snapshot)}
-				/>,
-			);
+			clearTaskChatMessages("task-1");
 			await Promise.resolve();
 		});
 
 		expect(snapshots.at(-1)?.messageIds).toEqual([]);
 	});
 
-	it("preserves loaded history across rerenders when incomingMessages stays null", async () => {
+	it("preserves loaded history across rerenders when no stream activity occurs", async () => {
 		const loadedMessages: ClineChatMessage[] = [
 			{
 				id: "loaded-1",
@@ -503,7 +485,6 @@ describe("useClineChatSession", () => {
 				<HookHarness
 					taskId="task-1"
 					onLoadMessages={onLoadMessages}
-					incomingMessages={null}
 					onSnapshot={(snapshot) => snapshots.push(snapshot)}
 				/>,
 			);
@@ -517,7 +498,6 @@ describe("useClineChatSession", () => {
 				<HookHarness
 					taskId="task-1"
 					onLoadMessages={onLoadMessages}
-					incomingMessages={null}
 					onSnapshot={(snapshot) => snapshots.push(snapshot)}
 				/>,
 			);
