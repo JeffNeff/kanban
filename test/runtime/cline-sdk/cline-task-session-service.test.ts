@@ -215,6 +215,13 @@ function createFakeClineSessionRuntime(): FakeClineSessionRuntimeController {
 				await clearTaskSessionsMock(taskId);
 				clearTaskSessionBinding(taskId);
 			},
+			async disposeTaskSessions(taskId: string): Promise<void> {
+				await clearTaskSessionsMock(taskId);
+				clearTaskSessionBinding(taskId);
+				// Permanent disposal also drops the retained start config, unlike
+				// clearTaskSessions which preserves it so /clear can restart.
+				lastStartRequestByTaskId.delete(taskId);
+			},
 			getTaskSessionId(taskId: string): string | null {
 				return sessionIdByTaskId.get(taskId) ?? null;
 			},

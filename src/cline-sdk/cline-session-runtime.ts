@@ -115,6 +115,7 @@ export interface ClineSessionRuntime {
 	stopTaskSession(taskId: string): Promise<void>;
 	abortTaskSession(taskId: string): Promise<void>;
 	clearTaskSessions(taskId: string): Promise<void>;
+	disposeTaskSessions(taskId: string): Promise<void>;
 	getTaskSessionId(taskId: string): string | null;
 	getTaskProviderId(taskId: string): string | null;
 	canRestartTaskSession(taskId: string): boolean;
@@ -403,12 +404,20 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 			this.taskIdBySessionId.delete(sessionId);
 		}
 		this.clearTaskSessionBinding(taskId);
-		// Drop the retained start config here only. restartTaskSession and
-		// retryAfterContextOverflow both depend on it for live tasks, and neither
-		// goes through clearTaskSessions, so removing it on a full clear is safe and
-		// stops the per-task systemPrompt (tens of KB each) from leaking forever.
-		this.lastStartRequestByTaskId.delete(taskId);
+		// Keep the retained start config here. The /clear command flows through this
+		// helper and must be able to restart the task afterwards — restartTaskSession
+		// and retryAfterContextOverflow both depend on lastStartRequestByTaskId.
+		// Permanent disposal drops it via disposeTaskSessions instead.
 		await this.releaseTaskMcpToolBundle(taskId);
+	}
+
+	async disposeTaskSessions(taskId: string): Promise<void> {
+		await this.clearTaskSessions(taskId);
+		// Permanent disposal additionally frees the retained start config. Keeping it
+		// would leak the per-task systemPrompt (tens of KB each) forever, so dropping
+		// it here is the memory bound from #273. Safe only because the task is gone
+		// for good; never reached by /clear, which must preserve it to restart.
+		this.lastStartRequestByTaskId.delete(taskId);
 	}
 
 	getTaskSessionId(taskId: string): string | null {

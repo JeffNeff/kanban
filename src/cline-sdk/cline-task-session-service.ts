@@ -736,7 +736,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	async disposeTaskSession(taskId: string): Promise<void> {
 		this.pendingTurnCancelTaskIds.delete(taskId);
 		this.providerIdByTaskId.delete(taskId);
-		await this.sessionRuntime.clearTaskSessions(taskId).catch(() => undefined);
+		await this.sessionRuntime.disposeTaskSessions(taskId).catch(() => undefined);
 		this.messageRepository.evictTask(taskId);
 	}
 
