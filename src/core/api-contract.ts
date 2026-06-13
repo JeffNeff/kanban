@@ -12,6 +12,9 @@ export const runtimeWorkspaceFileStatusSchema = z.enum([
 ]);
 export type RuntimeWorkspaceFileStatus = z.infer<typeof runtimeWorkspaceFileStatusSchema>;
 
+export const runtimeWorkspaceFileTextOmitReasonSchema = z.enum(["not-loaded", "too-large", "binary"]);
+export type RuntimeWorkspaceFileTextOmitReason = z.infer<typeof runtimeWorkspaceFileTextOmitReasonSchema>;
+
 export const runtimeWorkspaceFileChangeSchema = z.object({
 	path: z.string(),
 	previousPath: z.string().optional(),
@@ -20,6 +23,11 @@ export const runtimeWorkspaceFileChangeSchema = z.object({
 	deletions: z.number(),
 	oldText: z.string().nullable(),
 	newText: z.string().nullable(),
+	// When set, oldText/newText were intentionally not materialized: lazy
+	// responses only carry text for the requested file, and oversized or binary
+	// files never carry text.
+	textOmitted: z.boolean().optional(),
+	omitReason: runtimeWorkspaceFileTextOmitReasonSchema.optional(),
 });
 export type RuntimeWorkspaceFileChange = z.infer<typeof runtimeWorkspaceFileChangeSchema>;
 
@@ -27,6 +35,14 @@ export const runtimeWorkspaceChangesRequestSchema = z.object({
 	taskId: z.string(),
 	baseRef: z.string(),
 	mode: z.enum(["working_copy", "last_turn"]).optional(),
+	// Echo of the stateKey from the previous response. When it still matches,
+	// the server answers with an `unchanged` stub instead of rebuilding and
+	// re-shipping every file — the dominant case for the polling detail view.
+	knownStateKey: z.string().optional(),
+	// Opt-in: only materialize oldText/newText for `textPath` instead of every
+	// changed file. Non-polling consumers (git history) keep full text.
+	lazyText: z.boolean().optional(),
+	textPath: z.string().nullable().optional(),
 });
 export type RuntimeWorkspaceChangesRequest = z.infer<typeof runtimeWorkspaceChangesRequestSchema>;
 
@@ -37,6 +53,13 @@ export const runtimeWorkspaceChangesResponseSchema = z.object({
 	repoRoot: z.string(),
 	generatedAt: z.number(),
 	files: z.array(runtimeWorkspaceFileChangeSchema),
+	stateKey: z.string().optional(),
+	// True when knownStateKey matched: files is empty and the client should keep
+	// its previous data.
+	unchanged: z.boolean().optional(),
+	totalFileCount: z.number().int().nonnegative().optional(),
+	truncated: z.boolean().optional(),
+	warning: z.string().nullable().optional(),
 });
 export type RuntimeWorkspaceChangesResponse = z.infer<typeof runtimeWorkspaceChangesResponseSchema>;
 

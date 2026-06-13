@@ -27,6 +27,7 @@ import {
 	getWorkspaceChanges,
 	getWorkspaceChangesBetweenRefs,
 	getWorkspaceChangesFromRef,
+	type WorkspaceChangesTextOptions,
 } from "../workspace/get-workspace-changes";
 import { getCommitDiff, getGitLog, getGitRefs } from "../workspace/git-history";
 import { discardGitChanges, getGitSyncSummary, runGitCheckoutAction, runGitSyncAction } from "../workspace/git-sync";
@@ -280,6 +281,11 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 		},
 		loadChanges: async (workspaceScope, input) => {
 			const normalizedInput = normalizeRequiredTaskWorkspaceScopeInput(input);
+			const textOptions: WorkspaceChangesTextOptions = {
+				knownStateKey: input.knownStateKey,
+				lazyText: input.lazyText,
+				textPath: input.textPath,
+			};
 			let taskCwd: string;
 			try {
 				taskCwd = await resolveTaskCwd({
@@ -292,7 +298,7 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 				if (!isMissingTaskWorktreeError(error)) {
 					throw error;
 				}
-				return await createEmptyWorkspaceChangesResponse(workspaceScope.workspacePath);
+				return await createEmptyWorkspaceChangesResponse(workspaceScope.workspacePath, textOptions);
 			}
 			if (normalizedInput.mode === "last_turn") {
 				const terminalManager = await deps.ensureTerminalManagerForWorkspace(
@@ -307,21 +313,23 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 				const fromCheckpoint = summary?.previousTurnCheckpoint;
 				const toCheckpoint = summary?.latestTurnCheckpoint;
 				if (!toCheckpoint) {
-					return await createEmptyWorkspaceChangesResponse(taskCwd);
+					return await createEmptyWorkspaceChangesResponse(taskCwd, textOptions);
 				}
 				if (summary?.state === "running" || !fromCheckpoint) {
 					return await getWorkspaceChangesFromRef({
 						cwd: taskCwd,
 						fromRef: toCheckpoint.commit,
+						options: textOptions,
 					});
 				}
 				return await getWorkspaceChangesBetweenRefs({
 					cwd: taskCwd,
 					fromRef: fromCheckpoint.commit,
 					toRef: toCheckpoint.commit,
+					options: textOptions,
 				});
 			}
-			return await getWorkspaceChanges(taskCwd);
+			return await getWorkspaceChanges(taskCwd, textOptions);
 		},
 		ensureWorktree: async (workspaceScope, input) => {
 			const body = parseWorktreeEnsureRequest(input);

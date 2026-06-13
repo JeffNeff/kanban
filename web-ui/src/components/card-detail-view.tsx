@@ -32,8 +32,9 @@ import { useTerminalThemeColors } from "@/terminal/theme-colors";
 import { type BoardCard, type CardSelection, getTaskAutoReviewCancelButtonLabel } from "@/types";
 import { useWindowEvent } from "@/utils/react-use";
 
-// We still poll the open detail diff because line content can change without changing
-// the overall file or line counts that drive the shared workspace metadata stream.
+// We poll the open detail diff while a task is running because in-place line
+// edits can change without bumping the file/additions/deletions counters that
+// drive the shared workspace metadata stream's `taskWorkspaceStateVersion`.
 const DETAIL_DIFF_POLL_INTERVAL_MS = 1_000;
 const DIFF_MODE_ACTIVE_BACKGROUND = "color-mix(in srgb, var(--color-surface-3) 80%, var(--color-text-primary))";
 
@@ -188,6 +189,26 @@ function WorkspaceChangesEmptyPanel({ title }: { title: string }): React.ReactEl
 				<div className="flex flex-col items-center justify-center gap-3 py-12 text-text-tertiary">
 					<GitCompareArrows size={40} />
 					<h3 className="font-semibold text-text-secondary">{title}</h3>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function WorkspaceChangesTruncatedPanel({
+	title,
+	description,
+}: {
+	title: string;
+	description: string;
+}): React.ReactElement {
+	return (
+		<div className="flex min-h-0 min-w-0 bg-surface-0" style={{ flex: "1.6 1 0" }}>
+			<div className="kb-empty-state-center flex-1">
+				<div className="flex flex-col items-center justify-center gap-3 px-8 py-12 text-center text-text-tertiary">
+					<GitCompareArrows size={40} />
+					<h3 className="font-semibold text-text-secondary">{title}</h3>
+					<p className="m-0 max-w-xl text-sm leading-6 text-text-tertiary">{description}</p>
 				</div>
 			</div>
 		</div>
@@ -490,15 +511,26 @@ export function CardDetailView({
 		selection.card.baseRef,
 		diffMode,
 		taskWorkspaceStateVersion,
-		isDocumentVisible && !gitHistoryPanel && selection.column.id !== "trash" ? DETAIL_DIFF_POLL_INTERVAL_MS : null,
+		isDocumentVisible && !gitHistoryPanel && selection.column.id !== "trash" && sessionSummary?.state === "running"
+			? DETAIL_DIFF_POLL_INTERVAL_MS
+			: null,
 		lastTurnViewKey,
 		true,
+		selectedPath,
 	);
 	const runtimeFiles = workspaceChanges?.files ?? null;
 	const isWorkspaceChangesPending = isRuntimeAvailable && workspaceChanges === null;
+	const isWorkspaceChangesTruncated = Boolean(workspaceChanges?.truncated);
 	const hasNoWorkspaceFileChanges =
 		isRuntimeAvailable && workspaceChanges !== null && runtimeFiles !== null && runtimeFiles.length === 0;
 	const emptyDiffTitle = diffMode === "last_turn" ? "No changes since last turn" : "No working changes";
+	const truncatedDiffTitle =
+		diffMode === "last_turn" ? "Too many last-turn changes to render" : "Too many changes to render";
+	const truncatedDiffDescription =
+		workspaceChanges?.warning ??
+		(workspaceChanges?.totalFileCount && workspaceChanges.totalFileCount > 0
+			? `This workspace has ${workspaceChanges.totalFileCount} changed files, which is above the safe rendering limit.`
+			: "This workspace is above the safe rendering limit.");
 	const taskCardsPanelPercent = `${(taskCardsPanelRatio * 100).toFixed(1)}%`;
 	const detailContentPanelPercent = `${((1 - taskCardsPanelRatio) * 100).toFixed(1)}%`;
 	const agentPanelPercent = `${(agentPanelRatio * 100).toFixed(1)}%`;
@@ -725,6 +757,11 @@ export function CardDetailView({
 							<div className="flex min-h-0 flex-1">
 								{isWorkspaceChangesPending ? (
 									<WorkspaceChangesLoadingPanel panelFlex="1 1 0" />
+								) : isWorkspaceChangesTruncated ? (
+									<WorkspaceChangesTruncatedPanel
+										title={truncatedDiffTitle}
+										description={truncatedDiffDescription}
+									/>
 								) : hasNoWorkspaceFileChanges ? (
 									<WorkspaceChangesEmptyPanel title={emptyDiffTitle} />
 								) : (
@@ -864,6 +901,11 @@ export function CardDetailView({
 								<div className="flex min-h-0 flex-1">
 									{isWorkspaceChangesPending ? (
 										<WorkspaceChangesLoadingPanel panelFlex={detailDiffFileTreePanelFlex} />
+									) : isWorkspaceChangesTruncated ? (
+										<WorkspaceChangesTruncatedPanel
+											title={truncatedDiffTitle}
+											description={truncatedDiffDescription}
+										/>
 									) : hasNoWorkspaceFileChanges ? (
 										<WorkspaceChangesEmptyPanel title={emptyDiffTitle} />
 									) : (

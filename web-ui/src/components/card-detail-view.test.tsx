@@ -304,6 +304,108 @@ describe("CardDetailView", () => {
 		expect(lastCall?.[7]).toBe(true);
 	});
 
+	it("shows a safety panel instead of mounting the diff viewer when changes are truncated", async () => {
+		mockUseRuntimeWorkspaceChanges.mockReturnValue({
+			changes: {
+				repoRoot: "/tmp/project",
+				generatedAt: Date.now(),
+				files: [],
+				totalFileCount: 1000,
+				truncated: true,
+				warning: "Too many changes to render safely.",
+			},
+			isRuntimeAvailable: true,
+		});
+
+		await act(async () => {
+			root.render(
+				<CardDetailView
+					selection={createSelection()}
+					currentProjectId="workspace-1"
+					sessionSummary={null}
+					taskSessions={{}}
+					onSessionSummary={() => {}}
+					onCardSelect={() => {}}
+					onTaskDragEnd={() => {}}
+					onMoveToTrash={() => {}}
+					bottomTerminalOpen={false}
+					bottomTerminalTaskId={null}
+					bottomTerminalSummary={null}
+					onBottomTerminalClose={() => {}}
+				/>,
+			);
+		});
+
+		expect(container.textContent).toContain("Too many changes to render");
+		expect(container.textContent).toContain("Too many changes to render safely.");
+		expect(mockDiffViewerPanel).not.toHaveBeenCalled();
+	});
+
+	it("polls the detail diff only while the session is running and passes the selected file", async () => {
+		await act(async () => {
+			root.render(
+				<CardDetailView
+					selection={createSelection()}
+					currentProjectId="workspace-1"
+					sessionSummary={null}
+					taskSessions={{}}
+					onSessionSummary={() => {}}
+					onCardSelect={() => {}}
+					onTaskDragEnd={() => {}}
+					onMoveToTrash={() => {}}
+					bottomTerminalOpen={false}
+					bottomTerminalTaskId={null}
+					bottomTerminalSummary={null}
+					onBottomTerminalClose={() => {}}
+					isDocumentVisible
+				/>,
+			);
+		});
+
+		let lastCall = mockUseRuntimeWorkspaceChanges.mock.calls.at(-1);
+		expect(lastCall?.[5]).toBeNull();
+		// The selected path defaults to the first changed file and is forwarded
+		// so the server only materializes that file's diff text.
+		expect(lastCall?.[8]).toBe("src/example.ts");
+
+		await act(async () => {
+			root.render(
+				<CardDetailView
+					selection={createSelection()}
+					currentProjectId="workspace-1"
+					sessionSummary={{
+						taskId: "task-1",
+						state: "running",
+						agentId: "claude",
+						workspacePath: null,
+						pid: null,
+						startedAt: null,
+						updatedAt: Date.now(),
+						lastOutputAt: null,
+						reviewReason: null,
+						exitCode: null,
+						lastHookAt: null,
+						latestHookActivity: null,
+						warningMessage: null,
+					}}
+					taskSessions={{}}
+					onSessionSummary={() => {}}
+					onCardSelect={() => {}}
+					onTaskDragEnd={() => {}}
+					onMoveToTrash={() => {}}
+					bottomTerminalOpen={false}
+					bottomTerminalTaskId={null}
+					bottomTerminalSummary={null}
+					onBottomTerminalClose={() => {}}
+					isDocumentVisible
+				/>,
+			);
+		});
+
+		lastCall = mockUseRuntimeWorkspaceChanges.mock.calls.at(-1);
+		expect(lastCall?.[5]).toBe(1_000);
+	});
+
 	it("keeps the active diff mode visually highlighted", async () => {
 		await act(async () => {
 			root.render(

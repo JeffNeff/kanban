@@ -117,6 +117,7 @@ describe("createWorkspaceApi loadChanges", () => {
 			cwd: "/tmp/worktree",
 			fromRef: "1111111",
 			toRef: "2222222",
+			options: { knownStateKey: undefined, lazyText: undefined, textPath: undefined },
 		});
 		expect(workspaceChangesMocks.getWorkspaceChangesFromRef).not.toHaveBeenCalled();
 	});
@@ -165,6 +166,7 @@ describe("createWorkspaceApi loadChanges", () => {
 		expect(workspaceChangesMocks.getWorkspaceChangesFromRef).toHaveBeenCalledWith({
 			cwd: "/tmp/worktree",
 			fromRef: "2222222",
+			options: { knownStateKey: undefined, lazyText: undefined, textPath: undefined },
 		});
 		expect(workspaceChangesMocks.getWorkspaceChangesBetweenRefs).not.toHaveBeenCalled();
 	});
@@ -218,6 +220,7 @@ describe("createWorkspaceApi loadChanges", () => {
 			cwd: "/tmp/worktree",
 			fromRef: "2222222",
 			toRef: "3333333",
+			options: { knownStateKey: undefined, lazyText: undefined, textPath: undefined },
 		});
 	});
 
@@ -289,6 +292,7 @@ describe("createWorkspaceApi loadChanges", () => {
 			cwd: "/tmp/worktree",
 			fromRef: "cline-2",
 			toRef: "cline-3",
+			options: { knownStateKey: undefined, lazyText: undefined, textPath: undefined },
 		});
 	});
 
@@ -321,7 +325,11 @@ describe("createWorkspaceApi loadChanges", () => {
 		);
 
 		expect(response).toBe(emptyResponse);
-		expect(workspaceChangesMocks.createEmptyWorkspaceChangesResponse).toHaveBeenCalledWith("/tmp/repo");
+		expect(workspaceChangesMocks.createEmptyWorkspaceChangesResponse).toHaveBeenCalledWith("/tmp/repo", {
+			knownStateKey: undefined,
+			lazyText: undefined,
+			textPath: undefined,
+		});
 		expect(workspaceChangesMocks.getWorkspaceChanges).not.toHaveBeenCalled();
 	});
 });
