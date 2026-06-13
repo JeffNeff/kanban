@@ -54,6 +54,7 @@ export interface UseProjectNavigationResult {
 	clineSessionContextVersion: ReturnType<typeof useRuntimeStateStream>["clineSessionContextVersion"];
 	streamError: string | null;
 	isRuntimeDisconnected: boolean;
+	reconnectAttempts: number;
 	hasReceivedSnapshot: boolean;
 	hasNoProjects: boolean;
 	isProjectSwitching: boolean;
@@ -86,6 +87,7 @@ export function useProjectNavigation({ onProjectSwitchStart }: UseProjectNavigat
 		clineSessionContextVersion,
 		streamError,
 		isRuntimeDisconnected,
+		reconnectAttempts,
 		hasReceivedSnapshot,
 	} = useRuntimeStateStream(requestedProjectId);
 
@@ -273,6 +275,7 @@ export function useProjectNavigation({ onProjectSwitchStart }: UseProjectNavigat
 		clineSessionContextVersion,
 		streamError,
 		isRuntimeDisconnected,
+		reconnectAttempts,
 		hasReceivedSnapshot,
 		hasNoProjects,
 		isProjectSwitching,

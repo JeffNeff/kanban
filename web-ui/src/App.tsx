@@ -14,6 +14,7 @@ import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-pa
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { ProjectNavigationPanel } from "@/components/project-navigation-panel";
+import { RuntimeReconnectingBanner } from "@/components/runtime-reconnecting-banner";
 import { RuntimeSettingsDialog, type RuntimeSettingsSection } from "@/components/runtime-settings-dialog";
 import { StartupOnboardingDialog } from "@/components/startup-onboarding-dialog";
 import { TaskCreateDialog } from "@/components/task-create-dialog";
@@ -74,6 +75,12 @@ import {
 import { useTerminalThemeColors } from "@/terminal/theme-colors";
 import type { BoardData } from "@/types";
 
+// How many failed reconnect attempts to ride out behind the non-blocking
+// "Reconnecting" banner before falling back to the full-screen dead end. The
+// stream hook caps its backoff at 5s, so this is ~22s of silent retries — long
+// enough to survive sleep/tunnel blips, short enough to surface a real outage.
+const STREAM_HARD_FALLBACK_ATTEMPTS = 8;
+
 export default function App(): ReactElement {
 	const terminalThemeColors = useTerminalThemeColors();
 	const [board, setBoard] = useState<BoardData>(() => createInitialBoardData());
@@ -103,6 +110,7 @@ export default function App(): ReactElement {
 		clineSessionContextVersion,
 		streamError,
 		isRuntimeDisconnected,
+		reconnectAttempts,
 		hasReceivedSnapshot,
 		navigationCurrentProjectId,
 		removingProjectId,
@@ -782,7 +790,10 @@ export default function App(): ReactElement {
 		/>
 	) : undefined;
 
-	if (isRuntimeDisconnected) {
+	// Only fall back to the full-screen dead end after the stream hook has spent
+	// its backoff budget failing to reconnect. Transient drops keep the board
+	// mounted behind a non-blocking banner while auto-reconnect runs.
+	if (isRuntimeDisconnected && reconnectAttempts >= STREAM_HARD_FALLBACK_ATTEMPTS) {
 		return <RuntimeDisconnectedFallback />;
 	}
 	if (isKanbanAccessBlocked) {
@@ -791,6 +802,7 @@ export default function App(): ReactElement {
 
 	return (
 		<LayoutCustomizationsProvider onResetBottomTerminalLayoutCustomizations={resetBottomTerminalLayoutCustomizations}>
+			{isRuntimeDisconnected ? <RuntimeReconnectingBanner /> : null}
 			<div className="flex h-[100svh] min-w-0 overflow-hidden">
 				{!selectedCard ? (
 					<ProjectNavigationPanel

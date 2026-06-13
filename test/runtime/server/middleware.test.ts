@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { evaluateCors, evaluateHost, handleSocketUpgrade } from "../../../src/server/middleware";
 
 const ALLOWED_ORIGIN = "http://127.0.0.1:3484";
@@ -130,6 +130,10 @@ describe("evaluateHost", () => {
 });
 
 describe("handleSocketUpgrade", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	it("passes through upgrades whose Host and Origin are both allowed", () => {
 		const socket = new PassThrough();
 		const request = makeFakeRequest({ host: "127.0.0.1:3484", origin: ALLOWED_ORIGIN });
@@ -165,5 +169,31 @@ describe("handleSocketUpgrade", () => {
 		const result = handleSocketUpgrade(request, socket);
 		expect(result).toEqual({ end: true });
 		expect(socket.destroyed).toBe(true);
+	});
+
+	it("logs the offending Origin so origin-policy blocks are distinguishable in triage", () => {
+		const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const socket = new PassThrough();
+		const request = makeFakeRequest({ host: "127.0.0.1:3484", origin: "http://evil.example.com" });
+
+		handleSocketUpgrade(request, socket);
+
+		expect(writeSpy).toHaveBeenCalledTimes(1);
+		const logged = String(writeSpy.mock.calls[0]?.[0] ?? "");
+		expect(logged).toContain("origin not allowed");
+		expect(logged).toContain("http://evil.example.com");
+	});
+
+	it("logs the offending Host for rejected upgrades", () => {
+		const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const socket = new PassThrough();
+		const request = makeFakeRequest({ host: "attacker.example.com:3484", origin: ALLOWED_ORIGIN });
+
+		handleSocketUpgrade(request, socket);
+
+		expect(writeSpy).toHaveBeenCalledTimes(1);
+		const logged = String(writeSpy.mock.calls[0]?.[0] ?? "");
+		expect(logged).toContain("host not allowed");
+		expect(logged).toContain("attacker.example.com:3484");
 	});
 });

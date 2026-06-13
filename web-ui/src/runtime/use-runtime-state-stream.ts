@@ -17,6 +17,12 @@ import { applyTaskChatMessage, clearTaskChatMessages, resetTaskChatStore } from 
 
 const STREAM_RECONNECT_BASE_DELAY_MS = 500;
 const STREAM_RECONNECT_MAX_DELAY_MS = 5_000;
+// If no frame arrives for this long while the tab is visible, assume the socket
+// is half-open (laptop sleep, SSH tunnel idle drop) and force a reconnect. The
+// server-side websocket heartbeat reaps the server's half; this catches the
+// client's half, which a dead TCP path never surfaces as onclose/onerror.
+const STREAM_STALE_RECONNECT_MS = 30_000;
+const STREAM_STALE_CHECK_INTERVAL_MS = 5_000;
 
 function mergeTaskSessionSummaries(
 	currentSessions: Record<string, RuntimeTaskSessionSummary>,
@@ -54,6 +60,7 @@ export interface UseRuntimeStateStreamResult {
 	clineSessionContextVersion: number;
 	streamError: string | null;
 	isRuntimeDisconnected: boolean;
+	reconnectAttempts: number;
 	hasReceivedSnapshot: boolean;
 }
 
@@ -67,12 +74,14 @@ interface RuntimeStateStreamStore {
 	clineSessionContextVersion: number;
 	streamError: string | null;
 	isRuntimeDisconnected: boolean;
+	reconnectAttempts: number;
 	hasReceivedSnapshot: boolean;
 }
 
 type RuntimeStateStreamAction =
 	| { type: "requested_workspace_changed" }
 	| { type: "stream_connected" }
+	| { type: "reconnect_scheduled"; attempt: number }
 	| { type: "snapshot"; payload: RuntimeStateStreamSnapshotMessage }
 	| {
 			type: "projects_updated";
@@ -99,6 +108,7 @@ function createInitialRuntimeStateStreamStore(requestedWorkspaceId: string | nul
 		clineSessionContextVersion: 0,
 		streamError: null,
 		isRuntimeDisconnected: false,
+		reconnectAttempts: 0,
 		hasReceivedSnapshot: false,
 	};
 }
@@ -124,6 +134,7 @@ function runtimeStateStreamReducer(
 			workspaceMetadata: null,
 			streamError: null,
 			isRuntimeDisconnected: false,
+			reconnectAttempts: 0,
 			hasReceivedSnapshot: false,
 			latestMcpAuthStatuses: state.latestMcpAuthStatuses,
 			clineSessionContextVersion: state.clineSessionContextVersion,
@@ -134,6 +145,13 @@ function runtimeStateStreamReducer(
 			...state,
 			streamError: null,
 			isRuntimeDisconnected: false,
+			reconnectAttempts: 0,
+		};
+	}
+	if (action.type === "reconnect_scheduled") {
+		return {
+			...state,
+			reconnectAttempts: action.attempt,
 		};
 	}
 	if (action.type === "snapshot") {
@@ -156,6 +174,7 @@ function runtimeStateStreamReducer(
 			clineSessionContextVersion: action.payload.clineSessionContextVersion,
 			streamError: null,
 			isRuntimeDisconnected: false,
+			reconnectAttempts: 0,
 			hasReceivedSnapshot: true,
 		};
 	}
@@ -248,6 +267,7 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 		let socket: WebSocket | null = null;
 		let reconnectTimer: number | null = null;
 		let reconnectAttempt = 0;
+		let lastFrameAt = Date.now();
 		let activeWorkspaceId = requestedWorkspaceId;
 		let requestedWorkspaceForConnection = requestedWorkspaceId;
 
@@ -274,9 +294,22 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 			}
 			const delay = Math.min(STREAM_RECONNECT_MAX_DELAY_MS, STREAM_RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt);
 			reconnectAttempt += 1;
+			dispatch({ type: "reconnect_scheduled", attempt: reconnectAttempt });
 			reconnectTimer = window.setTimeout(() => {
 				connect();
 			}, delay);
+		};
+
+		// Force an immediate reconnect, bypassing the backoff timer. Used when an
+		// external liveness signal (tab regaining focus, network restored, or a
+		// stale socket) tells us the current connection is dead even though it has
+		// not surfaced an onclose/onerror.
+		const forceReconnect = () => {
+			if (cancelled) {
+				return;
+			}
+			dispatch({ type: "stream_disconnected", message: "Runtime stream reconnecting." });
+			connect();
 		};
 
 		const connect = () => {
@@ -288,6 +321,7 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 				reconnectTimer = null;
 			}
 			cleanupSocket();
+			lastFrameAt = Date.now();
 			try {
 				socket = new WebSocket(getRuntimeStreamUrl(requestedWorkspaceForConnection));
 			} catch (error) {
@@ -300,9 +334,11 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 			}
 			socket.onopen = () => {
 				reconnectAttempt = 0;
+				lastFrameAt = Date.now();
 				dispatch({ type: "stream_connected" });
 			};
 			socket.onmessage = (event) => {
+				lastFrameAt = Date.now();
 				try {
 					const payload = JSON.parse(String(event.data)) as RuntimeStateStreamMessage;
 					if (payload.type === "snapshot") {
@@ -424,13 +460,60 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 					type: "stream_disconnected",
 					message: "Runtime stream connection failed.",
 				});
+				// onerror does not always precede an onclose (notably for sockets that
+				// never finished opening), so schedule a reconnect here too. The timer
+				// guard makes this a no-op when onclose also fires.
+				scheduleReconnect();
 			};
 		};
+
+		// Half-open sockets (laptop sleep, idle SSH tunnel drop) never fire onclose
+		// or onerror, so the connection looks alive while no frames arrive. Probe the
+		// gap between frames while the tab is visible and force a reconnect once the
+		// socket has been silent past the staleness window.
+		const staleCheckTimer = window.setInterval(() => {
+			if (cancelled || document.visibilityState !== "visible") {
+				return;
+			}
+			if (!socket || socket.readyState !== WebSocket.OPEN) {
+				return;
+			}
+			if (Date.now() - lastFrameAt > STREAM_STALE_RECONNECT_MS) {
+				forceReconnect();
+			}
+		}, STREAM_STALE_CHECK_INTERVAL_MS);
+
+		const handleVisibilityChange = () => {
+			if (cancelled || document.visibilityState !== "visible") {
+				return;
+			}
+			// Returning to a backgrounded tab is the first moment we can notice a
+			// socket that died while suspended; reconnect if it is no longer open or
+			// has gone silent during the idle period.
+			if (!socket || socket.readyState !== WebSocket.OPEN || Date.now() - lastFrameAt > STREAM_STALE_RECONNECT_MS) {
+				forceReconnect();
+			}
+		};
+
+		const handleOnline = () => {
+			if (cancelled) {
+				return;
+			}
+			if (!socket || socket.readyState !== WebSocket.OPEN) {
+				forceReconnect();
+			}
+		};
+
+		document.addEventListener("visibilitychange", handleVisibilityChange);
+		window.addEventListener("online", handleOnline);
 
 		connect();
 
 		return () => {
 			cancelled = true;
+			window.clearInterval(staleCheckTimer);
+			document.removeEventListener("visibilitychange", handleVisibilityChange);
+			window.removeEventListener("online", handleOnline);
 			if (reconnectTimer != null) {
 				window.clearTimeout(reconnectTimer);
 			}
@@ -448,6 +531,7 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 		clineSessionContextVersion: state.clineSessionContextVersion,
 		streamError: state.streamError,
 		isRuntimeDisconnected: state.isRuntimeDisconnected,
+		reconnectAttempts: state.reconnectAttempts,
 		hasReceivedSnapshot: state.hasReceivedSnapshot,
 	};
 }
