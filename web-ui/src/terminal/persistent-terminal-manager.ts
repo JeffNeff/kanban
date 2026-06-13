@@ -518,7 +518,15 @@ class PersistentTerminal {
 			if (this.disposed || this.ioSocket !== ioSocket) {
 				return;
 			}
+			// onerror can fire WITHOUT a following onclose — notably for sockets that
+			// never finished opening (laptop sleep, idle SSH tunnel drop) — which would
+			// otherwise strand a dead socket with no recovery queued. Tear it down and
+			// queue a backoff reconnect, mirroring the runtime stream. A clean close
+			// carrying a non-retryable code (1000/1011) arrives via onclose without a
+			// preceding onerror, so the close-code gating stays in onclose.
+			this.disconnectIo();
 			this.setIoError("Terminal stream failed. Reconnecting…");
+			this.scheduleIoReconnect();
 		};
 		ioSocket.onclose = (event) => {
 			if (this.disposed || this.ioSocket !== ioSocket) {
@@ -599,7 +607,13 @@ class PersistentTerminal {
 			if (this.disposed || this.controlSocket !== controlSocket) {
 				return;
 			}
+			// Same rationale as the io onerror: schedule recovery here too so an
+			// onerror with no following onclose (a socket that never opened) does not
+			// strand the control channel. Non-retryable close codes still arrive via
+			// onclose, which keeps the close-code gating below authoritative.
+			this.disconnectControl();
 			this.setControlError("Terminal control connection failed. Reconnecting…");
+			this.scheduleControlReconnect();
 		};
 		controlSocket.onclose = (event) => {
 			if (this.disposed || this.controlSocket !== controlSocket) {
