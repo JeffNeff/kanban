@@ -134,4 +134,52 @@ describe("LockedFileSystem", () => {
 			tempDir.cleanup();
 		}
 	});
+
+	it("retries indefinitely on ELOCKED when waitForever is set, reporting progress", async () => {
+		const tempDir = createTempDir("kanban-locked-fs-");
+		try {
+			const filePath = join(tempDir.path, "state.json");
+			const lockedFileSystem = new LockedFileSystem();
+			const elocked = Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" });
+			lockfileMocks.lock
+				.mockReset()
+				.mockRejectedValueOnce(elocked)
+				.mockRejectedValueOnce(elocked)
+				.mockResolvedValueOnce(lockfileMocks.release);
+			const onWaiting = vi.fn();
+			const operation = vi.fn(async () => "done");
+
+			const result = await lockedFileSystem.withLock(
+				{ path: filePath, type: "file", waitForever: true, onWaiting },
+				operation,
+			);
+
+			expect(result).toBe("done");
+			expect(lockfileMocks.lock).toHaveBeenCalledTimes(3);
+			expect(operation).toHaveBeenCalledTimes(1);
+			expect(onWaiting).toHaveBeenCalledTimes(2);
+			expect(onWaiting.mock.calls[0]?.[0]).toMatchObject({ attempts: 1 });
+			expect(onWaiting.mock.calls[1]?.[0]).toMatchObject({ attempts: 2 });
+		} finally {
+			tempDir.cleanup();
+		}
+	});
+
+	it("rethrows a non-ELOCKED error immediately even when waitForever is set", async () => {
+		const tempDir = createTempDir("kanban-locked-fs-");
+		try {
+			const filePath = join(tempDir.path, "state.json");
+			const lockedFileSystem = new LockedFileSystem();
+			lockfileMocks.lock.mockReset().mockRejectedValue(new Error("EACCES: permission denied"));
+			const onWaiting = vi.fn();
+
+			await expect(
+				lockedFileSystem.withLock({ path: filePath, type: "file", waitForever: true, onWaiting }, async () => "x"),
+			).rejects.toThrow("EACCES");
+			expect(lockfileMocks.lock).toHaveBeenCalledTimes(1);
+			expect(onWaiting).not.toHaveBeenCalled();
+		} finally {
+			tempDir.cleanup();
+		}
+	});
 });

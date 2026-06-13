@@ -145,6 +145,9 @@ function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined):
 	if (!summary) {
 		return null;
 	}
+	if (summary.state === "queued") {
+		return { dotColor: SESSION_ACTIVITY_COLOR.waiting, text: "Queued" };
+	}
 	if (isCardCreditLimitError(summary)) {
 		return { dotColor: SESSION_ACTIVITY_COLOR.warning, text: "Out of credits" };
 	}

@@ -13,6 +13,7 @@ import type { ClineTaskSessionService } from "../../../src/cline-sdk/cline-task-
 import { createInMemoryClineTaskSessionService } from "../../../src/cline-sdk/cline-task-session-service";
 import { createClineWatcherRegistry } from "../../../src/cline-sdk/cline-watcher-registry";
 import type { RuntimeTaskImage, RuntimeTaskSessionMode } from "../../../src/core/api-contract";
+import { createHomeAgentSessionId } from "../../../src/core/home-agent-session";
 
 const originalArgv = [...process.argv];
 const originalExecArgv = [...process.execArgv];
@@ -419,6 +420,84 @@ describe("InMemoryClineTaskSessionService", () => {
 		expect(summary.state).toBe("running");
 		expect(summary.workspacePath).toBe("/tmp/worktree");
 		expect(service.listMessages("task-1").map((message) => message.content)).toEqual(["Investigate startup"]);
+	});
+
+	it("queues task starts beyond the concurrency limit and promotes them as slots free", async () => {
+		const runtime = createFakeClineSessionRuntime();
+		const runtimeSetup = createFakeRuntimeSetup();
+		const service = createInMemoryClineTaskSessionService({
+			createSessionRuntime: (options) => runtime.createRuntime(options),
+			createRuntimeSetup: vi.fn(async (_workspacePath: string) => runtimeSetup.setup),
+			maxConcurrentSessionStarts: 1,
+		});
+		services.push(service);
+
+		// Hold the single start slot by blocking task-1's initial turn.
+		const firstTurn = createDeferred<void>();
+		runtime.startTaskSessionMock.mockImplementation(
+			async (request: StartClineSessionRuntimeRequest & { sessionId: string }) => {
+				if (request.taskId === "task-1") {
+					await firstTurn.promise;
+				}
+				return { sessionId: request.sessionId, result: {} };
+			},
+		);
+
+		const first = await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/wt1", prompt: "go" });
+		expect(first.state).toBe("running");
+
+		const second = await service.startTaskSession({ taskId: "task-2", cwd: "/tmp/wt2", prompt: "go" });
+		expect(second.state).toBe("queued");
+
+		// task-1 occupies the only slot, so only it reaches the runtime; task-2 waits.
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(1);
+		});
+		expect(service.getSummary("task-2")?.state).toBe("queued");
+
+		// Releasing task-1 frees the slot; task-2 promotes to running and starts.
+		firstTurn.resolve();
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(2);
+		});
+		await vi.waitFor(() => {
+			expect(service.getSummary("task-2")?.state).toBe("running");
+		});
+		expect(runtime.startTaskSessionMock.mock.calls[1]?.[0]?.taskId).toBe("task-2");
+	});
+
+	it("does not queue the interactive home agent session", async () => {
+		const runtime = createFakeClineSessionRuntime();
+		const runtimeSetup = createFakeRuntimeSetup();
+		const service = createInMemoryClineTaskSessionService({
+			createSessionRuntime: (options) => runtime.createRuntime(options),
+			createRuntimeSetup: vi.fn(async (_workspacePath: string) => runtimeSetup.setup),
+			maxConcurrentSessionStarts: 1,
+		});
+		services.push(service);
+
+		const blockedTurn = createDeferred<void>();
+		runtime.startTaskSessionMock.mockImplementation(
+			async (request: StartClineSessionRuntimeRequest & { sessionId: string }) => {
+				if (request.taskId === "task-1") {
+					await blockedTurn.promise;
+				}
+				return { sessionId: request.sessionId, result: {} };
+			},
+		);
+
+		const taskSummary = await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/wt1", prompt: "go" });
+		expect(taskSummary.state).toBe("running");
+
+		// The home agent bypasses the cap even though the only slot is held by task-1.
+		const homeAgentId = createHomeAgentSessionId("workspace-1", "cline");
+		const homeSummary = await service.startTaskSession({ taskId: homeAgentId, cwd: "/tmp/wt2", prompt: "go" });
+		expect(homeSummary.state).toBe("running");
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(2);
+		});
+
+		blockedTurn.resolve();
 	});
 
 	it("disposes cached runtime setups when the service shuts down", async () => {

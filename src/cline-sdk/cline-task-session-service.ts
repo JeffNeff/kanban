@@ -12,6 +12,7 @@ import type {
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveHomeAgentAppendSystemPrompt } from "../prompts/append-system-prompt";
 import { captureTaskTurnCheckpoint, deleteTaskTurnCheckpointRef } from "../workspace/turn-checkpoints";
+import { AsyncSemaphore, type AsyncSemaphoreReleaser } from "./async-semaphore";
 import {
 	compactPersistedMessagesForContextOverflow,
 	isContextOverflowError,
@@ -107,6 +108,32 @@ export interface CreateInMemoryClineTaskSessionServiceOptions {
 	createMessageRepository?: () => ClineMessageRepository;
 	createRuntimeSetup?: (workspacePath: string) => Promise<ClineRuntimeSetup>;
 	watcherRegistry?: ClineWatcherRegistry;
+	/**
+	 * Maximum number of task sessions allowed to run their initial agent turn at
+	 * once. Additional starts queue (state "queued") until a slot frees. Defaults
+	 * to the KANBAN_MAX_CONCURRENT_SESSION_STARTS env var, then 5.
+	 */
+	maxConcurrentSessionStarts?: number;
+}
+
+const DEFAULT_MAX_CONCURRENT_SESSION_STARTS = 5;
+
+// All native Cline sessions execute in-process in the single runtime server, so a
+// burst of task starts (e.g. moving 5-10 cards to in progress together) loads
+// every session at once with no cap. Bound how many initial agent turns run
+// simultaneously; starts beyond the limit queue and begin as slots free.
+function resolveMaxConcurrentSessionStarts(explicit?: number): number {
+	if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 1) {
+		return Math.floor(explicit);
+	}
+	const raw = process.env.KANBAN_MAX_CONCURRENT_SESSION_STARTS?.trim();
+	if (raw) {
+		const parsed = Number.parseInt(raw, 10);
+		if (Number.isFinite(parsed) && parsed >= 1) {
+			return parsed;
+		}
+	}
+	return DEFAULT_MAX_CONCURRENT_SESSION_STARTS;
 }
 
 function toErrorMessage(error: unknown): string {
@@ -167,8 +194,10 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	private readonly messageRepository: ClineMessageRepository;
 	private readonly watcherRegistry: ClineWatcherRegistry;
 	private readonly runtimeSetupLeaseByWorkspacePath = new Map<string, Promise<ClineRuntimeSetupLease>>();
+	private readonly startSemaphore: AsyncSemaphore;
 
 	constructor(options: CreateInMemoryClineTaskSessionServiceOptions = {}) {
+		this.startSemaphore = new AsyncSemaphore(resolveMaxConcurrentSessionStarts(options.maxConcurrentSessionStarts));
 		const createSessionRuntime = options.createSessionRuntime ?? createInMemoryClineSessionRuntime;
 		const createMessageRepository = options.createMessageRepository ?? createInMemoryClineMessageRepository;
 		this.watcherRegistry =
@@ -324,7 +353,9 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 			!request.resumeFromTrash &&
 			!request.resumeFromPersistence &&
 			existing &&
-			(existing.summary.state === "running" || existing.summary.state === "awaiting_review")
+			(existing.summary.state === "running" ||
+				existing.summary.state === "queued" ||
+				existing.summary.state === "awaiting_review")
 		) {
 			return cloneSummary(existing.summary);
 		}
@@ -374,32 +405,66 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 		this.messageRepository.setTaskEntry(request.taskId, entry);
 		this.pendingTurnCancelTaskIds.delete(request.taskId);
 
+		// Gate the initial agent turn behind the start semaphore so a burst of task
+		// starts queues instead of overloading the in-process runtime. Trash restores
+		// (no fresh turn) and the interactive home agent are exempt. Claim a slot
+		// synchronously here; if none is free the session is shown as "queued" and the
+		// async start below waits for one.
+		const willRunInitialTurn = normalizedPrompt.length > 0 || hasRequestImages;
+		const shouldGateStart = willRunInitialTurn && !request.resumeFromTrash && !isHomeAgentSessionId(request.taskId);
+		let startPermit: AsyncSemaphoreReleaser | null = shouldGateStart ? this.startSemaphore.tryAcquire() : null;
+		const startQueued = shouldGateStart && startPermit === null;
+
 		if (!request.resumeFromTrash && (normalizedPrompt.length > 0 || hasRequestImages)) {
 			const message = createMessage(request.taskId, "user", normalizedPrompt, request.images);
 			entry.messages.push(message);
 			this.emitMessage(request.taskId, message);
-			const runningSummary = updateSummary(entry, {
-				state: "running",
-				reviewReason: null,
-				lastOutputAt: now(),
-				lastHookAt: now(),
-				latestHookActivity: {
-					activityText: "Agent active",
-					toolName: null,
-					toolInputSummary: null,
-					finalMessage: null,
-					hookEventName: "turn_start",
-					notificationType: null,
-					source: "cline-sdk",
-				},
-			});
-			this.emitSummary(runningSummary);
+			const kickoffSummary = startQueued
+				? updateSummary(entry, {
+						state: "queued",
+						reviewReason: null,
+						lastOutputAt: now(),
+						lastHookAt: now(),
+						latestHookActivity: {
+							activityText: "Queued",
+							toolName: null,
+							toolInputSummary: null,
+							finalMessage: null,
+							hookEventName: "queued",
+							notificationType: null,
+							source: "cline-sdk",
+						},
+					})
+				: updateSummary(entry, {
+						state: "running",
+						reviewReason: null,
+						lastOutputAt: now(),
+						lastHookAt: now(),
+						latestHookActivity: {
+							activityText: "Agent active",
+							toolName: null,
+							toolInputSummary: null,
+							finalMessage: null,
+							hookEventName: "turn_start",
+							notificationType: null,
+							source: "cline-sdk",
+						},
+					});
+			this.emitSummary(kickoffSummary);
 		}
 		this.emitSummary(entry.summary);
 
 		void (async () => {
 			const assistantCountBeforeStart = entry.messages.filter((message) => message.role === "assistant").length;
 			try {
+				if (startQueued) {
+					// No slot was free at request time; wait for one before kicking off.
+					startPermit = await this.startSemaphore.acquire();
+					if (!this.promoteQueuedStartToRunning(request.taskId, entry)) {
+						// Stopped, cleared, or removed while queued — abandon this start.
+						return;
+					}
+				}
 				const runtimeSetup = await this.ensureRuntimeSetup(request.cwd);
 				const runtimePrompt = runtimeSetup.resolvePrompt(
 					buildClineStartPrompt(request.prompt, request.startInPlanMode),
@@ -455,10 +520,42 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 				}
 			} catch (error) {
 				this.emitTaskFailure(request.taskId, entry, "start", error);
+			} finally {
+				// Free the slot for the next queued start once the initial turn settles.
+				startPermit?.();
 			}
 		})();
 
 		return cloneSummary(entry.summary);
+	}
+
+	// Flip a queued session to running once its start slot is acquired. Returns
+	// false when the session was stopped, cleared, or removed while queued (so the
+	// caller abandons the start and releases the slot) — detected by the entry no
+	// longer being the same queued entry.
+	private promoteQueuedStartToRunning(taskId: string, entry: ClineTaskSessionEntry): boolean {
+		const currentEntry = this.messageRepository.getTaskEntry(taskId);
+		if (!currentEntry || currentEntry !== entry || entry.summary.state !== "queued") {
+			return false;
+		}
+		this.emitSummary(
+			updateSummary(entry, {
+				state: "running",
+				reviewReason: null,
+				lastOutputAt: now(),
+				lastHookAt: now(),
+				latestHookActivity: {
+					activityText: "Agent active",
+					toolName: null,
+					toolInputSummary: null,
+					finalMessage: null,
+					hookEventName: "turn_start",
+					notificationType: null,
+					source: "cline-sdk",
+				},
+			}),
+		);
+		return true;
 	}
 
 	async stopTaskSession(taskId: string): Promise<RuntimeTaskSessionSummary | null> {

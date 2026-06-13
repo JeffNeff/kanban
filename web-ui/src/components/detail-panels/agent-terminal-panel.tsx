@@ -58,6 +58,9 @@ function describeState(summary: RuntimeTaskSessionSummary | null): string {
 	if (!summary) {
 		return "No session yet";
 	}
+	if (summary.state === "queued") {
+		return "Queued";
+	}
 	if (summary.state === "running") {
 		return "Running";
 	}
@@ -77,6 +80,9 @@ type StatusTagStyle = "neutral" | "success" | "warning" | "danger";
 
 function getStateTagStyle(summary: RuntimeTaskSessionSummary | null): StatusTagStyle {
 	if (!summary) {
+		return "neutral";
+	}
+	if (summary.state === "queued") {
 		return "neutral";
 	}
 	if (summary.state === "running") {
@@ -176,7 +182,7 @@ function AgentTerminalPanelLayout({
 }: AgentTerminalPanelProps & { sessionControls: AgentTerminalSessionControls }): ReactElement {
 	const { containerRef, canReconnect, lastError, isStopping, clearTerminal, reconnectTerminal, stopTerminal } =
 		sessionControls;
-	const canStop = summary?.state === "running" || summary?.state === "awaiting_review";
+	const canStop = summary?.state === "running" || summary?.state === "queued" || summary?.state === "awaiting_review";
 	const statusLabel = useMemo(() => describeState(summary), [summary]);
 	const statusTagStyle = useMemo(() => getStateTagStyle(summary), [summary]);
 	const agentLabel = useMemo(() => {
