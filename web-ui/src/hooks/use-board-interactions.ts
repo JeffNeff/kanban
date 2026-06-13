@@ -57,6 +57,7 @@ interface UseBoardInteractionsInput {
 	setIsClearTrashDialogOpen: Dispatch<SetStateAction<boolean>>;
 	setIsGitHistoryOpen: Dispatch<SetStateAction<boolean>>;
 	stopTaskSession: (taskId: string) => Promise<void>;
+	disposeTaskChatSession: (taskId: string) => Promise<void>;
 	cleanupTaskWorkspace: (taskId: string) => Promise<unknown>;
 	ensureTaskWorkspace: UseTaskSessionsResult["ensureTaskWorkspace"];
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
@@ -105,6 +106,7 @@ export function useBoardInteractions({
 	setIsClearTrashDialogOpen,
 	setIsGitHistoryOpen,
 	stopTaskSession,
+	disposeTaskChatSession,
 	cleanupTaskWorkspace,
 	ensureTaskWorkspace,
 	startTaskSession,
@@ -851,12 +853,17 @@ export function useBoardInteractions({
 			await Promise.all(
 				taskIds.map(async (taskId) => {
 					await stopTaskSession(taskId);
+					// Permanent deletion (clearing trash): drop the server-side session
+					// state, not just the worktree, so transcripts stop accumulating in
+					// the runtime heap.
+					await disposeTaskChatSession(taskId);
 					await cleanupTaskWorkspace(taskId);
 				}),
 			);
 		})();
 	}, [
 		cleanupTaskWorkspace,
+		disposeTaskChatSession,
 		selectedTaskId,
 		setBoard,
 		setIsClearTrashDialogOpen,

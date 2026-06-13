@@ -12,6 +12,7 @@ function createNoopMcpRuntimeService() {
 		})),
 		getAuthStatuses: vi.fn(async () => []),
 		authorizeServer: vi.fn(),
+		dispose: vi.fn(async () => {}),
 	};
 }
 
@@ -91,6 +92,7 @@ describe("InMemoryClineSessionRuntime", () => {
 				})),
 				getAuthStatuses: vi.fn(async () => []),
 				authorizeServer: vi.fn(),
+				dispose: vi.fn(async () => {}),
 			}),
 		});
 

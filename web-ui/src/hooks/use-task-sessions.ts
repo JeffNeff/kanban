@@ -53,6 +53,7 @@ export interface UseTaskSessionsResult {
 	ensureTaskWorkspace: (task: BoardCard) => Promise<EnsureTaskWorkspaceResult>;
 	startTaskSession: (task: BoardCard, options?: StartTaskSessionOptions) => Promise<StartTaskSessionResult>;
 	stopTaskSession: (taskId: string) => Promise<void>;
+	disposeTaskChatSession: (taskId: string) => Promise<void>;
 	sendTaskSessionInput: (
 		taskId: string,
 		text: string,
@@ -201,6 +202,21 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		[currentProjectId],
 	);
 
+	const disposeTaskChatSession = useCallback(
+		async (taskId: string): Promise<void> => {
+			if (!currentProjectId) {
+				return;
+			}
+			try {
+				const trpcClient = getRuntimeTrpcClient(currentProjectId);
+				await trpcClient.runtime.disposeTaskChatSession.mutate({ taskId });
+			} catch {
+				// Ignore dispose errors during permanent deletion cleanup.
+			}
+		},
+		[currentProjectId],
+	);
+
 	const sendTaskSessionInput = useCallback(
 		async (taskId: string, text: string, options?: SendTerminalInputOptions): Promise<SendTaskSessionInputResult> => {
 			const appendNewline = options?.appendNewline ?? true;
@@ -288,6 +304,7 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		ensureTaskWorkspace,
 		startTaskSession,
 		stopTaskSession,
+		disposeTaskChatSession,
 		sendTaskSessionInput,
 		sendTaskChatMessage,
 		abortTaskChatTurn,

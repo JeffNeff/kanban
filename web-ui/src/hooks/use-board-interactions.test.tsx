@@ -119,6 +119,7 @@ function HookHarness({
 		setIsClearTrashDialogOpen,
 		setIsGitHistoryOpen,
 		stopTaskSession: NOOP_STOP_SESSION,
+		disposeTaskChatSession: NOOP_STOP_SESSION,
 		cleanupTaskWorkspace: NOOP_CLEANUP_WORKSPACE,
 		ensureTaskWorkspace,
 		startTaskSession,

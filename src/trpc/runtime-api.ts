@@ -37,6 +37,7 @@ import {
 	parseTaskChatMessagesRequest,
 	parseTaskChatReloadRequest,
 	parseTaskChatSendRequest,
+	parseTaskSessionDisposeRequest,
 	parseTaskSessionInputRequest,
 	parseTaskSessionStartRequest,
 	parseTaskSessionStopRequest,
@@ -347,6 +348,22 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				};
 			}
 		},
+		disposeTaskChatSession: async (workspaceScope, input) => {
+			try {
+				const body = parseTaskSessionDisposeRequest(input);
+				const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
+				await clineTaskSessionService.disposeTaskSession(body.taskId);
+				return {
+					ok: true,
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return {
+					ok: false,
+					error: message,
+				};
+			}
+		},
 		sendTaskSessionInput: async (workspaceScope, input) => {
 			try {
 				const body = parseTaskSessionInputRequest(input);
@@ -386,17 +403,29 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				const body = parseTaskChatMessagesRequest(input);
 				const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
 				const summary = clineTaskSessionService.getSummary(body.taskId);
-				const messages = await clineTaskSessionService.loadTaskSessionMessages(body.taskId);
-				if (!summary && messages.length === 0) {
+				const allMessages = await clineTaskSessionService.loadTaskSessionMessages(body.taskId);
+				if (!summary && allMessages.length === 0) {
 					return {
 						ok: false,
 						messages: [],
 						error: "Task chat session is not available.",
 					};
 				}
+				// Window the transcript so a long session never ships its full
+				// history in one response. `before` selects everything older than a
+				// cursor message; `limit` keeps only the newest N of the selection.
+				// With neither set this returns the whole array (legacy behavior).
+				const cursorIndex = body.before ? allMessages.findIndex((message) => message.id === body.before) : -1;
+				const upperBound = cursorIndex >= 0 ? cursorIndex : allMessages.length;
+				const lowerBound = body.limit !== undefined ? Math.max(0, upperBound - body.limit) : 0;
+				const messages =
+					lowerBound > 0 || upperBound < allMessages.length
+						? allMessages.slice(lowerBound, upperBound)
+						: allMessages;
 				return {
 					ok: true,
 					messages,
+					hasMore: lowerBound > 0,
 				};
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

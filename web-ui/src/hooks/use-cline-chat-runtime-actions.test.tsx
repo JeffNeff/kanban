@@ -185,7 +185,7 @@ describe("useClineChatRuntimeActions", () => {
 			text: "hello",
 			mode: "plan",
 		});
-		expect(getTaskChatMessagesQueryMock).toHaveBeenCalledWith({ taskId: "task-1" });
+		expect(getTaskChatMessagesQueryMock).toHaveBeenCalledWith({ taskId: "task-1", limit: 800 });
 		expect(abortTaskChatTurnMutateMock).toHaveBeenCalledWith({ taskId: "task-1" });
 		expect(cancelTaskChatTurnMutateMock).toHaveBeenCalledWith({ taskId: "task-1" });
 		expect(onSessionSummary).toHaveBeenCalledTimes(3);

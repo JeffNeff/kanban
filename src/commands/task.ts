@@ -452,6 +452,20 @@ async function stopTaskRuntimeSession(
 		.catch(() => null);
 }
 
+// Permanently release the server-side Cline session state (transcript entry,
+// retained start config, persisted SDK sessions) for a task that is being
+// deleted, so a long-lived runtime does not keep it resident forever.
+async function disposeTaskRuntimeSession(
+	runtimeClient: ReturnType<typeof createRuntimeTrpcClient>,
+	taskId: string,
+): Promise<void> {
+	await runtimeClient.runtime.disposeTaskChatSession
+		.mutate({
+			taskId,
+		})
+		.catch(() => null);
+}
+
 async function deleteTaskWorkspace(
 	runtimeClient: ReturnType<typeof createRuntimeTrpcClient>,
 	taskId: string,
@@ -1044,10 +1058,15 @@ async function deleteTaskCommand(input: {
 	);
 
 	const workspaceCleanupResults = await Promise.all(
-		mutation.value.deletedTaskIds.map(async (taskId) => ({
-			taskId,
-			...(await deleteTaskWorkspace(runtimeClient, taskId)),
-		})),
+		mutation.value.deletedTaskIds.map(async (taskId) => {
+			// Permanent deletion: release the server-side session state too, not just
+			// the worktree, so the task's transcript stops living in the heap.
+			await disposeTaskRuntimeSession(runtimeClient, taskId);
+			return {
+				taskId,
+				...(await deleteTaskWorkspace(runtimeClient, taskId)),
+			};
+		}),
 	);
 
 	return {

@@ -1028,6 +1028,17 @@ export const runtimeTaskSessionStopResponseSchema = z.object({
 });
 export type RuntimeTaskSessionStopResponse = z.infer<typeof runtimeTaskSessionStopResponseSchema>;
 
+export const runtimeTaskSessionDisposeRequestSchema = z.object({
+	taskId: z.string(),
+});
+export type RuntimeTaskSessionDisposeRequest = z.infer<typeof runtimeTaskSessionDisposeRequestSchema>;
+
+export const runtimeTaskSessionDisposeResponseSchema = z.object({
+	ok: z.boolean(),
+	error: z.string().optional(),
+});
+export type RuntimeTaskSessionDisposeResponse = z.infer<typeof runtimeTaskSessionDisposeResponseSchema>;
+
 export const runtimeTaskSessionInputRequestSchema = z.object({
 	taskId: z.string(),
 	text: z.string(),
@@ -1065,12 +1076,20 @@ export type RuntimeTaskChatMessage = z.infer<typeof runtimeTaskChatMessageSchema
 
 export const runtimeTaskChatMessagesRequestSchema = z.object({
 	taskId: z.string(),
+	// Optional pagination. Omitting both returns the full transcript (legacy
+	// behavior). `limit` caps how many messages are returned; `before` is a
+	// message id cursor — only messages strictly older than it are considered,
+	// so the UI can load earlier pages without ever shipping the whole array.
+	limit: z.number().int().positive().max(2000).optional(),
+	before: z.string().optional(),
 });
 export type RuntimeTaskChatMessagesRequest = z.infer<typeof runtimeTaskChatMessagesRequestSchema>;
 
 export const runtimeTaskChatMessagesResponseSchema = z.object({
 	ok: z.boolean(),
 	messages: z.array(runtimeTaskChatMessageSchema),
+	// True when older messages exist before the returned window.
+	hasMore: z.boolean().optional(),
 	error: z.string().optional(),
 });
 export type RuntimeTaskChatMessagesResponse = z.infer<typeof runtimeTaskChatMessagesResponseSchema>;

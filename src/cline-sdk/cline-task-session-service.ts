@@ -91,6 +91,7 @@ export interface ClineTaskSessionService {
 	): Promise<RuntimeTaskSessionSummary | null>;
 	reloadTaskSession(taskId: string): Promise<RuntimeTaskSessionSummary | null>;
 	clearTaskSession(taskId: string): Promise<RuntimeTaskSessionSummary | null>;
+	disposeTaskSession(taskId: string): Promise<void>;
 	rebindPersistedTaskSession(taskId: string): Promise<RuntimeTaskSessionSummary | null>;
 	getSummary(taskId: string): RuntimeTaskSessionSummary | null;
 	listSummaries(): RuntimeTaskSessionSummary[];
@@ -724,6 +725,19 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 		this.messageRepository.setTaskEntry(taskId, clearedEntry);
 		this.emitSummary(clearedEntry.summary);
 		return cloneSummary(clearedEntry.summary);
+	}
+
+	// Permanently release every trace of a deleted task: its persisted SDK
+	// sessions, the runtime's retained start config and bindings, and the
+	// in-memory transcript entry + hydrated cache. Distinct from clearTaskSession
+	// (the /clear command), which keeps the task alive with a fresh empty entry.
+	// Only safe for permanent deletion — never for awaiting_review/interrupted or
+	// move-to-trash, where the persisted session must survive for resume.
+	async disposeTaskSession(taskId: string): Promise<void> {
+		this.pendingTurnCancelTaskIds.delete(taskId);
+		this.providerIdByTaskId.delete(taskId);
+		await this.sessionRuntime.clearTaskSessions(taskId).catch(() => undefined);
+		this.messageRepository.evictTask(taskId);
 	}
 
 	async rebindPersistedTaskSession(taskId: string): Promise<RuntimeTaskSessionSummary | null> {

@@ -234,6 +234,7 @@ function createClineTaskSessionServiceMock() {
 		cancelTaskTurn: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
 		sendTaskSessionInput: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
 		clearTaskSession: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
+		disposeTaskSession: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 		reloadTaskSession: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
 		rebindPersistedTaskSession: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(
 			async () => null,
@@ -1527,6 +1528,45 @@ describe("createRuntimeApi startTaskSession", () => {
 		expect(response.ok).toBe(true);
 		expect(response.messages).toEqual([persistedMessage]);
 		expect(clineTaskSessionService.loadTaskSessionMessages).toHaveBeenCalledWith("task-1");
+	});
+
+	it("windows chat history to the requested recent limit and reports more remaining", async () => {
+		const messages = Array.from({ length: 10 }, (_, index) => ({
+			id: `message-${index}`,
+			role: "assistant" as const,
+			content: `Message ${index}`,
+			createdAt: index,
+		}));
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue(messages);
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => ({}) as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const scope = { workspaceId: "workspace-1", workspacePath: "/tmp/repo" };
+
+		const recent = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3 });
+		expect(recent.ok).toBe(true);
+		expect(recent.messages.map((message) => message.id)).toEqual(["message-7", "message-8", "message-9"]);
+		expect(recent.hasMore).toBe(true);
+
+		// Page backwards from the oldest message currently shown.
+		const earlier = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3, before: "message-7" });
+		expect(earlier.messages.map((message) => message.id)).toEqual(["message-4", "message-5", "message-6"]);
+		expect(earlier.hasMore).toBe(true);
+
+		// No limit returns the full transcript with nothing more to load.
+		const full = await api.getTaskChatMessages(scope, { taskId: "task-1" });
+		expect(full.messages).toHaveLength(10);
+		expect(full.hasMore).toBe(false);
 	});
 
 	it("reloads a chat session through the Cline task session service", async () => {

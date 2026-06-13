@@ -132,6 +132,56 @@ describe("InMemoryClineMessageRepository", () => {
 		expect(loadPersistedSession).not.toHaveBeenCalled();
 	});
 
+	it("truncates oversized tool output when hydrating persisted history", async () => {
+		const repository = createInMemoryClineMessageRepository();
+		const hugeOutput = "x".repeat(40_000);
+		const loadPersistedSession = vi.fn(async () =>
+			createPersistedSnapshot([
+				{
+					role: "assistant",
+					content: [
+						{
+							type: "tool_use",
+							id: "tool-1",
+							name: "read_file",
+							input: { path: "big.txt" },
+						},
+					],
+				},
+				{
+					role: "user",
+					content: [
+						{
+							type: "tool_result",
+							tool_use_id: "tool-1",
+							content: hugeOutput,
+						},
+					],
+				},
+			]),
+		);
+
+		const messages = await repository.hydrateTaskMessages("task-1", loadPersistedSession);
+		const toolMessage = messages.find((message) => message.role === "tool");
+
+		expect(toolMessage).toBeDefined();
+		// The full 40k output must not be inlined verbatim into the chat content.
+		expect(toolMessage?.content.length ?? 0).toBeLessThan(hugeOutput.length);
+		expect(toolMessage?.content).toContain("[truncated");
+	});
+
+	it("evicts a task's live entry and hydrated cache on permanent deletion", async () => {
+		const repository = createInMemoryClineMessageRepository();
+		const entry = createEntry("task-1");
+		entry.messages.push(createMessage("task-1", "assistant", "Live response"));
+		repository.setTaskEntry("task-1", entry);
+
+		expect(repository.getTaskEntry("task-1")).not.toBeNull();
+		repository.evictTask("task-1");
+		expect(repository.getTaskEntry("task-1")).toBeNull();
+		expect(repository.listMessages("task-1")).toEqual([]);
+	});
+
 	it("drops hydrated message cache when explicitly cleared", async () => {
 		const repository = createInMemoryClineMessageRepository();
 		const loadPersistedSession = vi

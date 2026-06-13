@@ -15,13 +15,21 @@ import {
 	startToolCallMessage,
 	updateSummary,
 } from "./cline-session-state";
+import { LruMap } from "./lru-map";
 import type { ClineSdkPersistedMessage } from "./sdk-runtime-boundary";
+
+// Bound how many finished tasks' fully hydrated transcripts stay resident at
+// once. Live tasks are served from `entries`; this cache only holds history for
+// tasks being browsed after they end, so a small window is plenty and keeps a
+// long-lived server from accumulating every task's transcript in the heap.
+const MAX_HYDRATED_TASK_TRANSCRIPTS = 24;
 
 export interface ClineMessageRepository {
 	onSummary(listener: (summary: RuntimeTaskSessionSummary) => void): () => void;
 	onMessage(listener: (taskId: string, message: ClineTaskMessage) => void): () => void;
 	setTaskEntry(taskId: string, entry: ClineTaskSessionEntry): void;
 	clearHydratedTaskMessages(taskId: string): void;
+	evictTask(taskId: string): void;
 	getTaskEntry(taskId: string): ClineTaskSessionEntry | null;
 	getSummary(taskId: string): RuntimeTaskSessionSummary | null;
 	listSummaries(): RuntimeTaskSessionSummary[];
@@ -39,7 +47,7 @@ export interface ClineMessageRepository {
 // Own the in-memory task entries plus summary and message fanout, so future SDK-backed hydration can slot in behind one boundary.
 export class InMemoryClineMessageRepository implements ClineMessageRepository {
 	private readonly entries = new Map<string, ClineTaskSessionEntry>();
-	private readonly hydratedMessagesByTaskId = new Map<string, ClineTaskMessage[]>();
+	private readonly hydratedMessagesByTaskId = new LruMap<string, ClineTaskMessage[]>(MAX_HYDRATED_TASK_TRANSCRIPTS);
 	private readonly summaryListeners = new Set<(summary: RuntimeTaskSessionSummary) => void>();
 	private readonly messageListeners = new Set<(taskId: string, message: ClineTaskMessage) => void>();
 
@@ -63,6 +71,14 @@ export class InMemoryClineMessageRepository implements ClineMessageRepository {
 	}
 
 	clearHydratedTaskMessages(taskId: string): void {
+		this.hydratedMessagesByTaskId.delete(taskId);
+	}
+
+	// Fully drop a task's heap footprint. Called when a task is permanently
+	// deleted, so its (potentially long) transcript stops living in the server
+	// heap for the lifetime of the process.
+	evictTask(taskId: string): void {
+		this.entries.delete(taskId);
 		this.hydratedMessagesByTaskId.delete(taskId);
 	}
 
