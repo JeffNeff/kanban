@@ -12,7 +12,7 @@ const workspaceStateMocks = vi.hoisted(() => ({
 	loadWorkspaceContext: vi.fn(),
 	loadWorkspaceContextById: vi.fn(),
 	loadWorkspaceState: vi.fn(),
-	loadWorkspaceBoardById: vi.fn(),
+	loadWorkspaceBoardByIdCached: vi.fn(),
 }));
 
 vi.mock("../../../src/state/workspace-state", () => workspaceStateMocks);

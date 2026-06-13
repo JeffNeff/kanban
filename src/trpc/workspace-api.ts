@@ -46,7 +46,11 @@ export interface CreateWorkspaceApiDependencies {
 		workspaceId: string;
 		workspacePath: string;
 	}) => Promise<ClineTaskSessionService>;
-	broadcastRuntimeWorkspaceStateUpdated: (workspaceId: string, workspacePath: string) => Promise<void> | void;
+	broadcastRuntimeWorkspaceStateUpdated: (
+		workspaceId: string,
+		workspacePath: string,
+		options?: { workspaceState?: RuntimeWorkspaceStateResponse },
+	) => Promise<void> | void;
 	broadcastRuntimeProjectsUpdated: (preferredCurrentProjectId: string | null) => Promise<void> | void;
 	buildWorkspaceStateSnapshot: (workspaceId: string, workspacePath: string) => Promise<RuntimeWorkspaceStateResponse>;
 }
@@ -383,7 +387,12 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 					input.sessions[summary.taskId] = summary;
 				}
 				const response = await saveWorkspaceState(workspaceScope.workspacePath, input);
-				void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceScope.workspaceId, workspaceScope.workspacePath);
+				// The saved response already carries the board and the live-session
+				// overlay we just wrote, so hand it to the broadcast directly instead
+				// of forcing it to re-read and re-parse the same state from disk.
+				void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceScope.workspaceId, workspaceScope.workspacePath, {
+					workspaceState: response,
+				});
 				void deps.broadcastRuntimeProjectsUpdated(workspaceScope.workspaceId);
 				return response;
 			} catch (error) {

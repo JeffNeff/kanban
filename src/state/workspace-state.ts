@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, realpath, rm } from "node:fs/promises";
+import { readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { z } from "zod";
@@ -299,8 +299,45 @@ async function readWorkspaceBoard(workspaceId: string): Promise<RuntimeBoardData
 	);
 }
 
-export async function loadWorkspaceBoardById(workspaceId: string): Promise<RuntimeBoardData> {
-	return await readWorkspaceBoard(workspaceId);
+// Project-summary broadcasts re-read every project's board on each fan-out, so
+// the same unchanged board.json is parsed and validated many times per second
+// while agents stream. Cache the parsed board keyed by the file's mtime: a save
+// rewrites the file (bumping mtime), so the next read transparently refreshes,
+// while repeated reads between writes skip the disk read + JSON parse + schema
+// validation. The returned board is shared and must be treated as read-only.
+interface CachedWorkspaceBoard {
+	mtimeMs: number;
+	board: RuntimeBoardData;
+}
+
+const boardCacheByWorkspaceId = new Map<string, CachedWorkspaceBoard>();
+
+export async function loadWorkspaceBoardByIdCached(workspaceId: string): Promise<RuntimeBoardData> {
+	const boardPath = getWorkspaceBoardPath(workspaceId);
+	let mtimeMs: number | null = null;
+	try {
+		mtimeMs = (await stat(boardPath)).mtimeMs;
+	} catch (error) {
+		if (!isNodeErrorWithCode(error, "ENOENT")) {
+			const message = error instanceof Error ? error.message : String(error);
+			throw new Error(`Could not stat board file at ${boardPath}. ${message}`);
+		}
+		// Missing board file: there is nothing to key a cache entry on, so fall
+		// through to readWorkspaceBoard (which returns an empty board) every time.
+	}
+	if (mtimeMs !== null) {
+		const cached = boardCacheByWorkspaceId.get(workspaceId);
+		if (cached && cached.mtimeMs === mtimeMs) {
+			return cached.board;
+		}
+	}
+	const board = await readWorkspaceBoard(workspaceId);
+	if (mtimeMs !== null) {
+		boardCacheByWorkspaceId.set(workspaceId, { mtimeMs, board });
+	} else {
+		boardCacheByWorkspaceId.delete(workspaceId);
+	}
+	return board;
 }
 
 async function readWorkspaceSessions(workspaceId: string): Promise<Record<string, RuntimeTaskSessionSummary>> {
@@ -545,6 +582,7 @@ export function invalidateGitRepositoryInfoCache(repoPath: string): void {
 }
 
 function invalidateWorkspaceContextCacheForWorkspaceId(workspaceId: string): void {
+	boardCacheByWorkspaceId.delete(workspaceId);
 	for (const [repoPath, entry] of workspaceEntryByRepoPath) {
 		if (entry.workspaceId === workspaceId) {
 			workspaceEntryByRepoPath.delete(repoPath);
@@ -557,6 +595,7 @@ export function clearWorkspaceContextCaches(): void {
 	repoPathByResolvedCwd.clear();
 	workspaceEntryByRepoPath.clear();
 	gitRepositoryInfoByRepoPath.clear();
+	boardCacheByWorkspaceId.clear();
 }
 
 async function resolveWorkspacePath(cwd: string): Promise<string> {

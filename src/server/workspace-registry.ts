@@ -8,7 +8,7 @@ import type {
 } from "../core/api-contract";
 import {
 	listWorkspaceIndexEntries,
-	loadWorkspaceBoardById,
+	loadWorkspaceBoardByIdCached,
 	loadWorkspaceContext,
 	loadWorkspaceState,
 	type RuntimeWorkspaceIndexEntry,
@@ -302,7 +302,7 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		_repoPath: string,
 	): Promise<RuntimeProjectTaskCounts> => {
 		try {
-			const board = await loadWorkspaceBoardById(workspaceId);
+			const board = await loadWorkspaceBoardByIdCached(workspaceId);
 			const persistedCounts = countTasksByColumn(board);
 			const terminalManager = getTerminalManagerForWorkspace(workspaceId);
 			if (!terminalManager) {

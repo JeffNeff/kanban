@@ -1,16 +1,68 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import type { ClineTaskMessage } from "../../../src/cline-sdk/cline-session-state";
-import type { RuntimeWorkspaceStateResponse } from "../../../src/core/api-contract";
+import type {
+	RuntimeProjectSummary,
+	RuntimeTaskSessionSummary,
+	RuntimeWorkspaceStateResponse,
+} from "../../../src/core/api-contract";
 import { createRuntimeStateHub, type RuntimeStateHub } from "../../../src/server/runtime-state-hub";
+import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
 
 const WORKSPACE_ID = "workspace-1";
 const WORKSPACE_PATH = "/tmp/kanban-runtime-state-hub-test-does-not-exist";
 const TASK_ID = "task-1";
 const CHAT_FLUSH_WAIT_MS = 400;
+// Short debounce windows so coalesced broadcasts settle quickly under test; the
+// task-session flush itself still runs on the fixed 150ms batch interval.
+const PROJECTS_DEBOUNCE_MS = 30;
+const WORKSPACE_STATE_DEBOUNCE_MS = 30;
+const BROADCAST_SETTLE_WAIT_MS = 400;
+
+function buildTaskSessionSummary(overrides: Partial<RuntimeTaskSessionSummary> = {}): RuntimeTaskSessionSummary {
+	return {
+		taskId: TASK_ID,
+		state: "running",
+		agentId: "cline",
+		workspacePath: WORKSPACE_PATH,
+		pid: 1234,
+		startedAt: 1,
+		updatedAt: 2,
+		lastOutputAt: 2,
+		reviewReason: null,
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+		...overrides,
+	};
+}
+
+// A terminal session manager stand-in that lets a test drive summary emissions
+// through the hub's onSummary subscription.
+function createControllableTerminalManager(): {
+	manager: TerminalSessionManager;
+	emit: (summary: RuntimeTaskSessionSummary) => void;
+} {
+	let listener: ((summary: RuntimeTaskSessionSummary) => void) | null = null;
+	const manager = {
+		onSummary(next: (summary: RuntimeTaskSessionSummary) => void) {
+			listener = next;
+			return () => {
+				listener = null;
+			};
+		},
+		listSummaries() {
+			return [];
+		},
+	} as unknown as TerminalSessionManager;
+	return {
+		manager,
+		emit: (summary) => listener?.(summary),
+	};
+}
 
 interface ConnectedClient {
 	ws: WebSocket;
@@ -57,11 +109,24 @@ describe("createRuntimeStateHub", () => {
 	let hub: RuntimeStateHub;
 	let port: number;
 	let connectedClients: ConnectedClient[];
+	let buildProjectsPayload: Mock<
+		(preferred: string | null) => Promise<{ currentProjectId: string | null; projects: RuntimeProjectSummary[] }>
+	>;
+	let buildWorkspaceStateSnapshot: Mock<
+		(workspaceId: string, workspacePath: string) => Promise<RuntimeWorkspaceStateResponse>
+	>;
 
 	beforeEach(async () => {
 		connectedClients = [];
 		server = createServer();
+		buildProjectsPayload = vi.fn(async () => ({
+			currentProjectId: WORKSPACE_ID,
+			projects: [] as [],
+		}));
+		buildWorkspaceStateSnapshot = vi.fn(async () => buildWorkspaceState());
 		hub = createRuntimeStateHub({
+			projectsBroadcastDebounceMs: PROJECTS_DEBOUNCE_MS,
+			workspaceStateBroadcastDebounceMs: WORKSPACE_STATE_DEBOUNCE_MS,
 			workspaceRegistry: {
 				resolveWorkspaceForStream: async () => ({
 					workspaceId: WORKSPACE_ID,
@@ -69,11 +134,8 @@ describe("createRuntimeStateHub", () => {
 					removedRequestedWorkspacePath: null,
 					didPruneProjects: false,
 				}),
-				buildProjectsPayload: async () => ({
-					currentProjectId: WORKSPACE_ID,
-					projects: [],
-				}),
-				buildWorkspaceStateSnapshot: async () => buildWorkspaceState(),
+				buildProjectsPayload,
+				buildWorkspaceStateSnapshot,
 			},
 		});
 		server.on("upgrade", (request, socket, head) => {
@@ -172,5 +234,67 @@ describe("createRuntimeStateHub", () => {
 		expect(chatFrames).toHaveLength(1);
 		expect(chatFrames[0]?.taskId).toBe("task-2");
 		expect(client.framesOfType("task_chat_cleared")).toHaveLength(1);
+	});
+
+	it("rebuilds the projects payload only when a task's state changes", async () => {
+		await connectClient();
+		const { manager, emit } = createControllableTerminalManager();
+		hub.trackTerminalManager(WORKSPACE_ID, manager);
+		buildProjectsPayload.mockClear();
+
+		// A task appearing in a new state can move project task counts, so it
+		// triggers a projects rebuild.
+		emit(buildTaskSessionSummary({ state: "running", updatedAt: 10 }));
+		await waitFor(() => buildProjectsPayload.mock.calls.length >= 1);
+
+		// Streaming activity keeps the same state and must not rebuild the payload.
+		buildProjectsPayload.mockClear();
+		emit(buildTaskSessionSummary({ state: "running", updatedAt: 20, lastOutputAt: 20 }));
+		emit(buildTaskSessionSummary({ state: "running", updatedAt: 30, lastOutputAt: 30 }));
+		await wait(BROADCAST_SETTLE_WAIT_MS);
+		expect(buildProjectsPayload).not.toHaveBeenCalled();
+
+		// A real state transition rebuilds again.
+		emit(buildTaskSessionSummary({ state: "awaiting_review", updatedAt: 40, reviewReason: "hook" }));
+		await waitFor(() => buildProjectsPayload.mock.calls.length >= 1);
+	});
+
+	it("skips re-sending an unchanged projects payload", async () => {
+		const client = await connectClient();
+
+		await hub.broadcastRuntimeProjectsUpdated(WORKSPACE_ID);
+		await waitFor(() => client.framesOfType("projects_updated").length >= 1);
+		await hub.broadcastRuntimeProjectsUpdated(WORKSPACE_ID);
+		await wait(BROADCAST_SETTLE_WAIT_MS);
+
+		expect(client.framesOfType("projects_updated")).toHaveLength(1);
+	});
+
+	it("broadcasts a precomputed workspace state without re-reading from disk", async () => {
+		const client = await connectClient();
+		buildWorkspaceStateSnapshot.mockClear();
+		const precomputed: RuntimeWorkspaceStateResponse = {
+			...buildWorkspaceState(),
+			revision: 99,
+		};
+
+		await hub.broadcastRuntimeWorkspaceStateUpdated(WORKSPACE_ID, WORKSPACE_PATH, { workspaceState: precomputed });
+		await waitFor(() => client.framesOfType("workspace_state_updated").length >= 1);
+
+		expect(buildWorkspaceStateSnapshot).not.toHaveBeenCalled();
+		const frame = client.framesOfType("workspace_state_updated")[0];
+		expect((frame?.workspaceState as RuntimeWorkspaceStateResponse).revision).toBe(99);
+	});
+
+	it("coalesces a burst of workspace state broadcasts into a single disk rebuild", async () => {
+		await connectClient();
+		buildWorkspaceStateSnapshot.mockClear();
+
+		void hub.broadcastRuntimeWorkspaceStateUpdated(WORKSPACE_ID, WORKSPACE_PATH);
+		void hub.broadcastRuntimeWorkspaceStateUpdated(WORKSPACE_ID, WORKSPACE_PATH);
+		void hub.broadcastRuntimeWorkspaceStateUpdated(WORKSPACE_ID, WORKSPACE_PATH);
+		await wait(BROADCAST_SETTLE_WAIT_MS);
+
+		expect(buildWorkspaceStateSnapshot).toHaveBeenCalledTimes(1);
 	});
 });
