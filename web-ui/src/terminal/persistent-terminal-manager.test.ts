@@ -142,6 +142,18 @@ function createTerminal(taskId: string) {
 	});
 }
 
+// The surfaced banner text lives in the (module-private) lastError, exposed only
+// through subscribers. Capture the latest value to assert close-code gating.
+function trackLastError(terminal: ReturnType<typeof createTerminal>): { current: () => string | null } {
+	let last: string | null = null;
+	terminal.subscribe({
+		onLastError: (message) => {
+			last = message;
+		},
+	});
+	return { current: () => last };
+}
+
 describe("PersistentTerminal reconnect lifecycle", () => {
 	beforeEach(() => {
 		MockWebSocket.instances = [];
@@ -236,5 +248,61 @@ describe("PersistentTerminal reconnect lifecycle", () => {
 		latestIoSocket().simulateError();
 		vi.advanceTimersByTime(RECONNECT_BASE_DELAY_MS);
 		expect(ioSockets()).toHaveLength(6);
+	});
+
+	it("still reconnects the control socket on a retryable close code", () => {
+		createTerminal("task-control-retryable-close");
+		expect(controlSockets()).toHaveLength(1);
+
+		controlSockets().at(-1)?.simulateClose(1006, "abnormal");
+		vi.advanceTimersByTime(RECONNECT_BASE_DELAY_MS);
+
+		expect(controlSockets()).toHaveLength(2);
+	});
+
+	it.each([1000, 1011])("surfaces the close reason verbatim on a non-retryable io close code %i", (code) => {
+		const terminal = createTerminal(`task-io-close-reason-${code}`);
+		const lastError = trackLastError(terminal);
+
+		latestIoSocket().simulateClose(code, "session is gone");
+
+		expect(lastError.current()).toBe("session is gone");
+		// A surfaced dead end must not be dressed up as a transient reconnect.
+		expect(lastError.current()).not.toContain("Reconnecting");
+	});
+
+	it("falls back to a default message when a non-retryable io close carries no reason", () => {
+		const terminal = createTerminal("task-io-close-no-reason");
+		const lastError = trackLastError(terminal);
+
+		latestIoSocket().simulateClose(1011, "");
+
+		expect(lastError.current()).toBe("Terminal stream closed.");
+	});
+
+	it("marks a retryable io close as reconnecting", () => {
+		const terminal = createTerminal("task-io-retryable-message");
+		const lastError = trackLastError(terminal);
+
+		latestIoSocket().simulateClose(1006, "abnormal");
+
+		expect(lastError.current()).toBe("Terminal stream closed. Reconnecting…");
+	});
+
+	it("recovers from a non-retryable dead end when the viewer explicitly retries", () => {
+		const terminal = createTerminal("task-io-retry-recovers");
+		const lastError = trackLastError(terminal);
+
+		// A non-retryable close parks the io channel with no auto-reconnect queued.
+		latestIoSocket().simulateClose(1000, "replaced by another tab");
+		vi.advanceTimersByTime(10_000);
+		expect(ioSockets()).toHaveLength(1);
+		expect(lastError.current()).toBe("replaced by another tab");
+
+		// The Retry button forces a fresh handshake, clearing the dead end.
+		terminal.reconnect();
+		expect(ioSockets()).toHaveLength(2);
+		expect(controlSockets()).toHaveLength(2);
+		expect(lastError.current()).toBe("Reconnecting terminal…");
 	});
 });

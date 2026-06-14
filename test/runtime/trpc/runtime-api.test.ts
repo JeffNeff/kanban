@@ -1569,6 +1569,62 @@ describe("createRuntimeApi startTaskSession", () => {
 		expect(full.hasMore).toBe(false);
 	});
 
+	it("handles chat history windowing edge cases for the before cursor and limit bounds", async () => {
+		const messages = Array.from({ length: 10 }, (_, index) => ({
+			id: `message-${index}`,
+			role: "assistant" as const,
+			content: `Message ${index}`,
+			createdAt: index,
+		}));
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue(messages);
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => ({}) as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const scope = { workspaceId: "workspace-1", workspacePath: "/tmp/repo" };
+
+		// An unknown `before` cursor falls back to the newest window (cursor ignored)
+		// rather than returning an empty page.
+		const unknownCursor = await api.getTaskChatMessages(scope, {
+			taskId: "task-1",
+			limit: 3,
+			before: "message-does-not-exist",
+		});
+		expect(unknownCursor.messages.map((message) => message.id)).toEqual(["message-7", "message-8", "message-9"]);
+		expect(unknownCursor.hasMore).toBe(true);
+
+		// A cursor at the very first message has nothing older to return.
+		const atStart = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3, before: "message-0" });
+		expect(atStart.messages).toEqual([]);
+		expect(atStart.hasMore).toBe(false);
+
+		// `before` without a limit returns everything strictly older than the cursor,
+		// from the very beginning, so nothing remains to page back to.
+		const beforeWithoutLimit = await api.getTaskChatMessages(scope, { taskId: "task-1", before: "message-3" });
+		expect(beforeWithoutLimit.messages.map((message) => message.id)).toEqual(["message-0", "message-1", "message-2"]);
+		expect(beforeWithoutLimit.hasMore).toBe(false);
+
+		// A limit larger than the transcript returns it all with nothing more.
+		const oversizedLimit = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 50 });
+		expect(oversizedLimit.messages).toHaveLength(10);
+		expect(oversizedLimit.hasMore).toBe(false);
+
+		// A limit + cursor page that lands exactly on the start reports no more pages
+		// even though the page itself is full.
+		const exactStartPage = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3, before: "message-3" });
+		expect(exactStartPage.messages.map((message) => message.id)).toEqual(["message-0", "message-1", "message-2"]);
+		expect(exactStartPage.hasMore).toBe(false);
+	});
+
 	it("reloads a chat session through the Cline task session service", async () => {
 		const summary = createSummary({ agentId: "cline", pid: null });
 		const clineTaskSessionService = createClineTaskSessionServiceMock();

@@ -17,11 +17,17 @@ import { z } from "zod";
 import type { RuntimeClineMcpServer } from "../core/api-contract";
 import { buildKanbanRuntimeUrl } from "../core/runtime-endpoint";
 import { lockedFileSystem } from "../fs/locked-file-system";
-import { createClineMcpSettingsService, resolveMcpSettingsPath } from "./cline-mcp-settings-service";
+import {
+	type ClineMcpSettingsService,
+	createClineMcpSettingsService,
+	resolveMcpSettingsPath,
+} from "./cline-mcp-settings-service";
 import {
 	createSdkInMemoryMcpManager,
 	createSdkMcpTools,
+	type SdkCreateMcpToolsOptions,
 	type SdkMcpManager,
+	type SdkMcpManagerOptions,
 	type SdkMcpServerClient,
 	type SdkMcpServerRegistration,
 	type SdkMcpTool,
@@ -129,6 +135,14 @@ export interface ClineMcpOauthCallbackResponse {
 
 export interface CreateClineMcpRuntimeServiceOptions {
 	onAuthStatusesChanged?: (statuses: ClineMcpServerAuthStatus[]) => void | Promise<void>;
+	/** Override the settings source (defaults to the on-disk Cline MCP settings). */
+	settingsService?: ClineMcpSettingsService;
+	/** Override the pooled-manager factory (defaults to the SDK in-memory manager). */
+	createManager?: (options: SdkMcpManagerOptions) => SdkMcpManager;
+	/** Override the per-server tool builder (defaults to the SDK tool factory). */
+	createTools?: (options: SdkCreateMcpToolsOptions) => Promise<SdkMcpTool[]>;
+	/** Override the idle grace period before a released pool entry is disposed. */
+	poolIdleTtlMs?: number;
 }
 
 function toErrorMessage(error: unknown): string {
@@ -704,7 +718,10 @@ export async function startOauthCallbackListener(timeoutMs: number): Promise<{
 export function createClineMcpRuntimeService(
 	options: CreateClineMcpRuntimeServiceOptions = {},
 ): ClineMcpRuntimeService {
-	const settingsService = createClineMcpSettingsService();
+	const settingsService = options.settingsService ?? createClineMcpSettingsService();
+	const createManager = options.createManager ?? createSdkInMemoryMcpManager;
+	const createTools = options.createTools ?? createSdkMcpTools;
+	const poolIdleTtlMs = options.poolIdleTtlMs ?? MCP_POOL_IDLE_TTL_MS;
 	const oauthSettingsPath = resolveMcpOauthSettingsPath();
 
 	const createMcpClient = (registration: SdkMcpServerRegistration): SdkMcpServerClient => {
@@ -757,7 +774,7 @@ export function createClineMcpRuntimeService(
 	const acquirePoolEntry = (key: string, servers: RuntimeClineMcpServer[]): PooledMcpManagerEntry => {
 		let entry = poolByConfigKey.get(key);
 		if (!entry) {
-			const manager: SdkMcpManager = createSdkInMemoryMcpManager({
+			const manager: SdkMcpManager = createManager({
 				clientFactory: createMcpClient,
 			});
 			const createdEntry: PooledMcpManagerEntry = {
@@ -777,7 +794,7 @@ export function createClineMcpRuntimeService(
 						continue;
 					}
 					try {
-						const serverTools = await createSdkMcpTools({
+						const serverTools = await createTools({
 							serverName: server.name,
 							provider: manager,
 						});
@@ -806,9 +823,18 @@ export function createClineMcpRuntimeService(
 		return entry;
 	};
 
-	const releasePoolEntry = (key: string): void => {
-		const entry = poolByConfigKey.get(key);
-		if (!entry) {
+	const releasePoolEntry = (key: string, entry: PooledMcpManagerEntry): void => {
+		// Release the *specific* entry this lease was acquired against, never just
+		// "whatever currently lives at this key". A bundle that fails its build
+		// deletes (and disposes) its own entry inside the bundlePromise catch
+		// handler while concurrent leaseholders are still holding refs; a fresh
+		// acquire can then install a different entry under the same key. Without
+		// this identity guard a stale leaseholder releasing its (never-fulfilled)
+		// lease would decrement the *replacement* entry's refCount and schedule
+		// disposal of a manager it never held — orphaning the live clients of an
+		// in-use pool entry. This mirrors the setupPromise-identity discipline in
+		// cline-watcher-registry.ts.
+		if (poolByConfigKey.get(key) !== entry) {
 			return;
 		}
 		entry.refCount = Math.max(0, entry.refCount - 1);
@@ -825,7 +851,7 @@ export function createClineMcpRuntimeService(
 			}
 			poolByConfigKey.delete(key);
 			void current.manager.dispose().catch(() => undefined);
-		}, MCP_POOL_IDLE_TTL_MS);
+		}, poolIdleTtlMs);
 		// Never let an idle-eviction timer keep the process alive.
 		entry.idleTimer.unref?.();
 	};
@@ -849,7 +875,7 @@ export function createClineMcpRuntimeService(
 					return;
 				}
 				released = true;
-				releasePoolEntry(key);
+				releasePoolEntry(key, entry);
 			};
 			try {
 				const { tools, warnings } = await entry.bundlePromise;
