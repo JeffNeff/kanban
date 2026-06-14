@@ -309,6 +309,35 @@ export const runtimeTaskTurnCheckpointSchema = z.object({
 });
 export type RuntimeTaskTurnCheckpoint = z.infer<typeof runtimeTaskTurnCheckpointSchema>;
 
+// The board column a recovered session should be resumed back into. Persisted so
+// a restart can place the card (and its review/run affordances) correctly even
+// before the agent reconnects.
+export const runtimeTaskRestoreColumnSchema = z.enum(["in_progress", "review"]);
+export type RuntimeTaskRestoreColumn = z.infer<typeof runtimeTaskRestoreColumnSchema>;
+
+// Outcome of the most recent restore attempt for an interrupted task. Surfaced
+// to the UI so the user knows whether the prior conversation was reconnected or
+// whether Kanban had to fall back to a fresh session.
+export const runtimeTaskSessionRestoreResultSchema = z.enum([
+	"pending", // interrupted by a restart/crash, waiting for the user (or auto-resume) to reconnect
+	"recovering", // a resume attempt is in flight
+	"resumed", // the prior conversation was reconnected
+	"fell_back_to_new", // the prior conversation could not be rebound; a fresh session was started
+	"missing", // no resumable session/worktree could be found
+]);
+export type RuntimeTaskSessionRestoreResult = z.infer<typeof runtimeTaskSessionRestoreResultSchema>;
+
+// Explicit task-to-session binding persisted before a task enters In Progress or
+// Review, so an in-flight session can be rebound after the single server process
+// dies (issue #411). taskId/agentId(provider)/workspacePath(cwd) already live on
+// the summary; this captures the remaining recovery metadata.
+export const runtimeTaskSessionRecoverySchema = z.object({
+	interruptedAt: z.number(),
+	resumeColumn: runtimeTaskRestoreColumnSchema,
+	restoreResult: runtimeTaskSessionRestoreResultSchema.default("pending"),
+});
+export type RuntimeTaskSessionRecovery = z.infer<typeof runtimeTaskSessionRecoverySchema>;
+
 export const runtimeTaskSessionSummarySchema = z.object({
 	taskId: z.string(),
 	state: runtimeTaskSessionStateSchema,
@@ -326,6 +355,7 @@ export const runtimeTaskSessionSummarySchema = z.object({
 	warningMessage: z.string().nullable().optional(),
 	latestTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
 	previousTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
+	recovery: runtimeTaskSessionRecoverySchema.nullable().optional(),
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 
@@ -1226,6 +1256,10 @@ export const runtimeTerminalWsRestoreMessageSchema = z.object({
 	snapshot: z.string(),
 	cols: z.number().int().positive().nullable().optional(),
 	rows: z.number().int().positive().nullable().optional(),
+	// True when the snapshot is a recovery placeholder for a session whose live
+	// process died (restart/crash). The client shows a Resume affordance and
+	// blocks input until the agent is reconnected.
+	requiresResume: z.boolean().optional(),
 });
 export type RuntimeTerminalWsRestoreMessage = z.infer<typeof runtimeTerminalWsRestoreMessageSchema>;
 

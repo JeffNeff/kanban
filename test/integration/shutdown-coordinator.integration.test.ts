@@ -95,7 +95,7 @@ function createSession(taskId: string, state: "running" | "awaiting_review" | "i
 }
 
 describe.sequential("shutdown coordinator integration", () => {
-	it("moves all in-progress and review cards to trash for every indexed project on shutdown", async () => {
+	it("keeps in-progress and review cards in place as resumable across a graceful shutdown", async () => {
 		await withTemporaryHome(async () => {
 			const { path: sandboxRoot, cleanup } = createTempDir("kanban-shutdown-scope-");
 			try {
@@ -164,20 +164,40 @@ describe.sequential("shutdown coordinator integration", () => {
 				expect(didCloseRuntimeServer).toBe(true);
 
 				const managedAfter = await loadWorkspaceState(managedProjectPath);
-				const managedTrash = managedAfter.board.columns.find((column) => column.id === "trash")?.cards ?? [];
-				expect(managedTrash.map((card) => card.id).sort()).toEqual(
-					["managed-idle", "managed-missing-session", "managed-running"].sort(),
-				);
+				const columnIds = (state: typeof managedAfter, columnId: string) =>
+					(state.board.columns.find((column) => column.id === columnId)?.cards ?? [])
+						.map((card) => card.id)
+						.sort();
+
+				// Cards stay in their own columns; nothing is force-trashed.
+				expect(columnIds(managedAfter, "trash")).toEqual([]);
+				expect(columnIds(managedAfter, "in_progress")).toEqual(["managed-missing-session", "managed-running"]);
+				expect(columnIds(managedAfter, "review")).toEqual(["managed-idle"]);
+
+				// The running session is persisted as interrupted-but-resumable.
 				expect(managedAfter.sessions["managed-running"]?.state).toBe("interrupted");
-				expect(managedAfter.sessions["managed-idle"]?.state).toBe("interrupted");
+				expect(managedAfter.sessions["managed-running"]?.reviewReason).toBe("interrupted");
+				expect(managedAfter.sessions["managed-running"]?.pid).toBeNull();
+				expect(managedAfter.sessions["managed-running"]?.recovery).toMatchObject({
+					resumeColumn: "in_progress",
+					restoreResult: "pending",
+				});
+				// An idle session has no in-flight work, so it is left untouched.
+				expect(managedAfter.sessions["managed-idle"]?.state).toBe("idle");
+				expect(managedAfter.sessions["managed-idle"]?.recovery ?? null).toBeNull();
 				expect(managedAfter.sessions["managed-missing-session"]).toBeUndefined();
 
 				const indexedAfter = await loadWorkspaceState(indexedProjectPath);
-				const indexedTrash = indexedAfter.board.columns.find((column) => column.id === "trash")?.cards ?? [];
-				expect(indexedTrash.map((card) => card.id).sort()).toEqual(
-					["indexed-awaiting-review", "indexed-missing-session"].sort(),
-				);
-				expect(indexedAfter.sessions["indexed-awaiting-review"]?.state).toBe("interrupted");
+				expect(columnIds(indexedAfter, "trash")).toEqual([]);
+				expect(columnIds(indexedAfter, "in_progress")).toEqual(["indexed-missing-session"]);
+				expect(columnIds(indexedAfter, "review")).toEqual(["indexed-awaiting-review"]);
+
+				// Review work stays in review and remains resumable.
+				expect(indexedAfter.sessions["indexed-awaiting-review"]?.state).toBe("awaiting_review");
+				expect(indexedAfter.sessions["indexed-awaiting-review"]?.recovery).toMatchObject({
+					resumeColumn: "review",
+					restoreResult: "pending",
+				});
 				expect(indexedAfter.sessions["indexed-missing-session"]).toBeUndefined();
 			} finally {
 				cleanup();

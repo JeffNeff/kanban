@@ -122,6 +122,16 @@ function buildConnectionKey(workspaceId: string, taskId: string): string {
 	return `${workspaceId}:${taskId}`;
 }
 
+// A task whose persisted session is resumable (interrupted/awaiting_review) but
+// has no live process attached needs the user to Resume before input can flow.
+function requiresSessionResume(terminalManager: TerminalSessionService, taskId: string): boolean {
+	if (terminalManager.hasActiveSession(taskId)) {
+		return false;
+	}
+	const summary = terminalManager.recoverStaleSession(taskId);
+	return summary?.state === "interrupted" || summary?.state === "awaiting_review";
+}
+
 function getTerminalClientId(url: URL): string {
 	return url.searchParams.get("clientId")?.trim() || "legacy";
 }
@@ -445,6 +455,18 @@ export function createTerminalWebSocketBridge({
 			try {
 				const summary = terminalManager.writeInput(taskId, rawDataToBuffer(rawMessage));
 				if (!summary) {
+					// A restored (interrupted/review) session has no live process yet.
+					// Keep the socket open and nudge the user to Resume instead of
+					// tearing the terminal down on the first keypress (issue #411).
+					if (requiresSessionResume(terminalManager, taskId)) {
+						ws.send(
+							Buffer.from(
+								"\r\n[kanban] This session was interrupted by a restart. Use Resume to reconnect before sending input.\r\n",
+								"utf8",
+							),
+						);
+						return;
+					}
 					ws.close(1011, "Task session is not running.");
 				}
 			} catch (error) {
@@ -497,6 +519,8 @@ export function createTerminalWebSocketBridge({
 			previousControlSocket.close(1000, "Replaced by newer terminal control connection.");
 		}
 
+		const requiresResume = requiresSessionResume(terminalManager, taskId);
+
 		void terminalManager
 			.getRestoreSnapshot(taskId)
 			.then((snapshot) => {
@@ -505,6 +529,7 @@ export function createTerminalWebSocketBridge({
 					snapshot: snapshot?.snapshot ?? "",
 					cols: snapshot?.cols ?? null,
 					rows: snapshot?.rows ?? null,
+					requiresResume,
 				});
 			})
 			.catch(() => {
@@ -513,6 +538,7 @@ export function createTerminalWebSocketBridge({
 					snapshot: "",
 					cols: null,
 					rows: null,
+					requiresResume,
 				});
 			});
 

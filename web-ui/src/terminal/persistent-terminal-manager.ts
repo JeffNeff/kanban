@@ -46,6 +46,7 @@ interface PersistentTerminalAppearance {
 interface PersistentTerminalSubscriber {
 	onConnectionReady?: (taskId: string) => void;
 	onLastError?: (message: string | null) => void;
+	onResumeRequiredChange?: (required: boolean) => void;
 	onSummary?: (summary: RuntimeTaskSessionSummary) => void;
 	onOutputText?: (text: string) => void;
 }
@@ -163,6 +164,7 @@ class PersistentTerminal {
 	private appearance: PersistentTerminalAppearance;
 	private latestSummary: RuntimeTaskSessionSummary | null = null;
 	private lastError: string | null = null;
+	private resumeRequired = false;
 	private resizeObserver: ResizeObserver | null = null;
 	private resizeTimer: ReturnType<typeof setTimeout> | null = null;
 	private visibleContainer: HTMLDivElement | null = null;
@@ -254,6 +256,20 @@ class PersistentTerminal {
 		for (const subscriber of this.subscribers) {
 			subscriber.onLastError?.(this.lastError);
 		}
+	}
+
+	private notifyResumeRequired(): void {
+		for (const subscriber of this.subscribers) {
+			subscriber.onResumeRequiredChange?.(this.resumeRequired);
+		}
+	}
+
+	private setResumeRequired(required: boolean): void {
+		if (this.resumeRequired === required) {
+			return;
+		}
+		this.resumeRequired = required;
+		this.notifyResumeRequired();
 	}
 
 	// The io and control channels fail independently, so each owns its own error
@@ -374,6 +390,11 @@ class PersistentTerminal {
 
 	private notifySummary(summary: RuntimeTaskSessionSummary): void {
 		this.latestSummary = summary;
+		// Once a live process is attached again (running, or back to review after a
+		// resume), the restored-but-not-running banner no longer applies.
+		if (summary.state !== "interrupted" && summary.state !== "awaiting_review") {
+			this.setResumeRequired(false);
+		}
 		for (const subscriber of this.subscribers) {
 			subscriber.onSummary?.(summary);
 		}
@@ -567,6 +588,7 @@ class PersistentTerminal {
 
 			if (payload.type === "restore") {
 				this.restoreCompleted = false;
+				this.setResumeRequired(payload.requiresResume === true);
 				void this.applyRestore(payload.snapshot, payload.cols, payload.rows)
 					.then(() => {
 						if (this.disposed || this.controlSocket !== controlSocket) {
@@ -661,6 +683,7 @@ class PersistentTerminal {
 	subscribe(subscriber: PersistentTerminalSubscriber): () => void {
 		this.subscribers.add(subscriber);
 		subscriber.onLastError?.(this.lastError);
+		subscriber.onResumeRequiredChange?.(this.resumeRequired);
 		if (this.latestSummary) {
 			subscriber.onSummary?.(this.latestSummary);
 		}

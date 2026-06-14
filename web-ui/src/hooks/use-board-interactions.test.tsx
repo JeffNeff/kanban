@@ -43,6 +43,47 @@ function createTask(taskId: string, prompt: string, createdAt: number): BoardCar
 	};
 }
 
+function createSessionSummary(
+	taskId: string,
+	overrides: Partial<RuntimeTaskSessionSummary> = {},
+): RuntimeTaskSessionSummary {
+	return {
+		taskId,
+		state: "running",
+		agentId: "codex",
+		workspacePath: `/tmp/${taskId}`,
+		pid: null,
+		startedAt: 1,
+		updatedAt: 2,
+		lastOutputAt: null,
+		reviewReason: null,
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+		...overrides,
+	};
+}
+
+function configureBoardInteractionMocks(): void {
+	useProgrammaticCardMovesMock.mockReturnValue({
+		handleProgrammaticCardMoveReady: () => {},
+		setRequestMoveTaskToTrashHandler: () => {},
+		tryProgrammaticCardMove: () => "unavailable",
+		consumeProgrammaticCardMove: () => ({}),
+		resolvePendingProgrammaticTrashMove: () => {},
+		waitForProgrammaticCardMoveAvailability: async () => {},
+		resetProgrammaticCardMoves: () => {},
+		requestMoveTaskToTrashWithAnimation: async () => {},
+		programmaticCardMoveCycle: 0,
+	});
+	useLinkedBacklogTaskActionsMock.mockReturnValue({
+		handleCreateDependency: () => {},
+		handleDeleteDependency: () => {},
+		confirmMoveTaskToTrash: async () => {},
+		requestMoveTaskToTrash: async () => {},
+	});
+}
+
 function createBoard(): BoardData {
 	return {
 		columns: [
@@ -67,6 +108,7 @@ const NOOP_RUN_AUTO_REVIEW = async (): Promise<boolean> => false;
 
 interface HookSnapshot {
 	handleRestoreTaskFromTrash: (taskId: string) => void;
+	handleResumeTask: (taskId: string) => void;
 	handleStartTask: (taskId: string) => void;
 	handleCardSelect: (taskId: string) => void;
 }
@@ -92,6 +134,7 @@ function HookHarness({
 	startTaskSession,
 	selectedCard = null,
 	setSelectedTaskIdOverride,
+	initialSessions,
 	onSnapshot,
 }: {
 	board: BoardData;
@@ -100,9 +143,10 @@ function HookHarness({
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
 	selectedCard?: { card: BoardCard; column: { id: "backlog" | "in_progress" | "review" | "trash" } } | null;
 	setSelectedTaskIdOverride?: Dispatch<SetStateAction<string | null>>;
+	initialSessions?: Record<string, RuntimeTaskSessionSummary>;
 	onSnapshot?: (snapshot: HookSnapshot) => void;
 }): null {
-	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>({});
+	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>(initialSessions ?? {});
 	const [, setSelectedTaskId] = useState<string | null>(null);
 	const [, setIsClearTrashDialogOpen] = useState(false);
 	const [, setIsGitHistoryOpen] = useState(false);
@@ -133,10 +177,17 @@ function HookHarness({
 	useEffect(() => {
 		onSnapshot?.({
 			handleRestoreTaskFromTrash: actions.handleRestoreTaskFromTrash,
+			handleResumeTask: actions.handleResumeTask,
 			handleStartTask: actions.handleStartTask,
 			handleCardSelect: actions.handleCardSelect,
 		});
-	}, [actions.handleCardSelect, actions.handleRestoreTaskFromTrash, actions.handleStartTask, onSnapshot]);
+	}, [
+		actions.handleCardSelect,
+		actions.handleRestoreTaskFromTrash,
+		actions.handleResumeTask,
+		actions.handleStartTask,
+		onSnapshot,
+	]);
 
 	return null;
 }
@@ -677,5 +728,107 @@ describe("useBoardInteractions", () => {
 		});
 
 		expect(setSelectedTaskId).not.toHaveBeenCalled();
+	});
+
+	it("leaves an interrupted session in its column instead of moving it to Done (#411)", async () => {
+		configureBoardInteractionMocks();
+		let currentBoard: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [createTask("task-run", "In-flight task", 2)] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+		};
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((updater) => {
+			currentBoard = typeof updater === "function" ? updater(currentBoard) : updater;
+			return currentBoard;
+		});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={currentBoard}
+					setBoard={setBoard}
+					ensureTaskWorkspace={async () => ({ ok: true as const })}
+					startTaskSession={async () => ({ ok: true as const })}
+					initialSessions={{
+						"task-run": createSessionSummary("task-run", {
+							state: "interrupted",
+							reviewReason: "interrupted",
+							recovery: { interruptedAt: 1, resumeColumn: "in_progress", restoreResult: "pending" },
+						}),
+					}}
+				/>,
+			);
+			for (let i = 0; i < 10; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		expect(currentBoard.columns.find((column) => column.id === "in_progress")?.cards.map((card) => card.id)).toEqual([
+			"task-run",
+		]);
+		expect(currentBoard.columns.find((column) => column.id === "trash")?.cards).toHaveLength(0);
+	});
+
+	it("resumes an interrupted review task in place (#411)", async () => {
+		configureBoardInteractionMocks();
+		let latestSnapshot: HookSnapshot | null = null;
+		let currentBoard: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [createTask("task-review", "Review task", 2)] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+		};
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((updater) => {
+			currentBoard = typeof updater === "function" ? updater(currentBoard) : updater;
+			return currentBoard;
+		});
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={currentBoard}
+					setBoard={setBoard}
+					ensureTaskWorkspace={async () => ({ ok: true as const })}
+					startTaskSession={startTaskSession}
+					initialSessions={{
+						"task-review": createSessionSummary("task-review", {
+							state: "awaiting_review",
+							reviewReason: "interrupted",
+							recovery: { interruptedAt: 1, resumeColumn: "review", restoreResult: "pending" },
+						}),
+					}}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleResumeTask("task-review");
+			for (let i = 0; i < 10; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		expect(startTaskSession).toHaveBeenCalledWith(expect.objectContaining({ id: "task-review" }), {
+			resumeFromTrash: true,
+		});
+		expect(currentBoard.columns.find((column) => column.id === "review")?.cards.map((card) => card.id)).toEqual([
+			"task-review",
+		]);
+		expect(currentBoard.columns.find((column) => column.id === "trash")?.cards).toHaveLength(0);
 	});
 });

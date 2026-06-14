@@ -13,6 +13,7 @@ const workspaceStateMocks = vi.hoisted(() => ({
 	loadWorkspaceContextById: vi.fn(),
 	loadWorkspaceState: vi.fn(),
 	loadWorkspaceBoardByIdCached: vi.fn(),
+	mutateWorkspaceState: vi.fn(),
 }));
 
 vi.mock("../../../src/state/workspace-state", () => workspaceStateMocks);
@@ -20,6 +21,9 @@ vi.mock("../../../src/state/workspace-state", () => workspaceStateMocks);
 vi.mock("../../../src/terminal/session-manager", () => ({
 	TerminalSessionManager: class {
 		hydrateFromRecord(): void {}
+		recoverInterruptedSessionsOnStartup(): never[] {
+			return [];
+		}
 		listSummaries(): never[] {
 			return [];
 		}

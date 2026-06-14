@@ -84,6 +84,84 @@ describe("TerminalSessionManager", () => {
 		expect(recovered?.reviewReason).toBeNull();
 	});
 
+	it("marks hydrated running sessions interrupted-but-resumable on startup (#411)", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({
+			"task-1": createSummary({ state: "running", pid: 4321 }),
+		});
+
+		const recovered = manager.recoverInterruptedSessionsOnStartup();
+
+		expect(recovered.map((summary) => summary.taskId)).toEqual(["task-1"]);
+		const summary = manager.getSummary("task-1");
+		expect(summary?.state).toBe("interrupted");
+		expect(summary?.reviewReason).toBe("interrupted");
+		expect(summary?.pid).toBeNull();
+		expect(summary?.agentId).toBe("claude");
+		expect(summary?.recovery).toMatchObject({ resumeColumn: "in_progress", restoreResult: "pending" });
+		expect(manager.hasActiveSession("task-1")).toBe(false);
+	});
+
+	it("keeps hydrated review sessions in review with a recovery binding on startup (#411)", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({
+			"task-1": createSummary({ state: "awaiting_review", reviewReason: "hook", pid: 4321 }),
+		});
+
+		const recovered = manager.recoverInterruptedSessionsOnStartup();
+
+		expect(recovered.map((summary) => summary.taskId)).toEqual(["task-1"]);
+		const summary = manager.getSummary("task-1");
+		expect(summary?.state).toBe("awaiting_review");
+		expect(summary?.reviewReason).toBe("hook");
+		expect(summary?.pid).toBeNull();
+		expect(summary?.recovery).toMatchObject({ resumeColumn: "review", restoreResult: "pending" });
+	});
+
+	it("leaves idle/failed sessions untouched during startup recovery", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({
+			"idle-task": createSummary({ taskId: "idle-task", state: "idle", pid: null }),
+			"failed-task": createSummary({ taskId: "failed-task", state: "failed", reviewReason: "error" }),
+		});
+
+		const recovered = manager.recoverInterruptedSessionsOnStartup();
+
+		expect(recovered).toHaveLength(0);
+		expect(manager.getSummary("idle-task")?.state).toBe("idle");
+		expect(manager.getSummary("idle-task")?.recovery ?? null).toBeNull();
+		expect(manager.getSummary("failed-task")?.state).toBe("failed");
+	});
+
+	it("preserves a restored review session when recovering a stale reconnect", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({
+			"task-1": createSummary({ state: "awaiting_review", reviewReason: "hook" }),
+		});
+		manager.recoverInterruptedSessionsOnStartup();
+
+		const recovered = manager.recoverStaleSession("task-1");
+
+		expect(recovered?.state).toBe("awaiting_review");
+		expect(recovered?.reviewReason).toBe("hook");
+		expect(recovered?.recovery).toMatchObject({ resumeColumn: "review" });
+	});
+
+	it("renders a recovery placeholder snapshot for interrupted sessions without a PTY mirror (#411)", async () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({
+			"task-1": createSummary({ state: "running" }),
+		});
+		manager.recoverInterruptedSessionsOnStartup();
+
+		const snapshot = await manager.getRestoreSnapshot("task-1");
+
+		expect(snapshot?.snapshot).toContain("interrupted when Kanban restarted");
+		expect(snapshot?.snapshot).toContain("Resume to reconnect");
+		expect(snapshot?.cols).toBeGreaterThan(0);
+		expect(snapshot?.rows).toBeGreaterThan(0);
+	});
+
 	it("tracks only the latest two turn checkpoints", () => {
 		const manager = new TerminalSessionManager();
 		manager.hydrateFromRecord({

@@ -18,6 +18,7 @@ interface AgentTerminalSessionControls {
 	canReconnect: boolean;
 	isStopping: boolean;
 	lastError: string | null;
+	resumeRequired: boolean;
 	reconnectTerminal: () => void;
 	stopTerminal: () => Promise<void>;
 }
@@ -52,6 +53,9 @@ export interface AgentTerminalPanelProps {
 	onSendAgentCommand?: () => void;
 	isExpanded?: boolean;
 	onToggleExpand?: () => void;
+	// Resume a session whose live process was lost across a restart/crash (#411).
+	onResumePersistedReviewSession?: () => void;
+	isResuming?: boolean;
 }
 
 function describeState(summary: RuntimeTaskSessionSummary | null): string {
@@ -178,10 +182,20 @@ function AgentTerminalPanelLayout({
 	onSendAgentCommand,
 	isExpanded = false,
 	onToggleExpand,
+	onResumePersistedReviewSession,
+	isResuming = false,
 	sessionControls,
 }: AgentTerminalPanelProps & { sessionControls: AgentTerminalSessionControls }): ReactElement {
-	const { containerRef, canReconnect, lastError, isStopping, clearTerminal, reconnectTerminal, stopTerminal } =
-		sessionControls;
+	const {
+		containerRef,
+		canReconnect,
+		lastError,
+		resumeRequired,
+		isStopping,
+		clearTerminal,
+		reconnectTerminal,
+		stopTerminal,
+	} = sessionControls;
 	const canStop = summary?.state === "running" || summary?.state === "queued" || summary?.state === "awaiting_review";
 	const statusLabel = useMemo(() => describeState(summary), [summary]);
 	const statusTagStyle = useMemo(() => getStateTagStyle(summary), [summary]);
@@ -326,6 +340,19 @@ function AgentTerminalPanelLayout({
 							Retry
 						</Button>
 					) : null}
+				</div>
+			) : null}
+			{resumeRequired && onResumePersistedReviewSession ? (
+				<div className="flex items-center justify-between gap-3 border-t border-status-orange/30 bg-status-orange/10 px-3 py-2">
+					<p className="flex items-center gap-2 text-[12px] text-text-secondary">
+						{isResuming ? <Spinner size={12} /> : null}
+						{isResuming
+							? "Recovering session…"
+							: "This session was interrupted when Kanban restarted. Resume to reconnect the agent."}
+					</p>
+					<Button variant="primary" size="sm" disabled={isResuming} onClick={onResumePersistedReviewSession}>
+						Resume
+					</Button>
 				</div>
 			) : null}
 			{showMoveToTrash && onMoveToTrash ? (

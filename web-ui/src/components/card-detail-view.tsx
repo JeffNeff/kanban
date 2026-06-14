@@ -132,6 +132,7 @@ function BottomTerminalSection({
 	onCollapse,
 	isExpanded,
 	onToggleExpand,
+	onResumePersistedReviewSession,
 }: {
 	taskId: string;
 	workspaceId: string | null;
@@ -148,6 +149,7 @@ function BottomTerminalSection({
 	onCollapse?: () => void;
 	isExpanded?: boolean;
 	onToggleExpand?: () => void;
+	onResumePersistedReviewSession?: () => void;
 }): React.ReactElement {
 	return (
 		<ResizableBottomPane
@@ -176,6 +178,7 @@ function BottomTerminalSection({
 					onSendAgentCommand={onSendAgentCommand}
 					isExpanded={isExpanded}
 					onToggleExpand={onToggleExpand}
+					onResumePersistedReviewSession={onResumePersistedReviewSession}
 				/>
 			</div>
 		</ResizableBottomPane>
@@ -354,6 +357,7 @@ export function CardDetailView({
 	onAgentOpenPrTask,
 	onMoveReviewCardToTrash,
 	onRestoreTaskFromTrash,
+	onResumeTask,
 	onCancelAutomaticTaskAction,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
@@ -410,6 +414,7 @@ export function CardDetailView({
 	onAgentOpenPrTask?: (taskId: string) => void;
 	onMoveReviewCardToTrash?: (taskId: string) => void;
 	onRestoreTaskFromTrash?: (taskId: string) => void;
+	onResumeTask?: (taskId: string) => void;
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
@@ -724,6 +729,7 @@ export function CardDetailView({
 			terminalBackgroundColor={terminalThemeColors.surfacePrimary}
 			cursorColor={terminalThemeColors.textPrimary}
 			taskColumnId={selection.column.id}
+			onResumePersistedReviewSession={onResumeTask ? () => onResumeTask(selection.card.id) : undefined}
 		/>
 	);
 
@@ -817,6 +823,9 @@ export function CardDetailView({
 								onCollapse={onBottomTerminalCollapse}
 								isExpanded={isBottomTerminalExpanded}
 								onToggleExpand={onBottomTerminalToggleExpand}
+								onResumePersistedReviewSession={
+									onResumeTask && bottomTerminalTaskId ? () => onResumeTask(bottomTerminalTaskId) : undefined
+								}
 							/>
 						</div>
 					) : null}
@@ -972,6 +981,9 @@ export function CardDetailView({
 								onCollapse={onBottomTerminalCollapse}
 								isExpanded={isBottomTerminalExpanded}
 								onToggleExpand={onBottomTerminalToggleExpand}
+								onResumePersistedReviewSession={
+									onResumeTask && bottomTerminalTaskId ? () => onResumeTask(bottomTerminalTaskId) : undefined
+								}
 							/>
 						) : null}
 					</>

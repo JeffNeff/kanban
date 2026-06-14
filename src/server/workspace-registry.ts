@@ -4,6 +4,7 @@ import type {
 	RuntimeBoardData,
 	RuntimeProjectSummary,
 	RuntimeProjectTaskCounts,
+	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
 import {
@@ -11,6 +12,7 @@ import {
 	loadWorkspaceBoardByIdCached,
 	loadWorkspaceContext,
 	loadWorkspaceState,
+	mutateWorkspaceState,
 	type RuntimeWorkspaceIndexEntry,
 	removeWorkspaceIndexEntry,
 } from "../state/workspace-state";
@@ -157,12 +159,10 @@ function applyLiveSessionStateToProjectTaskCounts(
 		if (summary.state === "awaiting_review" && columnId === "in_progress") {
 			next.in_progress = Math.max(0, next.in_progress - 1);
 			next.review += 1;
-			continue;
 		}
-		if (summary.state === "interrupted" && columnId !== "trash") {
-			next[columnId] = Math.max(0, next[columnId] - 1);
-			next.trash += 1;
-		}
+		// `interrupted` now means "resumable in place after a restart" (issue #411),
+		// so the card stays counted in its own column rather than being treated as
+		// trashed work.
 	}
 	return next;
 }
@@ -226,6 +226,28 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		return terminalManagersByWorkspaceId.get(workspaceId) ?? null;
 	};
 
+	const persistRecoveredSessions = async (
+		workspacePath: string,
+		recovered: RuntimeTaskSessionSummary[],
+	): Promise<void> => {
+		try {
+			await mutateWorkspaceState(workspacePath, (state) => {
+				const nextSessions = { ...state.sessions };
+				for (const summary of recovered) {
+					nextSessions[summary.taskId] = summary;
+				}
+				return {
+					board: state.board,
+					sessions: nextSessions,
+					value: null,
+				};
+			});
+		} catch {
+			// Best effort: the in-memory manager already holds the recovered state,
+			// so the snapshot still reflects recovery even if the write is contended.
+		}
+	};
+
 	const ensureTerminalManagerForWorkspace = async (
 		workspaceId: string,
 		repoPath: string,
@@ -247,6 +269,14 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 			try {
 				const existingWorkspace = await loadWorkspaceState(repoPath);
 				manager.hydrateFromRecord(existingWorkspace.sessions);
+				// A crash leaves running/awaiting_review sessions persisted with no
+				// live process. Mark them interrupted-but-resumable so the cards
+				// survive the restart in place instead of stranding the user with a
+				// blinking cursor (issue #411), and persist the binding back to disk.
+				const recovered = manager.recoverInterruptedSessionsOnStartup();
+				if (recovered.length > 0) {
+					await persistRecoveredSessions(repoPath, recovered);
+				}
 			} catch {
 				// Workspace state will be created on demand.
 			}
