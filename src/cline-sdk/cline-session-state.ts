@@ -76,6 +76,7 @@ export function cloneSummary(summary: RuntimeTaskSessionSummary): RuntimeTaskSes
 		latestTurnCheckpoint: summary.latestTurnCheckpoint ? { ...summary.latestTurnCheckpoint } : null,
 		previousTurnCheckpoint: summary.previousTurnCheckpoint ? { ...summary.previousTurnCheckpoint } : null,
 		health: summary.health ? { ...summary.health } : (summary.health ?? null),
+		autoRecovery: summary.autoRecovery ? { ...summary.autoRecovery } : (summary.autoRecovery ?? null),
 	};
 }
 
@@ -106,6 +107,7 @@ export function createDefaultSummary(taskId: string): RuntimeTaskSessionSummary 
 		latestTurnCheckpoint: null,
 		previousTurnCheckpoint: null,
 		health: null,
+		autoRecovery: null,
 	};
 }
 

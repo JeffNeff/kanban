@@ -25,6 +25,7 @@ import {
 } from "./cline-message-repository";
 import { type ClineRuntimeSetup, createClineRuntimeSetup } from "./cline-runtime-setup";
 import { SessionHealthMonitor } from "./cline-session-health-monitor";
+import { SessionRecoveryMonitor, type SessionRecoveryMonitorOptions } from "./cline-session-recovery-monitor";
 import {
 	type ClineSessionRuntime,
 	type CreateInMemoryClineSessionRuntimeOptions,
@@ -115,6 +116,12 @@ export interface CreateInMemoryClineTaskSessionServiceOptions {
 	 * to the KANBAN_MAX_CONCURRENT_SESSION_STARTS env var, then 5.
 	 */
 	maxConcurrentSessionStarts?: number;
+	/**
+	 * Factory for the automatic-recovery monitor. Injected in tests to drive the
+	 * recovery actions deterministically (and to keep the real interval sweep from
+	 * interfering); production uses the default `SessionRecoveryMonitor`.
+	 */
+	createRecoveryMonitor?: (options: SessionRecoveryMonitorOptions) => SessionRecoveryMonitor;
 }
 
 const DEFAULT_MAX_CONCURRENT_SESSION_STARTS = 5;
@@ -176,6 +183,18 @@ function formatStartWarnings(warnings: readonly string[] | undefined): string | 
 	return `${normalized[0]} (+${normalized.length - 1} more MCP warning${normalized.length === 2 ? "" : "s"})`;
 }
 
+// Message injected when automatically resuming a session that hit a transient
+// API error or stall. Kept neutral so it does not mislead a session that is
+// actually still live (the nudge is queued for the next turn in that case).
+const RECOVERY_CONTINUE_PROMPT =
+	"Continue with the task. If you just hit a transient API error or stalled, recover and keep making progress.";
+
+// Message seeded into a fresh replacement agent after the broken session is torn
+// down. The prior conversation is supplied as initialMessages, so this only needs
+// to orient the new agent toward continuing rather than restarting.
+const RECOVERY_REPLACE_PROMPT =
+	"The previous agent session for this task became unhealthy and was automatically restarted. The full prior conversation is available above. Review what was already done and continue the task from where it left off.";
+
 function buildClineStartPrompt(prompt: string, startInPlanMode?: boolean): string {
 	if (!startInPlanMode) {
 		return prompt;
@@ -197,6 +216,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	private readonly runtimeSetupLeaseByWorkspacePath = new Map<string, Promise<ClineRuntimeSetupLease>>();
 	private readonly startSemaphore: AsyncSemaphore;
 	private readonly healthMonitor: SessionHealthMonitor;
+	private readonly recoveryMonitor: SessionRecoveryMonitor;
 
 	constructor(options: CreateInMemoryClineTaskSessionServiceOptions = {}) {
 		this.startSemaphore = new AsyncSemaphore(resolveMaxConcurrentSessionStarts(options.maxConcurrentSessionStarts));
@@ -225,6 +245,161 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 			},
 		});
 		this.healthMonitor.start();
+		// Consume the health the monitor above surfaces and automatically recover
+		// unhealthy in-progress sessions (continue → replace → mark-failed). The
+		// recovery monitor is the sole writer of `autoRecovery`.
+		const createRecoveryMonitor =
+			options.createRecoveryMonitor ?? ((monitorOptions) => new SessionRecoveryMonitor(monitorOptions));
+		this.recoveryMonitor = createRecoveryMonitor({
+			listSummaries: () => this.messageRepository.listSummaries(),
+			applyAutoRecovery: (taskId, autoRecovery) => {
+				const summary = this.messageRepository.applyAutoRecovery(taskId, autoRecovery);
+				if (summary) {
+					this.emitSummary(summary);
+				}
+			},
+			performAction: (taskId, action, reason) => this.performRecoveryAction(taskId, action, reason),
+		});
+		this.recoveryMonitor.start();
+	}
+
+	// Dispatch a recovery action chosen by the recovery monitor's escalation. Each
+	// branch reuses an existing session primitive so there is no second
+	// persistence/restore mechanism: the persisted SDK conversation + the runtime's
+	// retained start config (same worktree) are the canonical save/restore path.
+	private async performRecoveryAction(
+		taskId: string,
+		action: "continue" | "replace" | "mark_failed",
+		reason: string,
+	): Promise<void> {
+		if (action === "continue") {
+			await this.performRecoveryContinue(taskId);
+			return;
+		}
+		if (action === "replace") {
+			await this.performRecoveryReplace(taskId);
+			return;
+		}
+		await this.failRecovery(taskId, reason || "Automatic recovery failed — needs attention");
+	}
+
+	// Step 1 — nudge the existing session with a "continue" message. For a still-live
+	// session this queues a follow-up turn; for a session whose live agent already
+	// died, sendTaskSessionInput transparently restarts it seeded with the persisted
+	// conversation.
+	private async performRecoveryContinue(taskId: string): Promise<void> {
+		await this.sendTaskSessionInput(taskId, RECOVERY_CONTINUE_PROMPT);
+	}
+
+	// Step 2 — replace the wedged agent. Saves the broken session's conversation,
+	// tears the live session down (keeping the worktree and retained start config),
+	// then respawns a fresh agent in the SAME worktree seeded with that conversation.
+	// Mirrors retryAfterContextOverflow's proven stop → restart-seeded pattern.
+	private async performRecoveryReplace(taskId: string): Promise<void> {
+		const entry = this.messageRepository.getTaskEntry(taskId);
+		if (!entry) {
+			return;
+		}
+		if (!this.sessionRuntime.canRestartTaskSession(taskId)) {
+			// Nothing retained to respawn with (e.g. rebound-from-persistence only):
+			// fall back to the gentle nudge rather than stranding the session.
+			await this.sendTaskSessionInput(taskId, RECOVERY_REPLACE_PROMPT).catch(() => null);
+			return;
+		}
+		const persistedSnapshot = await this.sessionRuntime.readPersistedTaskSession(taskId).catch(() => null);
+		await this.sessionRuntime.stopTaskSession(taskId).catch(() => null);
+		this.pendingTurnCancelTaskIds.delete(taskId);
+		clearActiveTurnState(entry);
+
+		const note = createMessage(
+			taskId,
+			"system",
+			"Automatic recovery replaced the unhealthy agent and resumed from the saved conversation.",
+		);
+		entry.messages.push(note);
+		this.emitMessage(taskId, note);
+
+		const effectiveMode: RuntimeTaskSessionMode = entry.summary.mode ?? "act";
+		this.emitSummary(
+			updateSummary(entry, {
+				state: "running",
+				reviewReason: null,
+				warningMessage: null,
+				lastOutputAt: now(),
+				lastHookAt: now(),
+				latestHookActivity: {
+					activityText: "Agent active",
+					toolName: null,
+					toolInputSummary: null,
+					finalMessage: null,
+					hookEventName: "turn_start",
+					notificationType: null,
+					source: "cline-sdk",
+				},
+			}),
+		);
+
+		const assistantCountBefore = entry.messages.filter((message) => message.role === "assistant").length;
+		try {
+			const restarted = await this.sessionRuntime.restartTaskSession({
+				taskId,
+				prompt: RECOVERY_REPLACE_PROMPT,
+				initialMessages: persistedSnapshot?.messages,
+				mode: effectiveMode,
+			});
+			const warningMessage = formatStartWarnings(restarted.warnings);
+			if (warningMessage) {
+				this.emitSummary(updateSummary(entry, { warningMessage }));
+			}
+			const agentText = readAgentResultText(restarted.result);
+			if (agentText) {
+				const assistantCountAfter = entry.messages.filter((message) => message.role === "assistant").length;
+				if (assistantCountAfter > assistantCountBefore) {
+					return;
+				}
+				const agentMessage =
+					setOrCreateAssistantMessage(entry, taskId, agentText) ??
+					createAssistantMessage(entry, taskId, agentText);
+				this.emitMessage(taskId, agentMessage);
+			}
+		} catch (error) {
+			this.emitTaskFailure(taskId, entry, "start", error);
+		}
+	}
+
+	// Terminal step — the continue + replace budget is exhausted. Abort the broken
+	// session so it stops consuming resources and surface a clear needs-attention
+	// state (awaiting_review / error auto-moves the card to Review) instead of
+	// silently looping.
+	private async failRecovery(taskId: string, reason: string): Promise<void> {
+		await this.sessionRuntime.abortTaskSession(taskId).catch(() => null);
+		const entry = this.messageRepository.getTaskEntry(taskId);
+		if (!entry) {
+			return;
+		}
+		this.pendingTurnCancelTaskIds.delete(taskId);
+		clearActiveTurnState(entry);
+		const message = createMessage(taskId, "system", `${reason}. Send a message to retry manually.`);
+		entry.messages.push(message);
+		this.emitMessage(taskId, message);
+		this.emitSummary(
+			updateSummary(entry, {
+				state: "awaiting_review",
+				reviewReason: "error",
+				warningMessage: reason,
+				lastOutputAt: now(),
+				lastHookAt: now(),
+				latestHookActivity: {
+					activityText: reason,
+					toolName: null,
+					toolInputSummary: null,
+					finalMessage: reason,
+					hookEventName: "agent_error",
+					notificationType: null,
+					source: "cline-sdk",
+				},
+			}),
+		);
 	}
 
 	onSummary(listener: (summary: RuntimeTaskSessionSummary) => void): () => void {
@@ -921,6 +1096,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	}
 
 	async dispose(): Promise<void> {
+		this.recoveryMonitor.stop();
 		this.healthMonitor.stop();
 		await this.sessionRuntime.dispose();
 		this.pendingTurnCancelTaskIds.clear();

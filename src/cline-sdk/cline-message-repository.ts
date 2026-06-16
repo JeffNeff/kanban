@@ -3,6 +3,7 @@
 // session artifacts so the rest of the backend can read one repository shape.
 import type {
 	RuntimeTaskImage,
+	RuntimeTaskSessionAutoRecovery,
 	RuntimeTaskSessionHealth,
 	RuntimeTaskSessionSummary,
 	RuntimeTaskTurnCheckpoint,
@@ -47,6 +48,7 @@ export interface ClineMessageRepository {
 	emitMessage(taskId: string, message: ClineTaskMessage): void;
 	applyTurnCheckpoint(taskId: string, checkpoint: RuntimeTaskTurnCheckpoint): RuntimeTaskSessionSummary | null;
 	applyHealth(taskId: string, health: RuntimeTaskSessionHealth): RuntimeTaskSessionSummary | null;
+	applyAutoRecovery(taskId: string, autoRecovery: RuntimeTaskSessionAutoRecovery): RuntimeTaskSessionSummary | null;
 	dispose(): void;
 }
 
@@ -165,6 +167,18 @@ export class InMemoryClineMessageRepository implements ClineMessageRepository {
 			return null;
 		}
 		return updateSummary(entry, { health });
+	}
+
+	// Persist the latest automatic-recovery escalation state onto a live session.
+	// The recovery monitor is the only writer of `autoRecovery`; like `health`,
+	// every other summary mutation simply carries the existing value forward via
+	// the `updateSummary` spread.
+	applyAutoRecovery(taskId: string, autoRecovery: RuntimeTaskSessionAutoRecovery): RuntimeTaskSessionSummary | null {
+		const entry = this.entries.get(taskId);
+		if (!entry) {
+			return null;
+		}
+		return updateSummary(entry, { autoRecovery });
 	}
 
 	dispose(): void {

@@ -790,4 +790,72 @@ describe("BoardCard", () => {
 		expect(container.querySelector("svg.text-status-red")).toBeNull();
 		expect(container.querySelector("svg.text-status-orange")).toBeNull();
 	});
+
+	it("surfaces a recovery badge that takes precedence over the raw health badge while recovering", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="in_progress"
+						sessionSummary={createSummary("running", {
+							health: {
+								status: "api_error",
+								lastError: "529 overloaded",
+								lastErrorAt: Date.now(),
+								lastActivityAt: Date.now(),
+								checkedAt: Date.now(),
+							},
+							autoRecovery: {
+								phase: "recovering",
+								continueAttempts: 1,
+								replaceAttempts: 0,
+								lastAction: "continue",
+								lastActionAt: Date.now(),
+								unhealthySince: Date.now() - 20_000,
+								lastReason: "Auto-resumed after an API error (attempt 1)",
+								updatedAt: Date.now(),
+							},
+						})}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		// The recovery badge (orange rotate icon) renders in place of both the raw
+		// red api_error badge and the spinner.
+		expect(container.querySelector("svg.text-status-orange")).toBeTruthy();
+		expect(container.querySelector("svg.text-status-red")).toBeNull();
+		expect(container.querySelector("svg.animate-spin")).toBeNull();
+	});
+
+	it("clears the recovery badge once the session has recovered", async () => {
+		await act(async () => {
+			root.render(
+				<BoardCard
+					card={createCard()}
+					index={0}
+					columnId="in_progress"
+					sessionSummary={createSummary("running", {
+						health: null,
+						autoRecovery: {
+							phase: "recovered",
+							continueAttempts: 1,
+							replaceAttempts: 0,
+							lastAction: "continue",
+							lastActionAt: Date.now(),
+							unhealthySince: Date.now() - 60_000,
+							lastReason: "Recovered after automatic resume",
+							updatedAt: Date.now(),
+						},
+					})}
+				/>,
+			);
+		});
+
+		expect(container.querySelector("svg.animate-spin")).toBeTruthy();
+		expect(container.querySelector("svg.text-status-orange")).toBeNull();
+		expect(container.querySelector("svg.text-status-red")).toBeNull();
+	});
 });

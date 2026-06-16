@@ -366,6 +366,47 @@ export const runtimeTaskSessionHealthSchema = z.object({
 });
 export type RuntimeTaskSessionHealth = z.infer<typeof runtimeTaskSessionHealthSchema>;
 
+// Phase of the automatic-recovery escalation for an unhealthy in-progress
+// session (see src/core/session-recovery-escalation.ts). The recovery monitor is
+// the single writer of `autoRecovery`; it reacts to `health` and never re-detects.
+//   - "idle"       : nothing in flight (no current/recent recovery episode).
+//   - "pending"    : unhealthy detected, holding through the initial grace before
+//                    the first action so transient blips self-resolve untouched.
+//   - "recovering" : a continue (resume) or replace (respawn) action was taken and
+//                    we are waiting to see whether health returns to healthy.
+//   - "recovered"  : health came back healthy after a recovery action.
+//   - "failed"     : the continue + replace budget is exhausted; the task needs
+//                    human attention and recovery has stopped (never loops).
+export const runtimeTaskSessionAutoRecoveryPhaseSchema = z.enum([
+	"idle",
+	"pending",
+	"recovering",
+	"recovered",
+	"failed",
+]);
+export type RuntimeTaskSessionAutoRecoveryPhase = z.infer<typeof runtimeTaskSessionAutoRecoveryPhaseSchema>;
+
+export const runtimeTaskSessionRecoveryActionSchema = z.enum(["continue", "replace"]);
+export type RuntimeTaskSessionRecoveryAction = z.infer<typeof runtimeTaskSessionRecoveryActionSchema>;
+
+export const runtimeTaskSessionAutoRecoverySchema = z.object({
+	phase: runtimeTaskSessionAutoRecoveryPhaseSchema,
+	// How many `continue` (resume) nudges have been spent this episode.
+	continueAttempts: z.number().int().nonnegative().default(0),
+	// How many `replace` (respawn) attempts have been spent this episode.
+	replaceAttempts: z.number().int().nonnegative().default(0),
+	// The most recent recovery action taken, if any.
+	lastAction: runtimeTaskSessionRecoveryActionSchema.nullable().default(null),
+	// When the most recent recovery action was taken (drives the backoff window).
+	lastActionAt: z.number().nullable().default(null),
+	// When the current unhealthy episode was first observed.
+	unhealthySince: z.number().nullable().default(null),
+	// Human-facing summary of the latest recovery step (surfaced on the card).
+	lastReason: z.string().nullable().default(null),
+	updatedAt: z.number(),
+});
+export type RuntimeTaskSessionAutoRecovery = z.infer<typeof runtimeTaskSessionAutoRecoverySchema>;
+
 export const runtimeTaskSessionSummarySchema = z.object({
 	taskId: z.string(),
 	state: runtimeTaskSessionStateSchema,
@@ -385,6 +426,7 @@ export const runtimeTaskSessionSummarySchema = z.object({
 	previousTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
 	recovery: runtimeTaskSessionRecoverySchema.nullable().optional(),
 	health: runtimeTaskSessionHealthSchema.nullable().optional(),
+	autoRecovery: runtimeTaskSessionAutoRecoverySchema.nullable().optional(),
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 

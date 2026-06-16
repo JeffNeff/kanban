@@ -180,6 +180,24 @@ function getCardHealthIndicator(summary: RuntimeTaskSessionSummary | undefined):
 	return null;
 }
 
+interface CardRecoveryIndicator {
+	tooltip: string;
+}
+
+// Surface an in-flight automatic-recovery episode (driven by the server-side
+// recovery monitor) on an in-progress card: a rotating-arrow badge whose tooltip
+// names the latest action ("Auto-resumed…", "Replaced unhealthy agent…"). Only the
+// active phases render here — a recovered session goes back to the normal spinner,
+// and a failed one leaves "running" for awaiting_review/error and is surfaced
+// through the usual review/error activity row.
+function getCardRecoveryIndicator(summary: RuntimeTaskSessionSummary | undefined): CardRecoveryIndicator | null {
+	const autoRecovery = summary?.autoRecovery;
+	if (!autoRecovery || (autoRecovery.phase !== "pending" && autoRecovery.phase !== "recovering")) {
+		return null;
+	}
+	return { tooltip: autoRecovery.lastReason ?? "Attempting automatic recovery…" };
+}
+
 function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined): CardSessionActivity | null {
 	if (!summary) {
 		return null;
@@ -442,11 +460,23 @@ export const BoardCard = React.memo(function BoardCard({
 
 	const isCreditLimit = isCardCreditLimitError(sessionSummary);
 	const healthIndicator = getCardHealthIndicator(sessionSummary);
+	const recoveryIndicator = getCardRecoveryIndicator(sessionSummary);
 	const renderStatusMarker = () => {
 		if (isCreditLimit) {
 			return <AlertTriangle size={12} className="text-status-orange" />;
 		}
 		if (columnId === "in_progress") {
+			// An in-flight recovery takes precedence over the raw health badge — it is
+			// the actionable state, and its tooltip already names the underlying cause.
+			if (recoveryIndicator) {
+				return (
+					<Tooltip side="bottom" content={recoveryIndicator.tooltip}>
+						<span className="inline-flex items-center">
+							<RotateCcw size={12} className="text-status-orange" />
+						</span>
+					</Tooltip>
+				);
+			}
 			if (healthIndicator) {
 				const HealthIcon = healthIndicator.kind === "api_error" ? AlertCircle : Clock;
 				return (
