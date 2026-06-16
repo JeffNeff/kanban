@@ -24,6 +24,7 @@ import {
 	createTaskEntryFromPersistedSession,
 } from "./cline-message-repository";
 import { type ClineRuntimeSetup, createClineRuntimeSetup } from "./cline-runtime-setup";
+import { SessionHealthMonitor } from "./cline-session-health-monitor";
 import {
 	type ClineSessionRuntime,
 	type CreateInMemoryClineSessionRuntimeOptions,
@@ -195,6 +196,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	private readonly watcherRegistry: ClineWatcherRegistry;
 	private readonly runtimeSetupLeaseByWorkspacePath = new Map<string, Promise<ClineRuntimeSetupLease>>();
 	private readonly startSemaphore: AsyncSemaphore;
+	private readonly healthMonitor: SessionHealthMonitor;
 
 	constructor(options: CreateInMemoryClineTaskSessionServiceOptions = {}) {
 		this.startSemaphore = new AsyncSemaphore(resolveMaxConcurrentSessionStarts(options.maxConcurrentSessionStarts));
@@ -211,6 +213,18 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 			},
 		});
 		this.messageRepository = createMessageRepository();
+		// Periodically re-derive each in-progress session's health (API errors,
+		// stalls) and surface it on the summary for the board + the recovery task.
+		this.healthMonitor = new SessionHealthMonitor({
+			listSummaries: () => this.messageRepository.listSummaries(),
+			applyHealth: (taskId, health) => {
+				const summary = this.messageRepository.applyHealth(taskId, health);
+				if (summary) {
+					this.emitSummary(summary);
+				}
+			},
+		});
+		this.healthMonitor.start();
 	}
 
 	onSummary(listener: (summary: RuntimeTaskSessionSummary) => void): () => void {
@@ -907,6 +921,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	}
 
 	async dispose(): Promise<void> {
+		this.healthMonitor.stop();
 		await this.sessionRuntime.dispose();
 		this.pendingTurnCancelTaskIds.clear();
 		for (const leasePromise of this.runtimeSetupLeaseByWorkspacePath.values()) {

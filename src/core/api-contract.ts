@@ -338,6 +338,34 @@ export const runtimeTaskSessionRecoverySchema = z.object({
 });
 export type RuntimeTaskSessionRecovery = z.infer<typeof runtimeTaskSessionRecoverySchema>;
 
+// Liveness of an in-progress agent session, computed by the periodic health
+// monitor (see src/core/session-health.ts). This is the contract the follow-on
+// recovery task consumes: it can read `summary.health` to decide whether to
+// continue/respawn a session without re-running detection.
+//   - "healthy"   : running normally, or no problem detected.
+//   - "api_error" : the agent/SDK surfaced an API/agent error (rate limit, auth,
+//                   overload, stream failure, run failure). Credit-limit errors
+//                   are intentionally excluded — they already have dedicated
+//                   surfacing + auto-abort handling.
+//   - "stuck"     : the session is supposedly running but has produced no
+//                   activity (tokens, tool calls, hooks) for longer than the
+//                   configured threshold.
+export const runtimeTaskSessionHealthStatusSchema = z.enum(["healthy", "api_error", "stuck"]);
+export type RuntimeTaskSessionHealthStatus = z.infer<typeof runtimeTaskSessionHealthStatusSchema>;
+
+export const runtimeTaskSessionHealthSchema = z.object({
+	status: runtimeTaskSessionHealthStatusSchema,
+	// Human-readable reason for an unhealthy status (surfaced in the card tooltip).
+	lastError: z.string().nullable().default(null),
+	// When the most recent API/agent error was observed.
+	lastErrorAt: z.number().nullable().default(null),
+	// Most recent agent activity (max of token output / hook activity / start).
+	lastActivityAt: z.number().nullable().default(null),
+	// When the health monitor last evaluated this session.
+	checkedAt: z.number(),
+});
+export type RuntimeTaskSessionHealth = z.infer<typeof runtimeTaskSessionHealthSchema>;
+
 export const runtimeTaskSessionSummarySchema = z.object({
 	taskId: z.string(),
 	state: runtimeTaskSessionStateSchema,
@@ -356,6 +384,7 @@ export const runtimeTaskSessionSummarySchema = z.object({
 	latestTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
 	previousTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
 	recovery: runtimeTaskSessionRecoverySchema.nullable().optional(),
+	health: runtimeTaskSessionHealthSchema.nullable().optional(),
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 

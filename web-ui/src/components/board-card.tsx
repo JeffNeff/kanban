@@ -2,7 +2,7 @@ import { Draggable } from "@hello-pangea/dnd";
 import { getRuntimeAgentCatalogEntry } from "@runtime-agent-catalog";
 import { formatClineToolCallLabel } from "@runtime-cline-tool-call-display";
 import { buildTaskWorktreeDisplayPath } from "@runtime-task-worktree-path";
-import { AlertCircle, AlertTriangle, Bot, GitBranch, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Bot, Clock, GitBranch, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -139,6 +139,45 @@ function isCardCreditLimitError(summary: RuntimeTaskSessionSummary | undefined):
 		return false;
 	}
 	return summary.latestHookActivity?.notificationType === "credit_limit";
+}
+
+interface CardHealthIndicator {
+	kind: "api_error" | "stuck";
+	iconClassName: string;
+	tooltip: string;
+}
+
+// Map an unhealthy session-health state (set by the server-side health monitor)
+// to a card badge: red for API/agent errors, orange for stalled sessions. Returns
+// null for healthy sessions so no badge renders.
+function getCardHealthIndicator(summary: RuntimeTaskSessionSummary | undefined): CardHealthIndicator | null {
+	const health = summary?.health;
+	if (!health) {
+		return null;
+	}
+	if (health.status === "api_error") {
+		return {
+			kind: "api_error",
+			iconClassName: "text-status-red",
+			tooltip: health.lastError ?? "The agent hit an API error",
+		};
+	}
+	if (health.status === "stuck") {
+		// Use the server timestamps the monitor recorded to avoid client clock skew.
+		const idleMs =
+			health.lastActivityAt != null && health.checkedAt > health.lastActivityAt
+				? health.checkedAt - health.lastActivityAt
+				: null;
+		const idleMinutes = idleMs != null ? Math.max(1, Math.round(idleMs / 60_000)) : null;
+		return {
+			kind: "stuck",
+			iconClassName: "text-status-orange",
+			tooltip: idleMinutes
+				? `No agent activity for ~${idleMinutes} min — the session may be stuck`
+				: "The session may be stuck (no recent agent activity)",
+		};
+	}
+	return null;
 }
 
 function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined): CardSessionActivity | null {
@@ -402,11 +441,22 @@ export const BoardCard = React.memo(function BoardCard({
 	}, [descriptionFont, descriptionWidth, displayDescription]);
 
 	const isCreditLimit = isCardCreditLimitError(sessionSummary);
+	const healthIndicator = getCardHealthIndicator(sessionSummary);
 	const renderStatusMarker = () => {
 		if (isCreditLimit) {
 			return <AlertTriangle size={12} className="text-status-orange" />;
 		}
 		if (columnId === "in_progress") {
+			if (healthIndicator) {
+				const HealthIcon = healthIndicator.kind === "api_error" ? AlertCircle : Clock;
+				return (
+					<Tooltip side="bottom" content={healthIndicator.tooltip}>
+						<span className="inline-flex items-center">
+							<HealthIcon size={12} className={healthIndicator.iconClassName} />
+						</span>
+					</Tooltip>
+				);
+			}
 			if (sessionSummary?.state === "failed") {
 				return <AlertCircle size={12} className="text-status-red" />;
 			}

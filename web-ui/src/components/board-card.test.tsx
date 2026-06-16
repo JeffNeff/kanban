@@ -721,4 +721,73 @@ describe("BoardCard", () => {
 		expect(container.textContent).toContain("checking the next file");
 		expect(container.textContent).not.toContain("Agent:");
 	});
+
+	it("surfaces an api_error health badge (red, replaces the spinner) on in-progress cards", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="in_progress"
+						sessionSummary={createSummary("running", {
+							health: {
+								status: "api_error",
+								lastError: "529 overloaded",
+								lastErrorAt: Date.now(),
+								lastActivityAt: Date.now(),
+								checkedAt: Date.now(),
+							},
+						})}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.querySelector("svg.text-status-red")).toBeTruthy();
+		expect(container.querySelector("svg.animate-spin")).toBeNull();
+	});
+
+	it("surfaces a stuck health badge (orange) on in-progress cards", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="in_progress"
+						sessionSummary={createSummary("running", {
+							health: {
+								status: "stuck",
+								lastError: null,
+								lastErrorAt: null,
+								lastActivityAt: Date.now() - 180_000,
+								checkedAt: Date.now(),
+							},
+						})}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.querySelector("svg.text-status-orange")).toBeTruthy();
+		expect(container.querySelector("svg.animate-spin")).toBeNull();
+	});
+
+	it("shows the normal spinner (no health badge) for a healthy in-progress card", async () => {
+		await act(async () => {
+			root.render(
+				<BoardCard
+					card={createCard()}
+					index={0}
+					columnId="in_progress"
+					sessionSummary={createSummary("running", { health: null })}
+				/>,
+			);
+		});
+
+		expect(container.querySelector("svg.animate-spin")).toBeTruthy();
+		expect(container.querySelector("svg.text-status-red")).toBeNull();
+		expect(container.querySelector("svg.text-status-orange")).toBeNull();
+	});
 });

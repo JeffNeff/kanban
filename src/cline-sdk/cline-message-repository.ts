@@ -1,7 +1,12 @@
 // Stores the Kanban-side view of native Cline chat state.
 // It combines live in-memory updates with hydration from persisted SDK
 // session artifacts so the rest of the backend can read one repository shape.
-import type { RuntimeTaskImage, RuntimeTaskSessionSummary, RuntimeTaskTurnCheckpoint } from "../core/api-contract";
+import type {
+	RuntimeTaskImage,
+	RuntimeTaskSessionHealth,
+	RuntimeTaskSessionSummary,
+	RuntimeTaskTurnCheckpoint,
+} from "../core/api-contract";
 import type { ClinePersistedTaskSessionSnapshot } from "./cline-session-runtime";
 import {
 	type ClineTaskMessage,
@@ -41,6 +46,7 @@ export interface ClineMessageRepository {
 	emitSummary(summary: RuntimeTaskSessionSummary): void;
 	emitMessage(taskId: string, message: ClineTaskMessage): void;
 	applyTurnCheckpoint(taskId: string, checkpoint: RuntimeTaskTurnCheckpoint): RuntimeTaskSessionSummary | null;
+	applyHealth(taskId: string, health: RuntimeTaskSessionHealth): RuntimeTaskSessionSummary | null;
 	dispose(): void;
 }
 
@@ -148,6 +154,17 @@ export class InMemoryClineMessageRepository implements ClineMessageRepository {
 			latestTurnCheckpoint: checkpoint,
 			previousTurnCheckpoint: entry.summary.latestTurnCheckpoint ?? null,
 		});
+	}
+
+	// Persist a freshly-evaluated health state onto a live session. The health
+	// monitor is the only writer; every other summary mutation simply carries the
+	// existing `health` value forward via the `updateSummary` spread.
+	applyHealth(taskId: string, health: RuntimeTaskSessionHealth): RuntimeTaskSessionSummary | null {
+		const entry = this.entries.get(taskId);
+		if (!entry) {
+			return null;
+		}
+		return updateSummary(entry, { health });
 	}
 
 	dispose(): void {
