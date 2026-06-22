@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeConfigState } from "../../../src/config/runtime-config";
 import type { RuntimeTaskSessionSummary } from "../../../src/core/api-contract";
+import { createTempDir } from "../../utilities/temp-dir";
 
 const agentRegistryMocks = vi.hoisted(() => ({
 	resolveAgentCommand: vi.fn(),
@@ -189,6 +190,12 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		openPrPromptTemplateDefault: "pr",
 		globalConfigPath: "/tmp/global-config.json",
 		projectConfigPath: "/tmp/project-config.json",
+		jarvisEnabled: false,
+		jarvisRealtimeProvider: "gemini-live",
+		jarvisRealtimeModel: "",
+		jarvisVoice: "",
+		jarvisProactiveEnabled: false,
+		jarvisAllowDestructiveActions: false,
 	};
 }
 
@@ -3006,5 +3013,82 @@ describe("createRuntimeApi update handlers", () => {
 			message: "Updated Kanban to 0.2.0.",
 		});
 		expect(runUpdateNow).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("createRuntimeApi Jarvis config + realtime", () => {
+	const ENV_KEYS = ["HOME", "USERPROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "JARVIS_REALTIME_API_KEY"] as const;
+	const savedEnv: Record<(typeof ENV_KEYS)[number], string | undefined> = {} as never;
+	let tempHome: string;
+	let cleanupHome: () => void;
+
+	beforeEach(() => {
+		for (const key of ENV_KEYS) {
+			savedEnv[key] = process.env[key];
+		}
+		const created = createTempDir("kanban-runtime-api-jarvis-");
+		tempHome = created.path;
+		cleanupHome = created.cleanup;
+		process.env.HOME = tempHome;
+		process.env.USERPROFILE = tempHome;
+		// Point ADC at a non-existent key so vertex resolution is deterministic.
+		process.env.GOOGLE_APPLICATION_CREDENTIALS = join(tempHome, "no-such-key.json");
+		delete process.env.JARVIS_REALTIME_API_KEY;
+	});
+
+	afterEach(() => {
+		for (const key of ENV_KEYS) {
+			if (savedEnv[key] === undefined) {
+				delete process.env[key];
+			} else {
+				process.env[key] = savedEnv[key];
+			}
+		}
+		cleanupHome();
+	});
+
+	function createJarvisApi(configOverrides: Partial<RuntimeConfigState> = {}) {
+		const activeConfig: RuntimeConfigState = {
+			...createRuntimeConfigState(),
+			globalConfigPath: join(tempHome, ".cline", "kanban", "config.json"),
+			...configOverrides,
+		};
+		return createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => null),
+			getActiveRuntimeConfig: vi.fn(() => activeConfig),
+			loadScopedRuntimeConfig: vi.fn(async () => activeConfig),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(),
+			getScopedClineTaskSessionService: vi.fn(),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+	}
+
+	it("stores jarvisApiKey via the credential file and strips it from config.json", async () => {
+		const api = createJarvisApi();
+		await api.saveConfig(null, {
+			jarvisEnabled: true,
+			jarvisRealtimeProvider: "openai-realtime",
+			jarvisApiKey: "sk-realtime-secret",
+		});
+
+		const configRaw = readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8");
+		expect(configRaw).not.toContain("sk-realtime-secret");
+		expect(configRaw).not.toContain("jarvisApiKey");
+		const config = JSON.parse(configRaw) as Record<string, unknown>;
+		expect(config.jarvisEnabled).toBe(true);
+		expect(config.jarvisRealtimeProvider).toBe("openai-realtime");
+
+		const credsRaw = readFileSync(join(tempHome, ".cline", "kanban", "jarvis-credentials.json"), "utf8");
+		expect(credsRaw).toContain("sk-realtime-secret");
+	});
+
+	it("mintJarvisRealtimeToken refuses when Jarvis is disabled and returns no token", async () => {
+		const api = createJarvisApi({ jarvisEnabled: false });
+		const response = await api.mintJarvisRealtimeToken({ workspaceId: "ws-1", workspacePath: tempHome });
+		expect(response.ok).toBe(false);
+		expect("token" in response).toBe(false);
+		expect((response as { token?: unknown }).token).toBeUndefined();
 	});
 });

@@ -97,6 +97,12 @@ function createRuntimeConfigStub(): RuntimeConfigState {
 		openPrPromptTemplate: "",
 		commitPromptTemplateDefault: "",
 		openPrPromptTemplateDefault: "",
+		jarvisEnabled: false,
+		jarvisRealtimeProvider: "gemini-live",
+		jarvisRealtimeModel: "",
+		jarvisVoice: "",
+		jarvisProactiveEnabled: false,
+		jarvisAllowDestructiveActions: false,
 	};
 }
 

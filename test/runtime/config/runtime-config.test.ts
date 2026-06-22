@@ -294,6 +294,12 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					jarvisEnabled: false,
+					jarvisRealtimeProvider: "gemini-live",
+					jarvisRealtimeModel: "",
+					jarvisVoice: "",
+					jarvisProactiveEnabled: false,
+					jarvisAllowDestructiveActions: false,
 				});
 
 				const globalPayload = JSON.parse(
@@ -339,6 +345,12 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					jarvisEnabled: false,
+					jarvisRealtimeProvider: "gemini-live",
+					jarvisRealtimeModel: "",
+					jarvisVoice: "",
+					jarvisProactiveEnabled: false,
+					jarvisAllowDestructiveActions: false,
 				});
 
 				expect(existsSync(join(tempProject, ".cline", "kanban", "config.json"))).toBe(false);
@@ -366,6 +378,12 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [{ label: "Ship", command: "npm run ship", icon: "rocket" }],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					jarvisEnabled: false,
+					jarvisRealtimeProvider: "gemini-live",
+					jarvisRealtimeModel: "",
+					jarvisVoice: "",
+					jarvisProactiveEnabled: false,
+					jarvisAllowDestructiveActions: false,
 				});
 				expect(existsSync(join(tempProject, ".cline", "kanban", "config.json"))).toBe(true);
 
@@ -465,6 +483,85 @@ describe.sequential("runtime-config auto agent selection", () => {
 				const reloaded = await loadRuntimeConfig(tempProject);
 				expect(reloaded.selectedAgentId).toBe("codex");
 				expect(reloaded.agentAutonomousModeEnabled).toBe(false);
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("round-trips the six Jarvis fields and never persists an API key", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-jarvis-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-jarvis-");
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				const updated = await updateRuntimeConfig(tempProject, {
+					jarvisEnabled: true,
+					jarvisRealtimeProvider: "openai-realtime",
+					jarvisRealtimeModel: "gpt-realtime",
+					jarvisVoice: "verse",
+					jarvisProactiveEnabled: true,
+					jarvisAllowDestructiveActions: true,
+				});
+				expect(updated.jarvisEnabled).toBe(true);
+				expect(updated.jarvisRealtimeProvider).toBe("openai-realtime");
+				expect(updated.jarvisRealtimeModel).toBe("gpt-realtime");
+				expect(updated.jarvisVoice).toBe("verse");
+				expect(updated.jarvisProactiveEnabled).toBe(true);
+				expect(updated.jarvisAllowDestructiveActions).toBe(true);
+
+				const persisted = JSON.parse(
+					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),
+				) as Record<string, unknown>;
+				expect(persisted.jarvisEnabled).toBe(true);
+				expect(persisted.jarvisRealtimeProvider).toBe("openai-realtime");
+				expect(persisted.jarvisRealtimeModel).toBe("gpt-realtime");
+				expect(persisted.jarvisVoice).toBe("verse");
+				expect(persisted.jarvisProactiveEnabled).toBe(true);
+				expect(persisted.jarvisAllowDestructiveActions).toBe(true);
+				// The runtime config is non-secret: a realtime API key never belongs here.
+				expect(persisted.jarvisApiKey).toBeUndefined();
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.jarvisEnabled).toBe(true);
+				expect(reloaded.jarvisRealtimeProvider).toBe("openai-realtime");
+				expect(reloaded.jarvisRealtimeModel).toBe("gpt-realtime");
+				expect(reloaded.jarvisVoice).toBe("verse");
+				expect(reloaded.jarvisProactiveEnabled).toBe(true);
+				expect(reloaded.jarvisAllowDestructiveActions).toBe(true);
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("defaults the six Jarvis fields to off/safe and omits them from a fresh config", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-jarvis-default-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-jarvis-default-",
+		);
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				const updated = await updateRuntimeConfig(tempProject, { selectedAgentId: "codex" });
+				expect(updated.jarvisEnabled).toBe(false);
+				expect(updated.jarvisRealtimeProvider).toBe("gemini-live");
+				expect(updated.jarvisRealtimeModel).toBe("");
+				expect(updated.jarvisVoice).toBe("");
+				expect(updated.jarvisProactiveEnabled).toBe(false);
+				expect(updated.jarvisAllowDestructiveActions).toBe(false);
+
+				const persisted = JSON.parse(
+					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),
+				) as Record<string, unknown>;
+				expect(persisted.jarvisEnabled).toBeUndefined();
+				expect(persisted.jarvisRealtimeProvider).toBeUndefined();
+				expect(persisted.jarvisRealtimeModel).toBeUndefined();
+				expect(persisted.jarvisVoice).toBeUndefined();
+				expect(persisted.jarvisProactiveEnabled).toBeUndefined();
+				expect(persisted.jarvisAllowDestructiveActions).toBeUndefined();
 			});
 		} finally {
 			cleanupProject();

@@ -28,9 +28,27 @@ function createRuntimeConfigState(overrides: Partial<RuntimeConfigState> = {}): 
 		openPrPromptTemplate: "pr",
 		commitPromptTemplateDefault: "commit",
 		openPrPromptTemplateDefault: "pr",
+		jarvisEnabled: false,
+		jarvisRealtimeProvider: "gemini-live",
+		jarvisRealtimeModel: "",
+		jarvisVoice: "",
+		jarvisProactiveEnabled: false,
+		jarvisAllowDestructiveActions: false,
 		...overrides,
 	};
 }
+
+const clineProviderSettingsFixture = {
+	providerId: null,
+	modelId: null,
+	baseUrl: null,
+	apiKeyConfigured: false,
+	oauthProvider: null,
+	oauthAccessTokenConfigured: false,
+	oauthRefreshTokenConfigured: false,
+	oauthAccountId: null,
+	oauthExpiresAt: null,
+} as const;
 
 beforeEach(() => {
 	commandDiscoveryMocks.isBinaryAvailableOnPath.mockReset();
@@ -65,17 +83,7 @@ describe("buildRuntimeConfigResponse", () => {
 			agentAutonomousModeEnabled: true,
 		});
 
-		const response = buildRuntimeConfigResponse(config, {
-			providerId: null,
-			modelId: null,
-			baseUrl: null,
-			apiKeyConfigured: false,
-			oauthProvider: null,
-			oauthAccessTokenConfigured: false,
-			oauthRefreshTokenConfigured: false,
-			oauthAccountId: null,
-			oauthExpiresAt: null,
-		});
+		const response = buildRuntimeConfigResponse(config, clineProviderSettingsFixture, false);
 
 		expect(response.agentAutonomousModeEnabled).toBe(true);
 		expect(response.agents.map((agent) => agent.id)).toEqual(["claude", "codex", "cline", "droid", "kiro"]);
@@ -93,17 +101,7 @@ describe("buildRuntimeConfigResponse", () => {
 		});
 		commandDiscoveryMocks.isBinaryAvailableOnPath.mockImplementation((binary: string) => binary === "claude");
 
-		const response = buildRuntimeConfigResponse(config, {
-			providerId: null,
-			modelId: null,
-			baseUrl: null,
-			apiKeyConfigured: false,
-			oauthProvider: null,
-			oauthAccessTokenConfigured: false,
-			oauthRefreshTokenConfigured: false,
-			oauthAccountId: null,
-			oauthExpiresAt: null,
-		});
+		const response = buildRuntimeConfigResponse(config, clineProviderSettingsFixture, false);
 
 		expect(response.agentAutonomousModeEnabled).toBe(false);
 		expect(response.agents.map((agent) => agent.id)).toEqual(["claude", "codex", "cline", "droid", "kiro"]);
@@ -121,33 +119,36 @@ describe("buildRuntimeConfigResponse", () => {
 
 	it("sets debug mode from runtime environment variables", () => {
 		process.env.KANBAN_DEBUG_MODE = "true";
-		const response = buildRuntimeConfigResponse(createRuntimeConfigState(), {
-			providerId: null,
-			modelId: null,
-			baseUrl: null,
-			apiKeyConfigured: false,
-			oauthProvider: null,
-			oauthAccessTokenConfigured: false,
-			oauthRefreshTokenConfigured: false,
-			oauthAccountId: null,
-			oauthExpiresAt: null,
-		});
+		const response = buildRuntimeConfigResponse(createRuntimeConfigState(), clineProviderSettingsFixture, false);
 		expect(response.debugModeEnabled).toBe(true);
 	});
 
 	it("supports debug_mode fallback env name", () => {
 		process.env.debug_mode = "1";
-		const response = buildRuntimeConfigResponse(createRuntimeConfigState(), {
-			providerId: null,
-			modelId: null,
-			baseUrl: null,
-			apiKeyConfigured: false,
-			oauthProvider: null,
-			oauthAccessTokenConfigured: false,
-			oauthRefreshTokenConfigured: false,
-			oauthAccountId: null,
-			oauthExpiresAt: null,
-		});
+		const response = buildRuntimeConfigResponse(createRuntimeConfigState(), clineProviderSettingsFixture, false);
 		expect(response.debugModeEnabled).toBe(true);
+	});
+
+	it("maps the six Jarvis fields and the injected credential flag without echoing a key", () => {
+		const config = createRuntimeConfigState({
+			jarvisEnabled: true,
+			jarvisRealtimeProvider: "openai-realtime",
+			jarvisRealtimeModel: "gpt-realtime",
+			jarvisVoice: "verse",
+			jarvisProactiveEnabled: true,
+			jarvisAllowDestructiveActions: true,
+		});
+
+		const response = buildRuntimeConfigResponse(config, clineProviderSettingsFixture, true);
+
+		expect(response.jarvisEnabled).toBe(true);
+		expect(response.jarvisRealtimeProvider).toBe("openai-realtime");
+		expect(response.jarvisRealtimeModel).toBe("gpt-realtime");
+		expect(response.jarvisVoice).toBe("verse");
+		expect(response.jarvisProactiveEnabled).toBe(true);
+		expect(response.jarvisAllowDestructiveActions).toBe(true);
+		expect(response.jarvisCredentialConfigured).toBe(true);
+		// Only the boolean status is exposed — never the secret itself.
+		expect("jarvisApiKey" in response).toBe(false);
 	});
 });

@@ -44,6 +44,8 @@ import {
 } from "../core/api-validation";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
+import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
+import { createJarvisRealtimeService } from "../jarvis/jarvis-realtime-service";
 import { openInBrowser } from "../server/browser";
 import { buildRuntimeConfigResponse, resolveAgentCommand } from "../terminal/agent-registry";
 import type { TerminalSessionManager } from "../terminal/session-manager";
@@ -94,6 +96,10 @@ async function resolveExistingTaskCwdOrEnsure(options: {
 
 export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrpcContext["runtimeApi"] {
 	const clineProviderService = createClineProviderService();
+	const jarvisCredentialService = createJarvisCredentialService();
+	const jarvisRealtimeService = createJarvisRealtimeService({
+		credentialService: jarvisCredentialService,
+	});
 	const clineMcpSettingsService = createClineMcpSettingsService();
 	const clineMcpRuntimeService = createClineMcpRuntimeService({
 		onAuthStatusesChanged: (statuses) => {
@@ -106,8 +112,16 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		join(homedir(), ".cline", "worktrees"),
 	] as const;
 
-	const buildConfigResponse = (runtimeConfig: RuntimeConfigState) =>
-		buildRuntimeConfigResponse(runtimeConfig, clineProviderService.getProviderSettingsSummary());
+	const buildConfigResponse = async (runtimeConfig: RuntimeConfigState) => {
+		const jarvisCredentialConfigured = await jarvisCredentialService.isConfigured(
+			runtimeConfig.jarvisRealtimeProvider,
+		);
+		return buildRuntimeConfigResponse(
+			runtimeConfig,
+			clineProviderService.getProviderSettingsSummary(),
+			jarvisCredentialConfigured,
+		);
+	};
 
 	return {
 		loadConfig: async (workspaceScope) => {
@@ -123,13 +137,20 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			} else {
 				throw new Error("No active runtime config provider is available.");
 			}
-			return buildConfigResponse(scopedRuntimeConfig);
+			return await buildConfigResponse(scopedRuntimeConfig);
 		},
 		saveConfig: async (workspaceScope, input) => {
 			const parsed = parseRuntimeConfigSaveRequest(input);
+			// The realtime API key (secondary openai-realtime provider) is write-only:
+			// store it via the credential service and STRIP it before it can reach
+			// writeRuntimeGlobalConfigFile / config.json. `null` clears it.
+			const { jarvisApiKey, ...configUpdates } = parsed;
+			if (jarvisApiKey !== undefined) {
+				await jarvisCredentialService.setOpenAiApiKey(jarvisApiKey);
+			}
 			let nextRuntimeConfig: RuntimeConfigState;
 			if (workspaceScope) {
-				nextRuntimeConfig = await updateRuntimeConfig(workspaceScope.workspacePath, parsed);
+				nextRuntimeConfig = await updateRuntimeConfig(workspaceScope.workspacePath, configUpdates);
 			} else {
 				const activeRuntimeConfig = deps.getActiveRuntimeConfig?.();
 				if (!activeRuntimeConfig) {
@@ -138,7 +159,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 						message: "No active runtime config is available.",
 					});
 				}
-				nextRuntimeConfig = await updateGlobalRuntimeConfig(activeRuntimeConfig, parsed);
+				nextRuntimeConfig = await updateGlobalRuntimeConfig(activeRuntimeConfig, configUpdates);
 			}
 			if (workspaceScope && workspaceScope.workspaceId === deps.getActiveWorkspaceId()) {
 				deps.setActiveRuntimeConfig(nextRuntimeConfig);
@@ -146,7 +167,37 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			if (!workspaceScope) {
 				deps.setActiveRuntimeConfig(nextRuntimeConfig);
 			}
-			return buildConfigResponse(nextRuntimeConfig);
+			return await buildConfigResponse(nextRuntimeConfig);
+		},
+		mintJarvisRealtimeToken: async (workspaceScope) => {
+			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
+			const result = await jarvisRealtimeService.mintRealtimeToken({
+				workspaceId: workspaceScope.workspaceId,
+				config: {
+					jarvisEnabled: scopedRuntimeConfig.jarvisEnabled,
+					provider: scopedRuntimeConfig.jarvisRealtimeProvider,
+					model: scopedRuntimeConfig.jarvisRealtimeModel,
+					voice: scopedRuntimeConfig.jarvisVoice,
+				},
+			});
+			// The access token is consumed only by the backend Live proxy. Strip it
+			// here and return just the non-secret session descriptor to the browser.
+			if (!result.ok) {
+				return {
+					ok: false,
+					provider: result.provider,
+					model: result.model,
+					voice: result.voice,
+					error: result.error,
+				};
+			}
+			return {
+				ok: true,
+				provider: result.provider,
+				model: result.model,
+				voice: result.voice,
+				expiresAt: result.expiresAt,
+			};
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);

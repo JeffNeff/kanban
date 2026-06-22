@@ -1069,6 +1069,14 @@ export const runtimeAgentDefinitionSchema = z.object({
 });
 export type RuntimeAgentDefinition = z.infer<typeof runtimeAgentDefinitionSchema>;
 
+// Realtime speech-to-speech provider for Jarvis voice mode. "gemini-live"
+// (Gemini Live on Vertex AI) is the primary, backend-proxied path whose
+// credential is a Google service account resolved via ADC — there is no
+// user-entered API key. "openai-realtime" is the secondary provider behind the
+// same seam and is the only branch that uses the write-only jarvisApiKey field.
+export const runtimeJarvisRealtimeProviderSchema = z.enum(["gemini-live", "openai-realtime"]);
+export type RuntimeJarvisRealtimeProvider = z.infer<typeof runtimeJarvisRealtimeProviderSchema>;
+
 export const runtimeConfigResponseSchema = z.object({
 	selectedAgentId: runtimeAgentIdSchema,
 	selectedShortcutLabel: z.string().nullable(),
@@ -1086,6 +1094,16 @@ export const runtimeConfigResponseSchema = z.object({
 	openPrPromptTemplate: z.string(),
 	commitPromptTemplateDefault: z.string(),
 	openPrPromptTemplateDefault: z.string(),
+	// Jarvis voice mode (non-secret settings). The realtime credential itself is
+	// never part of this response; only `jarvisCredentialConfigured` reflects
+	// whether the active provider's credential is available server-side.
+	jarvisEnabled: z.boolean(),
+	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema,
+	jarvisRealtimeModel: z.string(),
+	jarvisVoice: z.string(),
+	jarvisProactiveEnabled: z.boolean(),
+	jarvisAllowDestructiveActions: z.boolean(),
+	jarvisCredentialConfigured: z.boolean(),
 });
 export type RuntimeConfigResponse = z.infer<typeof runtimeConfigResponseSchema>;
 
@@ -1097,8 +1115,32 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	commitPromptTemplate: z.string().optional(),
 	openPrPromptTemplate: z.string().optional(),
+	jarvisEnabled: z.boolean().optional(),
+	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema.optional(),
+	jarvisRealtimeModel: z.string().optional(),
+	jarvisVoice: z.string().optional(),
+	jarvisProactiveEnabled: z.boolean().optional(),
+	jarvisAllowDestructiveActions: z.boolean().optional(),
+	// Write-only. Stored server-side via the Jarvis credential service for the
+	// secondary openai-realtime provider and stripped before any config write;
+	// it is never echoed back in runtimeConfigResponseSchema.
+	jarvisApiKey: z.string().nullable().optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
+
+// Result of opening/authorizing a Jarvis realtime session. The short-lived
+// access token (Vertex OAuth2 bearer for gemini-live, or the OpenAI ephemeral
+// client secret) is intentionally absent — it is consumed only by the backend
+// Live WebSocket proxy and must never reach the browser.
+export const runtimeJarvisRealtimeSessionResponseSchema = z.object({
+	ok: z.boolean(),
+	provider: runtimeJarvisRealtimeProviderSchema,
+	model: z.string(),
+	voice: z.string(),
+	expiresAt: z.number().nullable().optional(),
+	error: z.string().optional(),
+});
+export type RuntimeJarvisRealtimeSessionResponse = z.infer<typeof runtimeJarvisRealtimeSessionResponseSchema>;
 
 export const runtimeTaskSessionStartRequestSchema = z.object({
 	taskId: z.string(),
