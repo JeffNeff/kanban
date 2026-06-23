@@ -33,8 +33,6 @@ export interface JarvisToolDefinition {
 	description: string;
 	classification: JarvisToolClassification;
 	parameters: JarvisRealtimeJsonSchema;
-	/** For destructive tools, the id the propose→confirm gate is keyed on. */
-	destructiveResourceKey?: (args: Record<string, unknown>) => string;
 	handler: (args: Record<string, unknown>, context: JarvisToolContext) => Promise<Record<string, unknown>>;
 }
 
@@ -116,7 +114,6 @@ function defineTool(
 	description: string,
 	parameters: JarvisRealtimeJsonSchema,
 	handler: JarvisToolDefinition["handler"],
-	destructiveResourceKey?: JarvisToolDefinition["destructiveResourceKey"],
 ): JarvisToolDefinition {
 	return {
 		name,
@@ -124,7 +121,6 @@ function defineTool(
 		classification: classifyJarvisTool(name),
 		parameters,
 		handler,
-		destructiveResourceKey,
 	};
 }
 
@@ -295,7 +291,6 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 			await context.actions.markTaskDone(taskId, fromColumn);
 			return { ok: true, taskId, title: taskTitle(snapshot, taskId) };
 		},
-		(args) => (typeof args.taskId === "string" ? args.taskId : ""),
 	),
 	defineTool(
 		"stop_task",
@@ -314,7 +309,6 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 			await context.actions.stopTask(taskId);
 			return { ok: true, taskId, title: taskTitle(snapshot, taskId), stoppedFromState: state };
 		},
-		(args) => (typeof args.taskId === "string" ? args.taskId : ""),
 	),
 	defineTool(
 		"delete_task",
@@ -334,7 +328,6 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 			await context.actions.deleteTask(taskId);
 			return { ok: true, taskId, title };
 		},
-		(args) => (typeof args.taskId === "string" ? args.taskId : ""),
 	),
 	defineTool(
 		"link_tasks",
@@ -399,6 +392,33 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 			requireExistingTask(context.reads.getBoardSnapshot(), taskId);
 			await context.actions.sendAgentMessage(taskId, message);
 			return { ok: true, taskId };
+		},
+	),
+	defineTool(
+		"ask_kanban_agent",
+		"Ask the Kanban sidebar agent (a text-based coding agent that manages this board) a question or give it an instruction, and get its reply back so you can relay it to the user. Use this for board management beyond your own tools, or for anything you can't answer yourself.",
+		{
+			type: "object",
+			properties: {
+				message: {
+					type: "string",
+					description: "The question or instruction to send to the Kanban sidebar agent.",
+				},
+			},
+			required: ["message"],
+		},
+		async (args, context) => {
+			const message = requireString(args, "message");
+			const { reply, timedOut } = await context.actions.askKanbanAgent(message);
+			if (timedOut) {
+				return {
+					ok: true,
+					timedOut: true,
+					reply,
+					note: "The Kanban agent didn't reply in time. Tell the user it's still working and they can check the sidebar.",
+				};
+			}
+			return { ok: true, reply };
 		},
 	),
 ];

@@ -86,7 +86,10 @@ const DEFAULT_JARVIS_REALTIME_MODEL = "";
 const DEFAULT_JARVIS_VERTEX_REGION = "";
 const DEFAULT_JARVIS_VOICE = "";
 const DEFAULT_JARVIS_PROACTIVE_ENABLED = false;
-const DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS = false;
+// Destructive voice actions are ON by default; safety is enforced per-action by
+// the browser dispatcher's spoken-confirmation gate. This flag is a kill switch
+// the user can turn off to disable destructive voice actions entirely.
+const DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS = true;
 const DEFAULT_COMMIT_PROMPT_TEMPLATE = `You are in a worktree on a detached HEAD. When you are finished with the task, commit the working changes onto {{base_ref}}.
 
 - Do not run destructive commands: git reset --hard, git clean -fdx, git worktree remove, rm/mv on repository paths.

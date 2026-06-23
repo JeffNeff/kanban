@@ -4,14 +4,13 @@
 //
 // DESTRUCTIVE GATE (browser-side and AUTHORITATIVE — the model's own output is
 // never trusted on its own):
-//   - If `allowDestructiveActions` is false, every destructive tool is HARD
-//     DISABLED: refused without side effects, regardless of what the model sent.
-//   - Otherwise a destructive tool follows propose → verbal-confirm → confirm:
-//     the FIRST call for a given (tool, resource id) is only a PROPOSAL (no side
-//     effect); the model is told to get an explicit spoken "yes"; a SECOND call
-//     for the same just-proposed id (within a short TTL) is the CONFIRM that
-//     actually runs. A confirm that references no live proposal is treated as a
-//     fresh proposal, so a stray confirm can never execute on its own.
+//   - `allowDestructiveActions` is a default-ON kill switch. If it is off, every
+//     destructive tool is HARD DISABLED: refused without side effects.
+//   - Otherwise a destructive dispatch requires a spoken user confirmation
+//     IMMEDIATELY before it: Jarvis announces the action, the user says "yes",
+//     and the dispatcher consumes that single-use confirmation. A destructive
+//     call with no fresh spoken "yes" (e.g. a hallucinated tool call) is refused,
+//     so the model cannot fire a destructive action on its own.
 import type { JarvisRealtimeToolCall, JarvisRealtimeTransport } from "../realtime/jarvis-realtime-transport";
 import type { JarvisToolContext } from "./jarvis-tool-context";
 import { getJarvisToolDefinition, JarvisToolArgumentError, type JarvisToolDefinition } from "./jarvis-tool-registry";
@@ -32,32 +31,28 @@ export interface CreateJarvisToolDispatcherOptions {
 	transport: Pick<JarvisRealtimeTransport, "sendToolResult" | "requestResponse">;
 	onToolAction?: (row: JarvisToolActionRow) => void;
 	now?: () => number;
-	/** How long a destructive proposal stays confirmable. */
-	proposalTtlMs?: number;
+	/**
+	 * Consume a single-use spoken confirmation. Returns true when the user has
+	 * just verbally confirmed (and clears it). Defaults to "no confirmation", so
+	 * an unwired dispatcher fails safe and refuses every destructive action.
+	 */
+	consumeSpokenConfirmation?: () => boolean;
 }
 
 export interface JarvisToolDispatcher {
 	dispatch: (call: JarvisRealtimeToolCall, context: JarvisToolContext) => Promise<JarvisToolActionRow>;
-	/** Drop any outstanding destructive proposals (e.g. on disconnect). */
+	/** Reset transient dispatch state (kept for lifecycle parity; e.g. on disconnect). */
 	reset: () => void;
 }
-
-const DEFAULT_PROPOSAL_TTL_MS = 120_000;
 
 function readString(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function resourceKey(definition: JarvisToolDefinition, call: JarvisRealtimeToolCall): string {
-	const resourceId = definition.destructiveResourceKey?.(call.args) ?? "";
-	return `${definition.name}:${resourceId}`;
-}
-
 export function createJarvisToolDispatcher(options: CreateJarvisToolDispatcherOptions): JarvisToolDispatcher {
 	const { transport, onToolAction } = options;
 	const now = options.now ?? Date.now;
-	const proposalTtlMs = options.proposalTtlMs ?? DEFAULT_PROPOSAL_TTL_MS;
-	const pendingProposals = new Map<string, number>();
+	const consumeSpokenConfirmation = options.consumeSpokenConfirmation ?? (() => false);
 
 	const reply = (
 		call: JarvisRealtimeToolCall,
@@ -126,6 +121,7 @@ export function createJarvisToolDispatcher(options: CreateJarvisToolDispatcherOp
 		}
 
 		// ── Destructive gate ────────────────────────────────────────────────
+		// Kill switch: off → hard refuse, no side effects.
 		if (!context.allowDestructiveActions) {
 			return reply(
 				call,
@@ -143,36 +139,33 @@ export function createJarvisToolDispatcher(options: CreateJarvisToolDispatcherOp
 			);
 		}
 
-		const key = resourceKey(definition, call);
-		const proposedAt = pendingProposals.get(key);
-		const hasLiveProposal = proposedAt !== undefined && now() - proposedAt <= proposalTtlMs;
-		if (hasLiveProposal) {
-			pendingProposals.delete(key);
-			return runHandler(definition, call, context);
+		// Authoritative safety check: only run if the user just verbally confirmed.
+		if (!consumeSpokenConfirmation()) {
+			return reply(
+				call,
+				{
+					ok: false,
+					awaitingConfirmation: true,
+					message:
+						"No spoken confirmation. Say exactly what you are about to do and which task, ask the user to confirm out loud, and only call this tool again after they say yes.",
+				},
+				{
+					tool: call.name,
+					status: "proposed",
+					taskId: readString(call.args.taskId),
+					message: `Held ${call.name} — awaiting spoken confirmation.`,
+				},
+			);
 		}
 
-		pendingProposals.set(key, now());
-		return reply(
-			call,
-			{
-				ok: false,
-				awaitingConfirmation: true,
-				message:
-					"Proposed. Ask the user to confirm out loud, then call this tool again with the same arguments to execute.",
-			},
-			{
-				tool: call.name,
-				status: "proposed",
-				taskId: readString(call.args.taskId),
-				message: `Proposed ${call.name} — awaiting spoken confirmation.`,
-			},
-		);
+		return runHandler(definition, call, context);
 	};
 
 	return {
 		dispatch,
 		reset: () => {
-			pendingProposals.clear();
+			// No persistent dispatch state remains; the spoken-confirmation lifecycle
+			// is owned by the session (it resets the tracker on disconnect).
 		},
 	};
 }

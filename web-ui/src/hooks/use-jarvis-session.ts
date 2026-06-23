@@ -25,6 +25,7 @@ import type {
 	JarvisRealtimeTranscriptDelta,
 	JarvisRealtimeTransport,
 } from "@/jarvis/realtime/jarvis-realtime-transport";
+import { createJarvisSpokenConfirmation } from "@/jarvis/tools/jarvis-spoken-confirmation";
 import type { JarvisToolContext } from "@/jarvis/tools/jarvis-tool-context";
 import { createJarvisToolDispatcher, type JarvisToolActionRow } from "@/jarvis/tools/jarvis-tool-dispatcher";
 import { mintJarvisRealtimeToken } from "@/runtime/runtime-config-query";
@@ -384,9 +385,13 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 				initialContext: getInitialContextRef.current(),
 			});
 			localTransport = createdTransport;
+			// Tracks the user's spoken confirmations for this connection; the dispatcher
+			// consumes one (single-use) immediately before any destructive action.
+			const confirmation = createJarvisSpokenConfirmation();
 			const dispatcher = createJarvisToolDispatcher({
 				transport: createdTransport,
 				onToolAction: (row) => onToolActionRef.current(row),
+				consumeSpokenConfirmation: () => confirmation.consume(Date.now()),
 			});
 
 			unsubscribers.push(
@@ -437,6 +442,9 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 						if (delta.role === "user") {
 							lastUserActivityAtRef.current = Date.now();
 							thinkingRef.current = false;
+							// Feed the destructive-action confirmation gate: accumulate the
+							// user's spoken words so a "yes" can authorize the next action.
+							confirmation.recordUserSpeech(delta.text, Date.now());
 						} else {
 							lastJarvisActivityAtRef.current = Date.now();
 							thinkingRef.current = false;
@@ -445,6 +453,11 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 						// The user finished a turn with no streamed text yet: Jarvis is
 						// about to think before replying.
 						thinkingRef.current = true;
+					}
+					if (delta.final && delta.role === "assistant") {
+						// Jarvis finished a turn — start a fresh user-utterance buffer so the
+						// next thing the user says is judged on its own.
+						confirmation.endAssistantTurn();
 					}
 					onTranscriptDeltaRef.current(delta);
 					syncPhase();
@@ -460,6 +473,7 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 				}),
 				() => {
 					dispatcher.reset();
+					confirmation.reset();
 				},
 			);
 

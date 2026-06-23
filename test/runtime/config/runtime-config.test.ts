@@ -506,7 +506,9 @@ describe.sequential("runtime-config auto agent selection", () => {
 					jarvisVertexRegion: "europe-west4",
 					jarvisVoice: "verse",
 					jarvisProactiveEnabled: true,
-					jarvisAllowDestructiveActions: true,
+					// Destructive defaults ON, so persist the NON-default (false) here to
+					// exercise the round-trip (true would be omitted as the default).
+					jarvisAllowDestructiveActions: false,
 				});
 				expect(updated.jarvisEnabled).toBe(true);
 				expect(updated.jarvisRealtimeProvider).toBe("openai-realtime");
@@ -514,7 +516,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 				expect(updated.jarvisVertexRegion).toBe("europe-west4");
 				expect(updated.jarvisVoice).toBe("verse");
 				expect(updated.jarvisProactiveEnabled).toBe(true);
-				expect(updated.jarvisAllowDestructiveActions).toBe(true);
+				expect(updated.jarvisAllowDestructiveActions).toBe(false);
 
 				const persisted = JSON.parse(
 					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),
@@ -525,7 +527,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 				expect(persisted.jarvisVertexRegion).toBe("europe-west4");
 				expect(persisted.jarvisVoice).toBe("verse");
 				expect(persisted.jarvisProactiveEnabled).toBe(true);
-				expect(persisted.jarvisAllowDestructiveActions).toBe(true);
+				expect(persisted.jarvisAllowDestructiveActions).toBe(false);
 				// The runtime config is non-secret: a realtime API key never belongs here.
 				expect(persisted.jarvisApiKey).toBeUndefined();
 
@@ -536,7 +538,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 				expect(reloaded.jarvisVertexRegion).toBe("europe-west4");
 				expect(reloaded.jarvisVoice).toBe("verse");
 				expect(reloaded.jarvisProactiveEnabled).toBe(true);
-				expect(reloaded.jarvisAllowDestructiveActions).toBe(true);
+				expect(reloaded.jarvisAllowDestructiveActions).toBe(false);
 			});
 		} finally {
 			cleanupProject();
@@ -544,7 +546,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 		}
 	});
 
-	it("defaults the seven Jarvis fields to off/safe and omits them from a fresh config", async () => {
+	it("defaults the seven Jarvis fields (destructive on, rest off/safe) and omits them from a fresh config", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-jarvis-default-");
 		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
 			"kanban-project-runtime-config-jarvis-default-",
@@ -559,7 +561,9 @@ describe.sequential("runtime-config auto agent selection", () => {
 				expect(updated.jarvisVertexRegion).toBe("");
 				expect(updated.jarvisVoice).toBe("");
 				expect(updated.jarvisProactiveEnabled).toBe(false);
-				expect(updated.jarvisAllowDestructiveActions).toBe(false);
+				// Destructive voice actions are ON by default (gated per-action by a
+				// spoken confirmation in the browser dispatcher), so this defaults true.
+				expect(updated.jarvisAllowDestructiveActions).toBe(true);
 
 				const persisted = JSON.parse(
 					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),

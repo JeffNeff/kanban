@@ -83,7 +83,8 @@ export function useRuntimeSettingsJarvisController(
 	const [voice, setVoice] = useState("");
 	const [apiKey, setApiKey] = useState("");
 	const [proactiveEnabled, setProactiveEnabled] = useState(false);
-	const [allowDestructiveActions, setAllowDestructiveActions] = useState(false);
+	// Destructive voice actions default ON (kill switch); see runtime-config defaults.
+	const [allowDestructiveActions, setAllowDestructiveActions] = useState(true);
 
 	const initialEnabled = effectiveConfig?.jarvisEnabled ?? false;
 	const initialProvider = effectiveConfig?.jarvisRealtimeProvider ?? "gemini-live";
@@ -91,7 +92,7 @@ export function useRuntimeSettingsJarvisController(
 	const initialRegion = effectiveConfig?.jarvisVertexRegion ?? "";
 	const initialVoice = resolveVoice(effectiveConfig, initialProvider);
 	const initialProactiveEnabled = effectiveConfig?.jarvisProactiveEnabled ?? false;
-	const initialAllowDestructiveActions = effectiveConfig?.jarvisAllowDestructiveActions ?? false;
+	const initialAllowDestructiveActions = effectiveConfig?.jarvisAllowDestructiveActions ?? true;
 
 	// Re-seed drafts from the fresh parent config whenever the dialog opens, and
 	// drop any post-save override so a reopened dialog never shows stale values.
@@ -107,7 +108,7 @@ export function useRuntimeSettingsJarvisController(
 		setVoice(resolveVoice(config, nextProvider));
 		setApiKey("");
 		setProactiveEnabled(config?.jarvisProactiveEnabled ?? false);
-		setAllowDestructiveActions(config?.jarvisAllowDestructiveActions ?? false);
+		setAllowDestructiveActions(config?.jarvisAllowDestructiveActions ?? true);
 		setConfigOverride(null);
 	}, [
 		open,

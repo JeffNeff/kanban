@@ -45,6 +45,16 @@ function subscribeToTaskChat(taskId: string, listener: StoreListener): () => voi
 	};
 }
 
+/**
+ * Subscribe to streamed chat updates for one task from outside React (e.g. the
+ * Jarvis home-agent channel awaiting the sidebar agent's reply). The listener
+ * fires whenever this task's messages change; pair it with
+ * `getLatestTaskChatMessage` to read the current value.
+ */
+export function subscribeTaskChat(taskId: string, listener: StoreListener): () => void {
+	return subscribeToTaskChat(taskId, listener);
+}
+
 export function getTaskChatMessages(taskId: string | null | undefined): RuntimeTaskChatMessage[] | null {
 	const normalizedTaskId = taskId?.trim();
 	if (!normalizedTaskId) {

@@ -301,8 +301,8 @@ export function JarvisSettingsSection({
 				label="Allow destructive voice actions"
 				description={
 					<>
-						When off, Jarvis can read and create but will refuse voice commands that delete, trash, or mark tasks
-						done. Turn on only if you want Jarvis to perform destructive actions after a spoken confirmation.
+						On by default: Jarvis can delete, trash, or stop tasks, but only after it announces the action and you
+						confirm out loud. Turn this off as a kill switch to make Jarvis refuse all destructive voice commands.
 					</>
 				}
 				checked={controller.allowDestructiveActions}

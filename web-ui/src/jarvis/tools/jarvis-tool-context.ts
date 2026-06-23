@@ -33,6 +33,16 @@ export interface JarvisCreatedTask {
 }
 
 /**
+ * The Kanban sidebar (home) agent's answer to an `ask_kanban_agent` call.
+ * `reply` is the agent's text reply (null if it never answered); `timedOut` is
+ * true when the wait elapsed before a reply settled, so Jarvis can say so.
+ */
+export interface JarvisHomeAgentReply {
+	reply: string | null;
+	timedOut: boolean;
+}
+
+/**
  * Mutation surfaces, each backed by an existing App.tsx board-action handler.
  * Column-relative arguments the model can't know (the task's current column, a
  * dependency id) are resolved by the handlers from the board snapshot before
@@ -51,11 +61,21 @@ export interface JarvisBoardActions {
 	linkTasks: (blockerTaskId: string, blockedTaskId: string) => Promise<void>;
 	unlinkTasks: (dependencyId: string) => Promise<void>;
 	sendAgentMessage: (taskId: string, message: string) => Promise<void>;
+	/**
+	 * Send a message/question to the Kanban sidebar (home) agent and wait for its
+	 * reply. Reuses the same chat seam as `sendAgentMessage`, but targets the
+	 * synthetic home-agent session instead of a board task.
+	 */
+	askKanbanAgent: (message: string) => Promise<JarvisHomeAgentReply>;
 }
 
 export interface JarvisToolContext {
 	workspaceId: string | null;
-	/** Mirrors `jarvisAllowDestructiveActions`; the dispatcher gate reads this. */
+	/**
+	 * Mirrors `jarvisAllowDestructiveActions` — a default-ON kill switch. When off,
+	 * the dispatcher hard-refuses every destructive tool; when on, destructive
+	 * tools still require a spoken confirmation immediately before dispatch.
+	 */
 	allowDestructiveActions: boolean;
 	reads: JarvisToolReads;
 	actions: JarvisBoardActions;

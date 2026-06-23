@@ -16,6 +16,7 @@ import { useJarvisSession } from "@/hooks/use-jarvis-session";
 import { useJarvisTranscript } from "@/hooks/use-jarvis-transcript";
 import { buildBoardContextItem } from "@/jarvis/context/build-board-context";
 import { useJarvisBoardSync } from "@/jarvis/context/use-jarvis-board-sync";
+import { useJarvisHomeAgentChannel } from "@/jarvis/home-agent/use-jarvis-home-agent-channel";
 import { buildJarvisSystemInstruction } from "@/jarvis/jarvis-system-instruction";
 import { createJarvisToolReads } from "@/jarvis/tools/jarvis-runtime-tool-reads";
 import type { JarvisToolContext } from "@/jarvis/tools/jarvis-tool-context";
@@ -76,7 +77,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 	const featureEnabled = runtimeConfig?.jarvisEnabled ?? false;
 	const credentialConfigured = runtimeConfig?.jarvisCredentialConfigured ?? false;
 	const proactiveEnabled = runtimeConfig?.jarvisProactiveEnabled ?? false;
-	const allowDestructiveActions = runtimeConfig?.jarvisAllowDestructiveActions ?? false;
+	const allowDestructiveActions = runtimeConfig?.jarvisAllowDestructiveActions ?? true;
 	const configured = featureEnabled && credentialConfigured;
 	const active = enabled && configured;
 
@@ -85,6 +86,14 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		false,
 	);
 	const transcript = useJarvisTranscript();
+
+	// Two-way bridge to the Kanban sidebar (home) agent: ask() powers the
+	// `ask_kanban_agent` tool, latestPeerMessage feeds proactive narration.
+	const homeAgentChannel = useJarvisHomeAgentChannel({
+		workspaceId,
+		selectedAgentId: runtimeConfig?.selectedAgentId ?? null,
+		active,
+	});
 
 	const boardActions = useJarvisBoardActions({
 		board,
@@ -97,6 +106,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
+		onAskKanbanAgent: homeAgentChannel.ask,
 	});
 
 	// Memoize the snapshot so the per-frame session renders never invalidate the
@@ -148,6 +158,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		sessions,
 		latestTaskReadyForReview,
 		workspaceId,
+		peerMessage: homeAgentChannel.latestPeerMessage,
 	});
 
 	// Reset the transcript whenever Jarvis is fully turned off, so the next session

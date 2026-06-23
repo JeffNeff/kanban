@@ -64,6 +64,7 @@ function buildActions(): JarvisBoardActions {
 		linkTasks: vi.fn(async () => undefined),
 		unlinkTasks: vi.fn(async () => undefined),
 		sendAgentMessage: vi.fn(async () => undefined),
+		askKanbanAgent: vi.fn(async () => ({ reply: "ok", timedOut: false })),
 	};
 }
 
@@ -96,7 +97,7 @@ describe("jarvis-tool-dispatcher", () => {
 		const actions = buildActions();
 		const dispatcher = createJarvisToolDispatcher({ transport });
 
-		const row = await dispatcher.dispatch(call("start_task", { taskId: "task-1" }), buildContext(actions, false));
+		const row = await dispatcher.dispatch(call("start_task", { taskId: "task-1" }), buildContext(actions, true));
 
 		expect(actions.startTask).toHaveBeenCalledWith("task-1");
 		expect(row.status).toBe("executed");
@@ -106,10 +107,11 @@ describe("jarvis-tool-dispatcher", () => {
 		expect(result).toMatchObject({ name: "start_task", response: { ok: true, taskId: "task-1" } });
 	});
 
-	it("hard-refuses a destructive tool when destructive actions are disabled", async () => {
+	it("hard-refuses a destructive tool when the kill switch is off", async () => {
 		const { transport, sendToolResult } = buildTransport();
 		const actions = buildActions();
-		const dispatcher = createJarvisToolDispatcher({ transport });
+		// Even with a (would-be) confirmation, the kill switch wins.
+		const dispatcher = createJarvisToolDispatcher({ transport, consumeSpokenConfirmation: () => true });
 
 		const row = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), buildContext(actions, false));
 
@@ -118,54 +120,62 @@ describe("jarvis-tool-dispatcher", () => {
 		expect(sendToolResult.mock.calls[0]?.[0]?.response).toMatchObject({ refused: true });
 	});
 
-	it("requires propose → confirm for a destructive tool even when enabled", async () => {
+	it("blocks a destructive tool when there is no spoken confirmation", async () => {
 		const { transport, sendToolResult } = buildTransport();
 		const actions = buildActions();
+		// Default: no confirmation available.
 		const dispatcher = createJarvisToolDispatcher({ transport });
-		const context = buildContext(actions, true);
 
-		// First call is only a proposal — no side effect.
-		const proposed = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), context);
-		expect(proposed.status).toBe("proposed");
+		const row = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), buildContext(actions, true));
+
+		expect(row.status).toBe("proposed");
 		expect(actions.markTaskDone).not.toHaveBeenCalled();
 		expect(sendToolResult.mock.calls[0]?.[0]?.response).toMatchObject({ awaitingConfirmation: true });
+	});
 
-		// Second call for the same id is the confirmation — now it runs.
-		const executed = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), context);
-		expect(executed.status).toBe("executed");
+	it("runs a destructive tool once the user has spoken a confirmation", async () => {
+		const { transport } = buildTransport();
+		const actions = buildActions();
+		const dispatcher = createJarvisToolDispatcher({ transport, consumeSpokenConfirmation: () => true });
+
+		const row = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), buildContext(actions, true));
+
+		expect(row.status).toBe("executed");
 		expect(actions.markTaskDone).toHaveBeenCalledTimes(1);
 		expect(actions.markTaskDone).toHaveBeenCalledWith("task-1", "review");
 	});
 
-	it("hard-refuses stop_task when destructive actions are disabled", async () => {
-		const { transport, sendToolResult } = buildTransport();
-		const actions = buildActions();
-		const dispatcher = createJarvisToolDispatcher({ transport });
-
-		const row = await dispatcher.dispatch(
-			call("stop_task", { taskId: "task-running" }),
-			buildContext(actions, false),
-		);
-
-		expect(row.status).toBe("refused");
-		expect(actions.stopTask).not.toHaveBeenCalled();
-		expect(sendToolResult.mock.calls[0]?.[0]?.response).toMatchObject({ refused: true });
-	});
-
-	it("requires propose → confirm for stop_task, then stops the running agent", async () => {
+	it("consumes the confirmation exactly once — a second destructive call is blocked again", async () => {
 		const { transport } = buildTransport();
 		const actions = buildActions();
-		const dispatcher = createJarvisToolDispatcher({ transport });
+		// Single-use confirmation: true the first time, false after.
+		let available = true;
+		const dispatcher = createJarvisToolDispatcher({
+			transport,
+			consumeSpokenConfirmation: () => {
+				const wasAvailable = available;
+				available = false;
+				return wasAvailable;
+			},
+		});
 		const context = buildContext(actions, true);
 
-		// First call only proposes — the agent keeps running.
-		const proposed = await dispatcher.dispatch(call("stop_task", { taskId: "task-running" }), context);
-		expect(proposed.status).toBe("proposed");
-		expect(actions.stopTask).not.toHaveBeenCalled();
+		const first = await dispatcher.dispatch(call("delete_task", { taskId: "task-1" }), context);
+		const second = await dispatcher.dispatch(call("delete_task", { taskId: "task-1" }), context);
 
-		// Second call confirms — now it actually stops.
-		const executed = await dispatcher.dispatch(call("stop_task", { taskId: "task-running" }), context);
-		expect(executed.status).toBe("executed");
+		expect(first.status).toBe("executed");
+		expect(second.status).toBe("proposed");
+		expect(actions.deleteTask).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops a running agent on a confirmed stop_task", async () => {
+		const { transport } = buildTransport();
+		const actions = buildActions();
+		const dispatcher = createJarvisToolDispatcher({ transport, consumeSpokenConfirmation: () => true });
+
+		const row = await dispatcher.dispatch(call("stop_task", { taskId: "task-running" }), buildContext(actions, true));
+
+		expect(row.status).toBe("executed");
 		expect(actions.stopTask).toHaveBeenCalledTimes(1);
 		expect(actions.stopTask).toHaveBeenCalledWith("task-running");
 	});
@@ -173,48 +183,13 @@ describe("jarvis-tool-dispatcher", () => {
 	it("errors (without stopping) when a confirmed stop_task targets a task with no running agent", async () => {
 		const { transport } = buildTransport();
 		const actions = buildActions();
-		const dispatcher = createJarvisToolDispatcher({ transport });
-		const context = buildContext(actions, true);
+		const dispatcher = createJarvisToolDispatcher({ transport, consumeSpokenConfirmation: () => true });
 
-		// task-1 exists (review) but has no live session, so the confirm must error.
-		await dispatcher.dispatch(call("stop_task", { taskId: "task-1" }), context);
-		const row = await dispatcher.dispatch(call("stop_task", { taskId: "task-1" }), context);
+		// task-1 exists (review) but has no live session, so the confirmed call must error.
+		const row = await dispatcher.dispatch(call("stop_task", { taskId: "task-1" }), buildContext(actions, true));
 
 		expect(row.status).toBe("error");
 		expect(actions.stopTask).not.toHaveBeenCalled();
-	});
-
-	it("does not let a confirm for a different id execute on its own", async () => {
-		const { transport } = buildTransport();
-		const actions = buildActions();
-		const dispatcher = createJarvisToolDispatcher({ transport });
-		const context = buildContext(actions, true);
-
-		// Propose task-1, then 'confirm' a different task — that is a fresh proposal.
-		await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), context);
-		const row = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-other" }), context);
-
-		expect(row.status).toBe("proposed");
-		expect(actions.markTaskDone).not.toHaveBeenCalled();
-	});
-
-	it("expires a proposal so a stale confirm becomes a new proposal", async () => {
-		const { transport } = buildTransport();
-		const actions = buildActions();
-		let clock = 1_000;
-		const dispatcher = createJarvisToolDispatcher({
-			transport,
-			now: () => clock,
-			proposalTtlMs: 5_000,
-		});
-		const context = buildContext(actions, true);
-
-		await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), context);
-		clock += 6_000; // past the TTL
-		const row = await dispatcher.dispatch(call("mark_task_done", { taskId: "task-1" }), context);
-
-		expect(row.status).toBe("proposed");
-		expect(actions.markTaskDone).not.toHaveBeenCalled();
 	});
 
 	it("returns an error row for an unknown tool", async () => {

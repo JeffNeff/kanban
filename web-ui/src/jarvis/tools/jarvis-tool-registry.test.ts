@@ -75,6 +75,7 @@ function context(actions: Partial<JarvisBoardActions> = {}): JarvisToolContext {
 			linkTasks: vi.fn(async () => undefined),
 			unlinkTasks: vi.fn(async () => undefined),
 			sendAgentMessage: vi.fn(async () => undefined),
+			askKanbanAgent: vi.fn(async () => ({ reply: "On it.", timedOut: false })),
 			...actions,
 		},
 	};
@@ -131,6 +132,28 @@ describe("jarvis-tool-registry", () => {
 		const definition = getJarvisToolDefinition("delete_task");
 		await expect(definition?.handler({ taskId: "missing" }, ctx)).rejects.toThrow();
 		expect(ctx.actions.deleteTask).not.toHaveBeenCalled();
+	});
+
+	it("ask_kanban_agent routes the message to the home agent and relays its reply", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("ask_kanban_agent");
+		const result = await definition?.handler({ message: "How many tasks are blocked?" }, ctx);
+		expect(ctx.actions.askKanbanAgent).toHaveBeenCalledWith("How many tasks are blocked?");
+		expect(result).toEqual({ ok: true, reply: "On it." });
+	});
+
+	it("ask_kanban_agent surfaces a timeout so Jarvis can tell the user", async () => {
+		const ctx = context({ askKanbanAgent: vi.fn(async () => ({ reply: null, timedOut: true })) });
+		const definition = getJarvisToolDefinition("ask_kanban_agent");
+		const result = await definition?.handler({ message: "Refactor the parser" }, ctx);
+		expect(result).toMatchObject({ ok: true, timedOut: true, reply: null });
+	});
+
+	it("ask_kanban_agent rejects an empty message", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("ask_kanban_agent");
+		await expect(definition?.handler({ message: "   " }, ctx)).rejects.toThrow();
+		expect(ctx.actions.askKanbanAgent).not.toHaveBeenCalled();
 	});
 
 	it("creates a task via the injected action", async () => {

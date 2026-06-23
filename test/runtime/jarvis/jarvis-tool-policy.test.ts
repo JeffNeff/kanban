@@ -29,6 +29,7 @@ describe("jarvis-tool-policy", () => {
 			"link_tasks",
 			"unlink_tasks",
 			"send_agent_message",
+			"ask_kanban_agent",
 		] as const) {
 			expect(isDestructiveJarvisTool(tool)).toBe(false);
 			expect(classifyJarvisTool(tool)).toBe("safe");

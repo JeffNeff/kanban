@@ -7,7 +7,7 @@
 import { deriveTaskTitleFromPrompt } from "@runtime-task-title";
 import { useCallback, useMemo, useRef } from "react";
 import type { ClineChatActionResult } from "@/hooks/use-cline-chat-runtime-actions";
-import type { JarvisBoardActions, JarvisCreatedTask } from "@/jarvis/tools/jarvis-tool-context";
+import type { JarvisBoardActions, JarvisCreatedTask, JarvisHomeAgentReply } from "@/jarvis/tools/jarvis-tool-context";
 import { addTaskToColumnWithResult, moveTaskToColumn } from "@/state/board-state";
 import type { BoardColumnId, BoardData } from "@/types/board";
 
@@ -30,6 +30,8 @@ export interface UseJarvisBoardActionsOptions {
 	onUnlinkTasks: (dependencyId: string) => void;
 	/** Send a chat message to a running task's agent (App's chat handler). */
 	onSendAgentMessage: (taskId: string, message: string) => Promise<ClineChatActionResult>;
+	/** Ask the Kanban sidebar (home) agent and await its reply (home-agent channel). */
+	onAskKanbanAgent: (message: string) => Promise<JarvisHomeAgentReply>;
 }
 
 export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): JarvisBoardActions {
@@ -43,6 +45,7 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
+		onAskKanbanAgent,
 	} = options;
 
 	// Read the freshest board synchronously inside async actions.
@@ -131,6 +134,11 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		[onSendAgentMessage],
 	);
 
+	const askKanbanAgent = useCallback(
+		async (message: string): Promise<JarvisHomeAgentReply> => await onAskKanbanAgent(message),
+		[onAskKanbanAgent],
+	);
+
 	return useMemo(
 		() => ({
 			createTask,
@@ -142,7 +150,19 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 			linkTasks,
 			unlinkTasks,
 			sendAgentMessage,
+			askKanbanAgent,
 		}),
-		[createTask, startTask, moveTask, markTaskDone, stopTask, deleteTask, linkTasks, unlinkTasks, sendAgentMessage],
+		[
+			createTask,
+			startTask,
+			moveTask,
+			markTaskDone,
+			stopTask,
+			deleteTask,
+			linkTasks,
+			unlinkTasks,
+			sendAgentMessage,
+			askKanbanAgent,
+		],
 	);
 }

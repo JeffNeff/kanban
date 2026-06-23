@@ -23,6 +23,7 @@ export const JARVIS_TOOL_NAMES = [
 	"link_tasks",
 	"unlink_tasks",
 	"send_agent_message",
+	"ask_kanban_agent",
 	"mark_task_done",
 	"stop_task",
 	"delete_task",
@@ -32,9 +33,10 @@ export type JarvisToolName = (typeof JARVIS_TOOL_NAMES)[number];
 
 export type JarvisToolClassification = "safe" | "destructive";
 
-// Destructive tools require `jarvisAllowDestructiveActions` to be enabled AND an
-// explicit confirmed action at dispatch time. Listed here as the authoritative
-// set; everything else in JARVIS_TOOL_NAMES is treated as safe.
+// Destructive tools are enabled by default but require a spoken user confirmation
+// immediately before dispatch (enforced by the browser tool dispatcher), and stay
+// behind the `jarvisAllowDestructiveActions` kill switch. Listed here as the
+// authoritative set; everything else in JARVIS_TOOL_NAMES is treated as safe.
 const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<JarvisToolName> = new Set<JarvisToolName>([
 	"mark_task_done",
 	"stop_task",

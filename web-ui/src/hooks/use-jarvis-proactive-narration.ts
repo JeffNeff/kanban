@@ -15,6 +15,7 @@
 //     while silenced the baseline still advances so unmuting doesn't replay.
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { JarvisPeerMessage } from "@/jarvis/home-agent/use-jarvis-home-agent-channel";
 import type { JarvisRealtimeTransport } from "@/jarvis/realtime/jarvis-realtime-transport";
 import type { RuntimeStateStreamTaskReadyForReviewMessage, RuntimeTaskSessionSummary } from "@/runtime/types";
 import { findCardSelection } from "@/state/board-state";
@@ -42,6 +43,12 @@ export interface UseJarvisProactiveNarrationOptions {
 	sessions: Record<string, RuntimeTaskSessionSummary>;
 	latestTaskReadyForReview: RuntimeStateStreamTaskReadyForReviewMessage | null;
 	workspaceId: string | null;
+	/**
+	 * An UNSOLICITED message from the Kanban sidebar (home) agent, surfaced so
+	 * Jarvis can relay it to the user conversationally. Unlike board events this
+	 * is NOT narrated as "task ready for review"; it is treated as a peer talking.
+	 */
+	peerMessage: JarvisPeerMessage | null;
 }
 
 export interface JarvisProactiveNarrationResult {
@@ -50,6 +57,9 @@ export interface JarvisProactiveNarrationResult {
 }
 
 const MAX_HANDLED_KEYS = 200;
+// Cap how much of a sidebar-agent message we hand to the model to relay; it
+// speaks a brief summary anyway, and a huge instruction wastes tokens/latency.
+const MAX_PEER_MESSAGE_CHARS = 600;
 const COALESCE_DELAY_MS = 650;
 const USER_SPEAKING_RETRY_MS = 500;
 const PENDING_CUE_MS = 1500;
@@ -72,8 +82,18 @@ function describeHealth(status: NonNullable<RuntimeTaskSessionSummary["health"]>
 export function useJarvisProactiveNarration(
 	options: UseJarvisProactiveNarrationOptions,
 ): JarvisProactiveNarrationResult {
-	const { transport, active, enabled, muted, isUserSpeaking, board, sessions, latestTaskReadyForReview, workspaceId } =
-		options;
+	const {
+		transport,
+		active,
+		enabled,
+		muted,
+		isUserSpeaking,
+		board,
+		sessions,
+		latestTaskReadyForReview,
+		workspaceId,
+		peerMessage,
+	} = options;
 
 	const [proactivePending, setProactivePending] = useState(false);
 
@@ -238,6 +258,28 @@ export function useJarvisProactiveNarration(
 			fact: `Task "${resolveTaskTitle(boardRef.current, taskId)}" is ready for review.`,
 		});
 	}, [active, enabled, muted, latestTaskReadyForReview, transport, workspaceId, enqueue]);
+
+	// The Kanban sidebar agent spoke up on its own. Relay it through the SAME
+	// coalesce/suppress/dedupe pipeline as board narration, but framed as a peer
+	// talking — not a board event — and phrased so Jarvis relays it to the USER
+	// (never bouncing a message back to the sidebar agent: that is the loop guard).
+	useEffect(() => {
+		if (!active || !primedRef.current || !peerMessage) {
+			return;
+		}
+		if (!enabled || muted || transport === null) {
+			return;
+		}
+		const text = peerMessage.text.trim();
+		if (!text) {
+			return;
+		}
+		const trimmed = text.length > MAX_PEER_MESSAGE_CHARS ? `${text.slice(0, MAX_PEER_MESSAGE_CHARS)}…` : text;
+		enqueue({
+			key: `peer:${peerMessage.id}`,
+			fact: `The Kanban sidebar agent (your text-based teammate, not the user) just told you: "${trimmed}". Relay this to the user in your own words; do not message the sidebar agent back unless the user asks you to.`,
+		});
+	}, [active, enabled, muted, peerMessage, transport, enqueue]);
 
 	useUnmount(() => {
 		if (flushTimerRef.current !== null) {
