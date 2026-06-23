@@ -186,6 +186,12 @@ export function useJarvisProactiveNarration(
 		}
 		const previous = previousSessionsRef.current;
 		for (const [taskId, summary] of Object.entries(sessions)) {
+			// Only narrate real board tasks. Synthetic sessions — e.g. the home/sidebar
+			// agent `__home_agent__:…` — are not board cards and must never be announced,
+			// or Jarvis spams "task __home_agent__:…" on every sidebar turn.
+			if (!findCardSelection(boardRef.current, taskId)) {
+				continue;
+			}
 			const before = previous[taskId];
 			if (before?.state !== summary.state && summary.state === "failed") {
 				if (canSpeak) {
@@ -222,6 +228,11 @@ export function useJarvisProactiveNarration(
 			return;
 		}
 		const { taskId, triggeredAt } = latestTaskReadyForReview;
+		// Ignore non-board sessions (e.g. the home/sidebar agent), which re-fire
+		// ready-for-review on every turn and aren't tasks the user reviews.
+		if (!findCardSelection(boardRef.current, taskId)) {
+			return;
+		}
 		enqueue({
 			key: `review:${taskId}:${triggeredAt}`,
 			fact: `Task "${resolveTaskTitle(boardRef.current, taskId)}" is ready for review.`,
