@@ -1128,16 +1128,23 @@ export const runtimeConfigSaveRequestSchema = z.object({
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
 
-// Result of opening/authorizing a Jarvis realtime session. The short-lived
-// access token (Vertex OAuth2 bearer for gemini-live, or the OpenAI ephemeral
-// client secret) is intentionally absent — it is consumed only by the backend
-// Live WebSocket proxy and must never reach the browser.
+// Result of opening/authorizing a Jarvis realtime session.
+//
+// For the PRIMARY gemini-live provider the short-lived Vertex OAuth2 bearer is
+// intentionally absent — it is broadly scoped, consumed only by the backend Live
+// WebSocket proxy, and must never reach the browser (`clientSecret` is null).
+//
+// For the SECONDARY openai-realtime provider, `clientSecret` carries the OpenAI
+// ephemeral `client_secret`: a short-TTL token explicitly designed for a
+// browser-direct WebRTC handshake. It is NOT the account API key (which stays
+// server-side) and is safe to hand to the browser for one handshake.
 export const runtimeJarvisRealtimeSessionResponseSchema = z.object({
 	ok: z.boolean(),
 	provider: runtimeJarvisRealtimeProviderSchema,
 	model: z.string(),
 	voice: z.string(),
 	expiresAt: z.number().nullable().optional(),
+	clientSecret: z.string().nullable().optional(),
 	error: z.string().optional(),
 });
 export type RuntimeJarvisRealtimeSessionResponse = z.infer<typeof runtimeJarvisRealtimeSessionResponseSchema>;

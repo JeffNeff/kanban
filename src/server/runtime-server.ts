@@ -24,6 +24,9 @@ import {
 	getKanbanRuntimeTls,
 	isKanbanRemoteHost,
 } from "../core/runtime-endpoint";
+import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
+import { createJarvisLiveProxyBridge, JARVIS_LIVE_WS_PATH } from "../jarvis/jarvis-live-proxy";
+import { createJarvisRealtimeService } from "../jarvis/jarvis-realtime-service";
 import {
 	checkRateLimit,
 	clearRateLimit,
@@ -110,6 +113,30 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		throw new Error("Could not find web UI assets. Run `npm run build` to generate and package the web UI.");
 	}
 
+	// Resolve a workspace id to its scope without touching git subprocesses:
+	// prefer the in-memory registry and fall back to the async workspace index
+	// read. Shared by the per-request tRPC resolver and the Jarvis Live proxy.
+	const resolveWorkspaceScopeById = async (
+		requestedWorkspaceId: string,
+	): Promise<RuntimeTrpcWorkspaceScope | null> => {
+		const knownWorkspacePath = deps.workspaceRegistry.getWorkspacePathById(requestedWorkspaceId);
+		if (knownWorkspacePath) {
+			return {
+				workspaceId: requestedWorkspaceId,
+				workspacePath: knownWorkspacePath,
+			};
+		}
+		const indexEntry = await findWorkspaceIndexEntryById(requestedWorkspaceId);
+		if (!indexEntry) {
+			return null;
+		}
+		deps.workspaceRegistry.rememberWorkspace(indexEntry.workspaceId, indexEntry.repoPath);
+		return {
+			workspaceId: indexEntry.workspaceId,
+			workspacePath: indexEntry.repoPath,
+		};
+	};
+
 	const resolveWorkspaceScopeFromRequest = async (
 		request: IncomingMessage,
 		requestUrl: URL,
@@ -124,33 +151,9 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				workspaceScope: null,
 			};
 		}
-		// This runs for every tRPC request, so it must stay free of git
-		// subprocesses: prefer the in-memory registry and fall back to the
-		// async workspace index read.
-		const knownWorkspacePath = deps.workspaceRegistry.getWorkspacePathById(requestedWorkspaceId);
-		if (knownWorkspacePath) {
-			return {
-				requestedWorkspaceId,
-				workspaceScope: {
-					workspaceId: requestedWorkspaceId,
-					workspacePath: knownWorkspacePath,
-				},
-			};
-		}
-		const indexEntry = await findWorkspaceIndexEntryById(requestedWorkspaceId);
-		if (!indexEntry) {
-			return {
-				requestedWorkspaceId,
-				workspaceScope: null,
-			};
-		}
-		deps.workspaceRegistry.rememberWorkspace(indexEntry.workspaceId, indexEntry.repoPath);
 		return {
 			requestedWorkspaceId,
-			workspaceScope: {
-				workspaceId: indexEntry.workspaceId,
-				workspacePath: indexEntry.repoPath,
-			},
+			workspaceScope: await resolveWorkspaceScopeById(requestedWorkspaceId),
 		};
 	};
 
@@ -483,6 +486,28 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 					}
 				: undefined,
 	});
+	// Backend proxy for the Jarvis voice session (Gemini Live on Vertex). The
+	// browser opens this socket; we mint the Vertex token server-side and relay
+	// to the upstream Live socket so the broadly-scoped SA token never leaves the
+	// server. Reuses the same passcode gate as the terminal bridge.
+	const jarvisCredentialService = createJarvisCredentialService();
+	const jarvisRealtimeService = createJarvisRealtimeService({ credentialService: jarvisCredentialService });
+	const jarvisLiveProxyBridge = createJarvisLiveProxyBridge({
+		server,
+		isJarvisLiveWebSocketPath: (pathname) => normalizeRequestPath(pathname) === JARVIS_LIVE_WS_PATH,
+		resolveWorkspaceScope: resolveWorkspaceScopeById,
+		loadRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
+		realtimeService: jarvisRealtimeService,
+		credentialService: jarvisCredentialService,
+		validateUpgradeSession:
+			isRemoteMode && isPasscodeEnabled()
+				? (cookieHeader) => {
+						const token = extractSessionTokenFromCookie(cookieHeader);
+						return token !== null && validateSession(token);
+					}
+				: undefined,
+		warn: deps.warn,
+	});
 	server.on("upgrade", (request, socket) => {
 		const handled = (request as IncomingMessage & { __kanbanUpgradeHandled?: boolean }).__kanbanUpgradeHandled;
 		if (handled) {
@@ -520,6 +545,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 			await clineWatcherRegistry.close();
 			await deps.runtimeStateHub.close();
 			await terminalWebSocketBridge.close();
+			await jarvisLiveProxyBridge.close();
 			await new Promise<void>((resolveClose, rejectClose) => {
 				server.close((error) => {
 					if (error) {

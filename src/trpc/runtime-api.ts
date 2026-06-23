@@ -197,6 +197,12 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				model: result.model,
 				voice: result.voice,
 				expiresAt: result.expiresAt,
+				// Only the secondary openai-realtime provider returns a browser-usable
+				// secret: its `client_secret` is a short-lived ephemeral token DESIGNED
+				// for a browser-direct WebRTC handshake. The primary gemini-live path
+				// keeps its broadly-scoped Vertex token server-side (consumed by the
+				// Live proxy) and never returns it here.
+				clientSecret: result.provider === "openai-realtime" ? result.token : null,
 			};
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
