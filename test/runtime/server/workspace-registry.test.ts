@@ -58,6 +58,7 @@ const runtimeConfigStub: RuntimeConfigState = {
 	jarvisEnabled: false,
 	jarvisRealtimeProvider: "gemini-live",
 	jarvisRealtimeModel: "",
+	jarvisVertexRegion: "",
 	jarvisVoice: "",
 	jarvisProactiveEnabled: false,
 	jarvisAllowDestructiveActions: false,

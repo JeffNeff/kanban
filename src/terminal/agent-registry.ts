@@ -131,6 +131,7 @@ export function buildRuntimeConfigResponse(
 		jarvisEnabled: runtimeConfig.jarvisEnabled,
 		jarvisRealtimeProvider: runtimeConfig.jarvisRealtimeProvider,
 		jarvisRealtimeModel: runtimeConfig.jarvisRealtimeModel,
+		jarvisVertexRegion: runtimeConfig.jarvisVertexRegion,
 		jarvisVoice: runtimeConfig.jarvisVoice,
 		jarvisProactiveEnabled: runtimeConfig.jarvisProactiveEnabled,
 		jarvisAllowDestructiveActions: runtimeConfig.jarvisAllowDestructiveActions,

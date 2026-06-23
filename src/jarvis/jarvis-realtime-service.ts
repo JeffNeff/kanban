@@ -180,6 +180,11 @@ export function createJarvisRealtimeService(options: CreateJarvisRealtimeService
 		return { ...base, ok: true, token, expiresAt };
 	};
 
+	// ⚠️ EXPERIMENTAL / UNTESTED: the openai-realtime branch (this mint + the
+	// browser-direct openai-webrtc-transport.ts) is implemented but has NOT been
+	// verified against the live OpenAI Realtime API. The settings UI labels the
+	// provider "(experimental)". Keep it (do not remove); treat its behavior as
+	// unproven until exercised end-to-end. The verified path is gemini-live.
 	const mintOpenAiToken = async (base: JarvisRealtimeMintBase): Promise<JarvisRealtimeMintResult> => {
 		const apiKey = await credentialService.getOpenAiApiKey();
 		if (!apiKey) {

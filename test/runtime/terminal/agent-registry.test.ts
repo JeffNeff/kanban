@@ -31,6 +31,7 @@ function createRuntimeConfigState(overrides: Partial<RuntimeConfigState> = {}): 
 		jarvisEnabled: false,
 		jarvisRealtimeProvider: "gemini-live",
 		jarvisRealtimeModel: "",
+		jarvisVertexRegion: "",
 		jarvisVoice: "",
 		jarvisProactiveEnabled: false,
 		jarvisAllowDestructiveActions: false,
@@ -129,11 +130,12 @@ describe("buildRuntimeConfigResponse", () => {
 		expect(response.debugModeEnabled).toBe(true);
 	});
 
-	it("maps the six Jarvis fields and the injected credential flag without echoing a key", () => {
+	it("maps the seven Jarvis fields and the injected credential flag without echoing a key", () => {
 		const config = createRuntimeConfigState({
 			jarvisEnabled: true,
 			jarvisRealtimeProvider: "openai-realtime",
 			jarvisRealtimeModel: "gpt-realtime",
+			jarvisVertexRegion: "europe-west4",
 			jarvisVoice: "verse",
 			jarvisProactiveEnabled: true,
 			jarvisAllowDestructiveActions: true,
@@ -144,6 +146,7 @@ describe("buildRuntimeConfigResponse", () => {
 		expect(response.jarvisEnabled).toBe(true);
 		expect(response.jarvisRealtimeProvider).toBe("openai-realtime");
 		expect(response.jarvisRealtimeModel).toBe("gpt-realtime");
+		expect(response.jarvisVertexRegion).toBe("europe-west4");
 		expect(response.jarvisVoice).toBe("verse");
 		expect(response.jarvisProactiveEnabled).toBe(true);
 		expect(response.jarvisAllowDestructiveActions).toBe(true);

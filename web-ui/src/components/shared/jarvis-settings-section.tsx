@@ -12,6 +12,8 @@ import type { ReactElement, ReactNode } from "react";
 import {
 	JARVIS_PROVIDER_OPTIONS,
 	JARVIS_VERTEX_PROJECT_LABEL,
+	JARVIS_VERTEX_REGION_DEFAULT_SENTINEL,
+	JARVIS_VERTEX_REGION_OPTIONS,
 	type JarvisChoiceOption,
 } from "@/components/shared/jarvis-options";
 import type { UseRuntimeSettingsJarvisControllerResult } from "@/hooks/use-runtime-settings-jarvis-controller";
@@ -130,6 +132,22 @@ function VertexCredentialRow({ configured, known }: { configured: boolean; known
 	);
 }
 
+// The openai-realtime provider is implemented but UNTESTED against the live
+// OpenAI Realtime API (see openai-webrtc-transport.ts and the mint OpenAI branch
+// in jarvis-realtime-service.ts). Surface that prominently so the picker is not
+// mistaken for a verified path.
+function OpenAiExperimentalNote(): ReactElement {
+	return (
+		<div className="flex items-start gap-2 rounded-md border border-status-orange/30 bg-status-orange/5 px-3 py-2">
+			<AlertTriangle size={16} className="text-status-orange shrink-0 mt-0.5" />
+			<span className="text-[13px] text-text-primary">
+				<span className="font-medium">Experimental.</span> The OpenAI Realtime path is implemented but has not been
+				verified against the live OpenAI Realtime API. Prefer Gemini Live (Vertex AI) for a tested experience.
+			</span>
+		</div>
+	);
+}
+
 function OpenAiKeyField({
 	apiKey,
 	onApiKeyChange,
@@ -213,15 +231,37 @@ export function JarvisSettingsSection({
 			</div>
 
 			{isOpenAi ? (
-				<OpenAiKeyField
-					apiKey={controller.apiKey}
-					onApiKeyChange={controller.setApiKey}
-					configured={controller.credentialConfigured}
-					known={credentialKnownForProvider}
-					disabled={controlsDisabled}
-				/>
+				<>
+					<OpenAiExperimentalNote />
+					<OpenAiKeyField
+						apiKey={controller.apiKey}
+						onApiKeyChange={controller.setApiKey}
+						configured={controller.credentialConfigured}
+						known={credentialKnownForProvider}
+						disabled={controlsDisabled}
+					/>
+				</>
 			) : (
-				<VertexCredentialRow configured={controller.credentialConfigured} known={credentialKnownForProvider} />
+				<>
+					<VertexCredentialRow configured={controller.credentialConfigured} known={credentialKnownForProvider} />
+					<div className="min-w-0">
+						<p className="text-text-secondary text-[12px] mt-0 mb-1">Vertex region</p>
+						<JarvisSelect
+							value={controller.region || JARVIS_VERTEX_REGION_DEFAULT_SENTINEL}
+							onValueChange={(value) =>
+								controller.setRegion(value === JARVIS_VERTEX_REGION_DEFAULT_SENTINEL ? "" : value)
+							}
+							options={JARVIS_VERTEX_REGION_OPTIONS}
+							disabled={controlsDisabled}
+							ariaLabel="Vertex region"
+							placeholder="Select region"
+						/>
+						<p className="text-text-tertiary text-[11px] mt-1 mb-0">
+							Region for the Gemini Live socket. Leave on Default unless the model is enabled in a specific
+							region for this project.
+						</p>
+					</div>
+				</>
 			)}
 
 			<div className="grid gap-2" style={{ gridTemplateColumns: "1fr 1fr" }}>

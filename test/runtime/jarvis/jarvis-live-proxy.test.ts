@@ -243,6 +243,38 @@ describe("jarvis-live-proxy", () => {
 		const status = await expectUpgradeRejected(clientUrl(harness.port, null));
 		expect(status).toBe(400);
 	});
+
+	it("relays a clearer reason to the client when Vertex closes with a permission error", async () => {
+		harness = await startHarness(buildRuntimeConfig());
+		const activeHarness = harness;
+		const client = new WebSocket(clientUrl(activeHarness.port, WORKSPACE_ID));
+		await new Promise<void>((resolve, reject) => {
+			client.once("open", resolve);
+			client.once("error", reject);
+		});
+
+		let closeCode = 0;
+		let closeReason = "";
+		client.on("close", (code, reason) => {
+			closeCode = code;
+			closeReason = reason.toString();
+		});
+
+		// Sending the setup frame drives the mint + upstream connect, so an upstream
+		// socket exists to close.
+		client.send(JSON.stringify({ setup: { model: "gemini-live-2.5-flash", generationConfig: {} } }));
+		await waitFor(() => activeHarness.upstreamSocket() !== null);
+
+		// Vertex denies the session (close 1008, policy violation). The proxy should
+		// forward the code and a reason carrying the close detail plus a hint, not a
+		// generic "upstream closed".
+		activeHarness.upstreamSocket()?.close(1008, "permission denied");
+
+		await waitFor(() => closeCode !== 0);
+		expect(closeCode).toBe(1008);
+		expect(closeReason).toContain("permission denied");
+		expect(closeReason).toContain("project/region");
+	});
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

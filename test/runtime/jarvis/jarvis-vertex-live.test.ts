@@ -35,6 +35,26 @@ describe("jarvis-vertex-live", () => {
 		expect(resolveVertexRegion()).toBe("europe-west4");
 	});
 
+	it("prefers the config region over env and default (config > env > default)", () => {
+		// No config, no env → default.
+		expect(resolveVertexRegion()).toBe(JARVIS_VERTEX_DEFAULT_REGION);
+		expect(resolveVertexRegion("")).toBe(JARVIS_VERTEX_DEFAULT_REGION);
+		expect(resolveVertexRegion("   ")).toBe(JARVIS_VERTEX_DEFAULT_REGION);
+
+		// Env set, no config → env wins over default.
+		process.env.JARVIS_VERTEX_REGION = "europe-west4";
+		expect(resolveVertexRegion()).toBe("europe-west4");
+		expect(resolveVertexRegion("  ")).toBe("europe-west4");
+
+		// Config set → config wins over both env and default, and is trimmed.
+		expect(resolveVertexRegion("asia-northeast1")).toBe("asia-northeast1");
+		expect(resolveVertexRegion("  us-east4  ")).toBe("us-east4");
+
+		// Config wins even with no env present.
+		delete process.env.JARVIS_VERTEX_REGION;
+		expect(resolveVertexRegion("us-west1")).toBe("us-west1");
+	});
+
 	it("builds a fully-qualified model resource path", () => {
 		expect(
 			buildVertexModelResourcePath({

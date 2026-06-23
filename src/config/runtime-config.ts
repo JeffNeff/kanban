@@ -20,6 +20,7 @@ interface RuntimeGlobalConfigFileShape {
 	jarvisEnabled?: boolean;
 	jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel?: string;
+	jarvisVertexRegion?: string;
 	jarvisVoice?: string;
 	jarvisProactiveEnabled?: boolean;
 	jarvisAllowDestructiveActions?: boolean;
@@ -44,6 +45,7 @@ export interface RuntimeConfigState {
 	jarvisEnabled: boolean;
 	jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel: string;
+	jarvisVertexRegion: string;
 	jarvisVoice: string;
 	jarvisProactiveEnabled: boolean;
 	jarvisAllowDestructiveActions: boolean;
@@ -60,6 +62,7 @@ export interface RuntimeConfigUpdateInput {
 	jarvisEnabled?: boolean;
 	jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel?: string;
+	jarvisVertexRegion?: string;
 	jarvisVoice?: string;
 	jarvisProactiveEnabled?: boolean;
 	jarvisAllowDestructiveActions?: boolean;
@@ -78,6 +81,9 @@ const DEFAULT_READY_FOR_REVIEW_NOTIFICATIONS_ENABLED = true;
 const DEFAULT_JARVIS_ENABLED = false;
 const DEFAULT_JARVIS_REALTIME_PROVIDER: RuntimeJarvisRealtimeProvider = "gemini-live";
 const DEFAULT_JARVIS_REALTIME_MODEL = "";
+// Empty by default: resolution falls through to the JARVIS_VERTEX_REGION env var
+// and then the us-central1 default (see resolveVertexRegion in jarvis-vertex-live).
+const DEFAULT_JARVIS_VERTEX_REGION = "";
 const DEFAULT_JARVIS_VOICE = "";
 const DEFAULT_JARVIS_PROACTIVE_ENABLED = false;
 const DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS = false;
@@ -329,6 +335,7 @@ function toRuntimeConfigState({
 		jarvisEnabled: normalizeBoolean(globalConfig?.jarvisEnabled, DEFAULT_JARVIS_ENABLED),
 		jarvisRealtimeProvider: normalizeJarvisProvider(globalConfig?.jarvisRealtimeProvider),
 		jarvisRealtimeModel: normalizeJarvisText(globalConfig?.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL),
+		jarvisVertexRegion: normalizeJarvisText(globalConfig?.jarvisVertexRegion, DEFAULT_JARVIS_VERTEX_REGION),
 		jarvisVoice: normalizeJarvisText(globalConfig?.jarvisVoice, DEFAULT_JARVIS_VOICE),
 		jarvisProactiveEnabled: normalizeBoolean(globalConfig?.jarvisProactiveEnabled, DEFAULT_JARVIS_PROACTIVE_ENABLED),
 		jarvisAllowDestructiveActions: normalizeBoolean(
@@ -359,6 +366,7 @@ async function writeRuntimeGlobalConfigFile(
 		jarvisEnabled?: boolean;
 		jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 		jarvisRealtimeModel?: string;
+		jarvisVertexRegion?: string;
 		jarvisVoice?: string;
 		jarvisProactiveEnabled?: boolean;
 		jarvisAllowDestructiveActions?: boolean;
@@ -402,6 +410,10 @@ async function writeRuntimeGlobalConfigFile(
 		config.jarvisRealtimeModel === undefined
 			? DEFAULT_JARVIS_REALTIME_MODEL
 			: normalizeJarvisText(config.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL);
+	const jarvisVertexRegion =
+		config.jarvisVertexRegion === undefined
+			? DEFAULT_JARVIS_VERTEX_REGION
+			: normalizeJarvisText(config.jarvisVertexRegion, DEFAULT_JARVIS_VERTEX_REGION);
 	const jarvisVoice =
 		config.jarvisVoice === undefined
 			? DEFAULT_JARVIS_VOICE
@@ -456,6 +468,9 @@ async function writeRuntimeGlobalConfigFile(
 	}
 	if (hasOwnKey(existing, "jarvisRealtimeModel") || jarvisRealtimeModel !== DEFAULT_JARVIS_REALTIME_MODEL) {
 		payload.jarvisRealtimeModel = jarvisRealtimeModel;
+	}
+	if (hasOwnKey(existing, "jarvisVertexRegion") || jarvisVertexRegion !== DEFAULT_JARVIS_VERTEX_REGION) {
+		payload.jarvisVertexRegion = jarvisVertexRegion;
 	}
 	if (hasOwnKey(existing, "jarvisVoice") || jarvisVoice !== DEFAULT_JARVIS_VOICE) {
 		payload.jarvisVoice = jarvisVoice;
@@ -554,6 +569,7 @@ function createRuntimeConfigStateFromValues(input: {
 	jarvisEnabled: boolean;
 	jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel: string;
+	jarvisVertexRegion: string;
 	jarvisVoice: string;
 	jarvisProactiveEnabled: boolean;
 	jarvisAllowDestructiveActions: boolean;
@@ -579,6 +595,7 @@ function createRuntimeConfigStateFromValues(input: {
 		jarvisEnabled: normalizeBoolean(input.jarvisEnabled, DEFAULT_JARVIS_ENABLED),
 		jarvisRealtimeProvider: normalizeJarvisProvider(input.jarvisRealtimeProvider),
 		jarvisRealtimeModel: normalizeJarvisText(input.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL),
+		jarvisVertexRegion: normalizeJarvisText(input.jarvisVertexRegion, DEFAULT_JARVIS_VERTEX_REGION),
 		jarvisVoice: normalizeJarvisText(input.jarvisVoice, DEFAULT_JARVIS_VOICE),
 		jarvisProactiveEnabled: normalizeBoolean(input.jarvisProactiveEnabled, DEFAULT_JARVIS_PROACTIVE_ENABLED),
 		jarvisAllowDestructiveActions: normalizeBoolean(
@@ -602,6 +619,7 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		jarvisEnabled: current.jarvisEnabled,
 		jarvisRealtimeProvider: current.jarvisRealtimeProvider,
 		jarvisRealtimeModel: current.jarvisRealtimeModel,
+		jarvisVertexRegion: current.jarvisVertexRegion,
 		jarvisVoice: current.jarvisVoice,
 		jarvisProactiveEnabled: current.jarvisProactiveEnabled,
 		jarvisAllowDestructiveActions: current.jarvisAllowDestructiveActions,
@@ -643,6 +661,7 @@ export async function saveRuntimeConfig(
 		jarvisEnabled: boolean;
 		jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
 		jarvisRealtimeModel: string;
+		jarvisVertexRegion: string;
 		jarvisVoice: string;
 		jarvisProactiveEnabled: boolean;
 		jarvisAllowDestructiveActions: boolean;
@@ -660,6 +679,7 @@ export async function saveRuntimeConfig(
 			jarvisEnabled: config.jarvisEnabled,
 			jarvisRealtimeProvider: config.jarvisRealtimeProvider,
 			jarvisRealtimeModel: config.jarvisRealtimeModel,
+			jarvisVertexRegion: config.jarvisVertexRegion,
 			jarvisVoice: config.jarvisVoice,
 			jarvisProactiveEnabled: config.jarvisProactiveEnabled,
 			jarvisAllowDestructiveActions: config.jarvisAllowDestructiveActions,
@@ -678,6 +698,7 @@ export async function saveRuntimeConfig(
 			jarvisEnabled: config.jarvisEnabled,
 			jarvisRealtimeProvider: config.jarvisRealtimeProvider,
 			jarvisRealtimeModel: config.jarvisRealtimeModel,
+			jarvisVertexRegion: config.jarvisVertexRegion,
 			jarvisVoice: config.jarvisVoice,
 			jarvisProactiveEnabled: config.jarvisProactiveEnabled,
 			jarvisAllowDestructiveActions: config.jarvisAllowDestructiveActions,
@@ -705,6 +726,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			jarvisEnabled: updates.jarvisEnabled ?? current.jarvisEnabled,
 			jarvisRealtimeProvider: updates.jarvisRealtimeProvider ?? current.jarvisRealtimeProvider,
 			jarvisRealtimeModel: updates.jarvisRealtimeModel ?? current.jarvisRealtimeModel,
+			jarvisVertexRegion: updates.jarvisVertexRegion ?? current.jarvisVertexRegion,
 			jarvisVoice: updates.jarvisVoice ?? current.jarvisVoice,
 			jarvisProactiveEnabled: updates.jarvisProactiveEnabled ?? current.jarvisProactiveEnabled,
 			jarvisAllowDestructiveActions: updates.jarvisAllowDestructiveActions ?? current.jarvisAllowDestructiveActions,
@@ -720,6 +742,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.jarvisEnabled !== current.jarvisEnabled ||
 			nextConfig.jarvisRealtimeProvider !== current.jarvisRealtimeProvider ||
 			nextConfig.jarvisRealtimeModel !== current.jarvisRealtimeModel ||
+			nextConfig.jarvisVertexRegion !== current.jarvisVertexRegion ||
 			nextConfig.jarvisVoice !== current.jarvisVoice ||
 			nextConfig.jarvisProactiveEnabled !== current.jarvisProactiveEnabled ||
 			nextConfig.jarvisAllowDestructiveActions !== current.jarvisAllowDestructiveActions ||
@@ -739,6 +762,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			jarvisEnabled: nextConfig.jarvisEnabled,
 			jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 			jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+			jarvisVertexRegion: nextConfig.jarvisVertexRegion,
 			jarvisVoice: nextConfig.jarvisVoice,
 			jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
 			jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
@@ -759,6 +783,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			jarvisEnabled: nextConfig.jarvisEnabled,
 			jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 			jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+			jarvisVertexRegion: nextConfig.jarvisVertexRegion,
 			jarvisVoice: nextConfig.jarvisVoice,
 			jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
 			jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
@@ -794,6 +819,7 @@ export async function updateGlobalRuntimeConfig(
 				jarvisEnabled: updates.jarvisEnabled ?? current.jarvisEnabled,
 				jarvisRealtimeProvider: updates.jarvisRealtimeProvider ?? current.jarvisRealtimeProvider,
 				jarvisRealtimeModel: updates.jarvisRealtimeModel ?? current.jarvisRealtimeModel,
+				jarvisVertexRegion: updates.jarvisVertexRegion ?? current.jarvisVertexRegion,
 				jarvisVoice: updates.jarvisVoice ?? current.jarvisVoice,
 				jarvisProactiveEnabled: updates.jarvisProactiveEnabled ?? current.jarvisProactiveEnabled,
 				jarvisAllowDestructiveActions:
@@ -810,6 +836,7 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.jarvisEnabled !== current.jarvisEnabled ||
 				nextConfig.jarvisRealtimeProvider !== current.jarvisRealtimeProvider ||
 				nextConfig.jarvisRealtimeModel !== current.jarvisRealtimeModel ||
+				nextConfig.jarvisVertexRegion !== current.jarvisVertexRegion ||
 				nextConfig.jarvisVoice !== current.jarvisVoice ||
 				nextConfig.jarvisProactiveEnabled !== current.jarvisProactiveEnabled ||
 				nextConfig.jarvisAllowDestructiveActions !== current.jarvisAllowDestructiveActions;
@@ -828,6 +855,7 @@ export async function updateGlobalRuntimeConfig(
 				jarvisEnabled: nextConfig.jarvisEnabled,
 				jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 				jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+				jarvisVertexRegion: nextConfig.jarvisVertexRegion,
 				jarvisVoice: nextConfig.jarvisVoice,
 				jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
 				jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
@@ -846,6 +874,7 @@ export async function updateGlobalRuntimeConfig(
 				jarvisEnabled: nextConfig.jarvisEnabled,
 				jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 				jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+				jarvisVertexRegion: nextConfig.jarvisVertexRegion,
 				jarvisVoice: nextConfig.jarvisVoice,
 				jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
 				jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,

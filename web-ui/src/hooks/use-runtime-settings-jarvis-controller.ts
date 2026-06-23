@@ -37,6 +37,9 @@ export interface UseRuntimeSettingsJarvisControllerResult {
 	setProvider: (provider: RuntimeJarvisRealtimeProvider) => void;
 	model: string;
 	setModel: Dispatch<SetStateAction<string>>;
+	/** Vertex region for the primary gemini-live provider; "" means the server default. */
+	region: string;
+	setRegion: Dispatch<SetStateAction<string>>;
 	voice: string;
 	setVoice: Dispatch<SetStateAction<string>>;
 	apiKey: string;
@@ -76,6 +79,7 @@ export function useRuntimeSettingsJarvisController(
 	const [enabled, setEnabled] = useState(false);
 	const [provider, setProviderState] = useState<RuntimeJarvisRealtimeProvider>("gemini-live");
 	const [model, setModel] = useState("");
+	const [region, setRegion] = useState("");
 	const [voice, setVoice] = useState("");
 	const [apiKey, setApiKey] = useState("");
 	const [proactiveEnabled, setProactiveEnabled] = useState(false);
@@ -84,6 +88,7 @@ export function useRuntimeSettingsJarvisController(
 	const initialEnabled = effectiveConfig?.jarvisEnabled ?? false;
 	const initialProvider = effectiveConfig?.jarvisRealtimeProvider ?? "gemini-live";
 	const initialModel = resolveModel(effectiveConfig, initialProvider);
+	const initialRegion = effectiveConfig?.jarvisVertexRegion ?? "";
 	const initialVoice = resolveVoice(effectiveConfig, initialProvider);
 	const initialProactiveEnabled = effectiveConfig?.jarvisProactiveEnabled ?? false;
 	const initialAllowDestructiveActions = effectiveConfig?.jarvisAllowDestructiveActions ?? false;
@@ -98,6 +103,7 @@ export function useRuntimeSettingsJarvisController(
 		setEnabled(config?.jarvisEnabled ?? false);
 		setProviderState(nextProvider);
 		setModel(resolveModel(config, nextProvider));
+		setRegion(config?.jarvisVertexRegion ?? "");
 		setVoice(resolveVoice(config, nextProvider));
 		setApiKey("");
 		setProactiveEnabled(config?.jarvisProactiveEnabled ?? false);
@@ -108,6 +114,7 @@ export function useRuntimeSettingsJarvisController(
 		config?.jarvisEnabled,
 		config?.jarvisRealtimeProvider,
 		config?.jarvisRealtimeModel,
+		config?.jarvisVertexRegion,
 		config?.jarvisVoice,
 		config?.jarvisProactiveEnabled,
 		config?.jarvisAllowDestructiveActions,
@@ -143,6 +150,9 @@ export function useRuntimeSettingsJarvisController(
 		if (model.trim() !== initialModel.trim()) {
 			return true;
 		}
+		if (region.trim() !== initialRegion.trim()) {
+			return true;
+		}
 		if (voice.trim() !== initialVoice.trim()) {
 			return true;
 		}
@@ -163,16 +173,20 @@ export function useRuntimeSettingsJarvisController(
 		initialModel,
 		initialProactiveEnabled,
 		initialProvider,
+		initialRegion,
 		initialVoice,
 		model,
 		proactiveEnabled,
 		provider,
+		region,
 		voice,
 	]);
 
 	const saveJarvisSettings = useCallback(async (): Promise<SaveResult> => {
 		const trimmedModel = model.trim() || getJarvisDefaultModel(provider);
 		const trimmedVoice = voice.trim() || getJarvisDefaultVoice(provider);
+		// Region is Vertex-only and optional; "" means "use the server default".
+		const trimmedRegion = region.trim();
 		// The write-only API key only applies to the secondary openai-realtime
 		// provider; only send it when the user actually entered one.
 		const trimmedApiKey = provider === "openai-realtime" ? apiKey.trim() : "";
@@ -181,6 +195,7 @@ export function useRuntimeSettingsJarvisController(
 				jarvisEnabled: enabled,
 				jarvisRealtimeProvider: provider,
 				jarvisRealtimeModel: trimmedModel,
+				jarvisVertexRegion: trimmedRegion,
 				jarvisVoice: trimmedVoice,
 				jarvisProactiveEnabled: proactiveEnabled,
 				jarvisAllowDestructiveActions: allowDestructiveActions,
@@ -188,13 +203,14 @@ export function useRuntimeSettingsJarvisController(
 			});
 			setConfigOverride(saved);
 			setModel(resolveModel(saved, saved.jarvisRealtimeProvider));
+			setRegion(saved.jarvisVertexRegion ?? "");
 			setVoice(resolveVoice(saved, saved.jarvisRealtimeProvider));
 			setApiKey("");
 			return { ok: true };
 		} catch (error) {
 			return { ok: false, message: error instanceof Error ? error.message : String(error) };
 		}
-	}, [allowDestructiveActions, apiKey, enabled, model, proactiveEnabled, provider, voice, workspaceId]);
+	}, [allowDestructiveActions, apiKey, enabled, model, proactiveEnabled, provider, region, voice, workspaceId]);
 
 	return {
 		enabled,
@@ -203,6 +219,8 @@ export function useRuntimeSettingsJarvisController(
 		setProvider,
 		model,
 		setModel,
+		region,
+		setRegion,
 		voice,
 		setVoice,
 		apiKey,

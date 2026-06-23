@@ -108,6 +108,7 @@ function createRuntimeConfigResponse(
 		jarvisEnabled: false,
 		jarvisRealtimeProvider: "gemini-live",
 		jarvisRealtimeModel: "",
+		jarvisVertexRegion: "",
 		jarvisVoice: "",
 		jarvisProactiveEnabled: false,
 		jarvisAllowDestructiveActions: false,

@@ -19,8 +19,22 @@ const VERTEX_REGION_ENV = "JARVIS_VERTEX_REGION";
 /** Service path for the v1 bidirectional Live endpoint on Vertex. */
 const VERTEX_LIVE_SERVICE_PATH = "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent";
 
-/** Resolve the Vertex region from the environment, falling back to the default. */
-export function resolveVertexRegion(): string {
+/**
+ * Resolve the Vertex region for a Live session.
+ *
+ * Resolution order (highest precedence first):
+ *   1. `configRegion` — the per-install `jarvisVertexRegion` setting, threaded
+ *      through from the runtime config / live session config.
+ *   2. `JARVIS_VERTEX_REGION` env var.
+ *   3. `us-central1` default.
+ *
+ * Blank/whitespace-only values at any level fall through to the next.
+ */
+export function resolveVertexRegion(configRegion?: string | null): string {
+	const fromConfig = configRegion?.trim();
+	if (fromConfig && fromConfig.length > 0) {
+		return fromConfig;
+	}
 	const fromEnv = process.env[VERTEX_REGION_ENV]?.trim();
 	return fromEnv && fromEnv.length > 0 ? fromEnv : JARVIS_VERTEX_DEFAULT_REGION;
 }

@@ -53,6 +53,7 @@ export async function saveRuntimeConfig(
 		jarvisEnabled?: boolean;
 		jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 		jarvisRealtimeModel?: string;
+		jarvisVertexRegion?: string;
 		jarvisVoice?: string;
 		jarvisProactiveEnabled?: boolean;
 		jarvisAllowDestructiveActions?: boolean;

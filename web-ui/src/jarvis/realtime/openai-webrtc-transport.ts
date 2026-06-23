@@ -1,6 +1,12 @@
 // SECONDARY Jarvis transport: OpenAI Realtime over browser-direct WebRTC. Behind
 // the same `JarvisRealtimeTransport` seam as the primary Gemini Live transport.
 //
+// ⚠️ EXPERIMENTAL / UNTESTED: this transport is implemented but has NOT been
+// verified against the live OpenAI Realtime API. The settings UI labels the
+// provider "(experimental)". Keep it (do not remove) but treat behavior here as
+// unproven until exercised end-to-end against the real service. The verified
+// path is the primary Gemini Live transport.
+//
 // Unlike the Gemini path (which proxies through the Kanban backend), OpenAI's
 // Realtime API is designed for a browser-direct WebRTC handshake authorized by a
 // short-lived ephemeral `client_secret` (minted server-side and passed in via the

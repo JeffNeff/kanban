@@ -90,6 +90,39 @@ function isSocketOverHighWaterMark(ws: WebSocket): boolean {
 	return ws.bufferedAmount >= RELAY_BUFFER_HIGH_WATER_MARK_BYTES;
 }
 
+// A WebSocket close reason must fit in 123 UTF-8 bytes (RFC 6455). `ws` throws a
+// RangeError on an oversized reason — and closeBoth swallows that, which would
+// leak an open socket — so every reason we compose is clamped to the limit.
+const CLOSE_REASON_MAX_BYTES = 123;
+
+function clampCloseReason(reason: string): string {
+	if (Buffer.byteLength(reason, "utf8") <= CLOSE_REASON_MAX_BYTES) {
+		return reason;
+	}
+	let truncated = reason;
+	while (truncated.length > 0 && Buffer.byteLength(`${truncated}…`, "utf8") > CLOSE_REASON_MAX_BYTES) {
+		truncated = truncated.slice(0, -1);
+	}
+	return `${truncated}…`;
+}
+
+// Vertex signals permission / model / region problems by closing the Live socket
+// with code 1008 (policy violation) or a reason that names the model — the
+// generic "Upstream connection error" hides that. Relay the upstream close
+// reason plus a hint so the browser can show something actionable. The hint is
+// only appended for the permission/model/region class of closes; ordinary closes
+// just forward their reason.
+function describeUpstreamClose(code: number, rawReason: string): string {
+	const reason = rawReason.trim();
+	const looksLikePermissionOrModel =
+		code === 1008 || /permission|denied|not\s*found|unknown|unsupported|model|region|location|quota/i.test(reason);
+	if (looksLikePermissionOrModel) {
+		const detail = reason.length > 0 ? reason : `Vertex closed the session (code ${code})`;
+		return clampCloseReason(`Vertex: ${detail} — the model may not be enabled in this project/region.`);
+	}
+	return clampCloseReason(reason.length > 0 ? `Vertex closed the session: ${reason}` : "Upstream closed");
+}
+
 export function createJarvisLiveProxyBridge({
 	server,
 	isJarvisLiveWebSocketPath,
@@ -192,7 +225,9 @@ export function createJarvisLiveProxyBridge({
 			}
 		};
 
-		const region = resolveVertexRegion();
+		// Region precedence: the per-install jarvisVertexRegion config value first,
+		// then JARVIS_VERTEX_REGION env, then the us-central1 default.
+		const region = resolveVertexRegion(config.jarvisVertexRegion);
 		let projectId: string;
 
 		// The browser sends the bare configured model id in `setup.model`; rewrite
@@ -314,12 +349,21 @@ export function createJarvisLiveProxyBridge({
 		});
 
 		upstream.on("close", (code, reason) => {
-			closeBoth(code && code >= 1000 && code <= 4999 ? code : 1011, reason.toString() || "Upstream closed");
+			// Forward the upstream close reason (with a permission/model/region hint
+			// when the close looks like one) so the browser sees more than a generic
+			// "upstream closed". The relayed code is clamped to a valid range.
+			closeBoth(code && code >= 1000 && code <= 4999 ? code : 1011, describeUpstreamClose(code, reason.toString()));
 		});
 
 		upstream.on("error", (error) => {
-			warn?.(`Jarvis live upstream error: ${error instanceof Error ? error.message : String(error)}`);
-			closeBoth(1011, "Upstream connection error");
+			const message = error instanceof Error ? error.message : String(error);
+			warn?.(`Jarvis live upstream error: ${message}`);
+			closeBoth(
+				1011,
+				clampCloseReason(
+					`Vertex connection failed: ${message} — the model may not be enabled in this project/region.`,
+				),
+			);
 		});
 	};
 

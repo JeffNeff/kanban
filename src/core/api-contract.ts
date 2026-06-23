@@ -1100,6 +1100,9 @@ export const runtimeConfigResponseSchema = z.object({
 	jarvisEnabled: z.boolean(),
 	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema,
 	jarvisRealtimeModel: z.string(),
+	// Vertex region for the primary gemini-live provider. Empty means "use the
+	// server default" (JARVIS_VERTEX_REGION env, then us-central1).
+	jarvisVertexRegion: z.string(),
 	jarvisVoice: z.string(),
 	jarvisProactiveEnabled: z.boolean(),
 	jarvisAllowDestructiveActions: z.boolean(),
@@ -1118,6 +1121,7 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	jarvisEnabled: z.boolean().optional(),
 	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema.optional(),
 	jarvisRealtimeModel: z.string().optional(),
+	jarvisVertexRegion: z.string().optional(),
 	jarvisVoice: z.string().optional(),
 	jarvisProactiveEnabled: z.boolean().optional(),
 	jarvisAllowDestructiveActions: z.boolean().optional(),
