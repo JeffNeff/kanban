@@ -277,7 +277,7 @@ describe("useHomeAgentSession", () => {
 		const initialSnapshot = requireSnapshot(latestSnapshot);
 		const initialTaskId = initialSnapshot.taskId;
 		expect(initialSnapshot.panelMode).toBe("terminal");
-		expect(initialTaskId).toMatch(/^__home_agent__:workspace-1:codex$/);
+		expect(initialTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:codex$/);
 		expect(startTaskSessionMutateMock).toHaveBeenCalledTimes(1);
 		expect(startTaskSessionMutateMock).toHaveBeenLastCalledWith(
 			expect.objectContaining({
@@ -306,7 +306,7 @@ describe("useHomeAgentSession", () => {
 
 		const rotatedSnapshot = requireSnapshot(latestSnapshot);
 		expect(rotatedSnapshot.panelMode).toBe("terminal");
-		expect(rotatedSnapshot.taskId).toMatch(/^__home_agent__:workspace-1:claude$/);
+		expect(rotatedSnapshot.taskId).toMatch(/^__home_agent__:workspace-1:sprint-default:claude$/);
 		expect(rotatedSnapshot.taskId).not.toBe(initialTaskId);
 		expect(startTaskSessionMutateMock).toHaveBeenCalledTimes(2);
 		expect(stopTaskSessionMutateMock).toHaveBeenCalledWith({
@@ -372,7 +372,7 @@ describe("useHomeAgentSession", () => {
 
 		const snapshot = requireSnapshot(latestSnapshot);
 		expect(snapshot.panelMode).toBe("terminal");
-		expect(snapshot.taskId).toMatch(/^__home_agent__:workspace-1:codex$/);
+		expect(snapshot.taskId).toMatch(/^__home_agent__:workspace-1:sprint-default:codex$/);
 		expect(startTaskSessionMutateMock).toHaveBeenCalledTimes(1);
 		expect(startTaskSessionMutateMock).toHaveBeenLastCalledWith(
 			expect.objectContaining({
@@ -405,7 +405,7 @@ describe("useHomeAgentSession", () => {
 		const anthropicSnapshot = requireSnapshot(latestSnapshot);
 		const anthropicTaskId = anthropicSnapshot.taskId;
 		expect(anthropicSnapshot.panelMode).toBe("chat");
-		expect(anthropicTaskId).toMatch(/^__home_agent__:workspace-1:cline$/);
+		expect(anthropicTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:cline$/);
 		expect(startTaskSessionMutateMock).not.toHaveBeenCalled();
 
 		await act(async () => {
@@ -437,7 +437,7 @@ describe("useHomeAgentSession", () => {
 
 		const updatedSnapshot = requireSnapshot(latestSnapshot);
 		expect(updatedSnapshot.panelMode).toBe("chat");
-		expect(updatedSnapshot.taskId).toMatch(/^__home_agent__:workspace-1:cline$/);
+		expect(updatedSnapshot.taskId).toMatch(/^__home_agent__:workspace-1:sprint-default:cline$/);
 		expect(updatedSnapshot.taskId).toBe(anthropicTaskId);
 		expect(stopTaskSessionMutateMock).not.toHaveBeenCalled();
 		expect(startTaskSessionMutateMock).not.toHaveBeenCalled();
@@ -465,7 +465,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const firstTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
-		expect(firstTaskId).toMatch(/^__home_agent__:workspace-1:cline$/);
+		expect(firstTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:cline$/);
 		expect(startTaskSessionMutateMock).not.toHaveBeenCalled();
 
 		await act(async () => {
@@ -487,7 +487,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const secondTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
-		expect(secondTaskId).toMatch(/^__home_agent__:workspace-1:cline$/);
+		expect(secondTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:cline$/);
 		expect(secondTaskId).toBe(firstTaskId);
 		expect(reloadTaskChatSessionMutateMock).toHaveBeenCalledWith({
 			workspaceId: "workspace-1",
@@ -518,7 +518,7 @@ describe("useHomeAgentSession", () => {
 
 		const snapshot = requireSnapshot(latestSnapshot);
 		expect(snapshot.panelMode).toBe("chat");
-		expect(snapshot.taskId).toMatch(/^__home_agent__:workspace-1:cline$/);
+		expect(snapshot.taskId).toMatch(/^__home_agent__:workspace-1:sprint-default:cline$/);
 		expect(startTaskSessionMutateMock).not.toHaveBeenCalled();
 	});
 
@@ -566,7 +566,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const secondTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
-		expect(secondTaskId).toMatch(/^__home_agent__:workspace-1:cline$/);
+		expect(secondTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:cline$/);
 		expect(secondTaskId).toBe(firstTaskId);
 		expect(stopTaskSessionMutateMock).not.toHaveBeenCalled();
 	});
@@ -601,7 +601,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const firstTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
-		expect(firstTaskId).toMatch(/^__home_agent__:workspace-1:codex$/);
+		expect(firstTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:codex$/);
 
 		await act(async () => {
 			root.render(
@@ -620,7 +620,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const secondTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
-		expect(secondTaskId).toMatch(/^__home_agent__:workspace-1:claude$/);
+		expect(secondTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:claude$/);
 		expect(secondTaskId).not.toBe(firstTaskId);
 		expect(stopTaskSessionMutateMock).toHaveBeenCalledWith({
 			workspaceId: "workspace-1",
@@ -667,7 +667,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const firstTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
-		expect(firstTaskId).toMatch(/^__home_agent__:workspace-1:codex$/);
+		expect(firstTaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:codex$/);
 
 		await act(async () => {
 			root.render(
@@ -683,7 +683,7 @@ describe("useHomeAgentSession", () => {
 		});
 
 		const secondSnapshot = requireSnapshot(latestSnapshot);
-		expect(secondSnapshot.taskId).toMatch(/^__home_agent__:workspace-2:codex$/);
+		expect(secondSnapshot.taskId).toMatch(/^__home_agent__:workspace-2:sprint-default:codex$/);
 		expect(secondSnapshot.taskId).not.toBe(firstTaskId);
 		expect([...secondSnapshot.sessionKeys].sort()).toEqual([firstTaskId, secondSnapshot.taskId].sort());
 		expect(startTaskSessionMutateMock).toHaveBeenLastCalledWith(

@@ -4,6 +4,7 @@
 // meaningfully changes.
 
 import { createHomeAgentSessionId, isHomeAgentSessionIdForWorkspace } from "@runtime-home-agent-session";
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
 import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useMemo, useRef } from "react";
 
@@ -161,7 +162,11 @@ export function useHomeAgentSession({
 			};
 		}
 
-		const taskId = createHomeAgentSessionId(currentProjectId, runtimeProjectConfig.selectedAgentId);
+		const taskId = createHomeAgentSessionId(
+			currentProjectId,
+			DEFAULT_SPRINT_THREAD_ID,
+			runtimeProjectConfig.selectedAgentId,
+		);
 		homeDescriptorByWorkspaceRef.current.set(currentProjectId, {
 			descriptorKey,
 			panelMode,

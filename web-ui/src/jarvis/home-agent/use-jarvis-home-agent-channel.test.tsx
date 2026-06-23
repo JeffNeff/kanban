@@ -31,7 +31,7 @@ vi.mock("@/runtime/runtime-config-query", () => ({
 	askJarvisHomeAgent: mocks.askJarvisHomeAgent,
 }));
 
-const HOME_AGENT_TASK_ID = "__home_agent__:ws-1:cline";
+const HOME_AGENT_TASK_ID = "__home_agent__:ws-1:sprint-default:cline";
 
 function assistant(id: string, content: string): RuntimeTaskChatMessage {
 	return { id, role: "assistant", content, createdAt: 0 };

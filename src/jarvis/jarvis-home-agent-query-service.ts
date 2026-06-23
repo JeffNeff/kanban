@@ -25,6 +25,7 @@ import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import type { RuntimeConfigState } from "../config/runtime-config";
 import { createHomeAgentSessionId } from "../core/home-agent-session";
+import { DEFAULT_SPRINT_THREAD_ID } from "../core/task-board-mutations";
 import { resolveAgentCommand } from "../terminal/agent-registry";
 import { prepareAgentLaunch } from "../terminal/agent-session-adapters";
 
@@ -189,7 +190,7 @@ const defaultHeadlessClaudeRunner: HeadlessClaudeRunner = async (request, timeou
 	if (!command) {
 		throw new Error("Claude Code CLI is not installed or not on PATH.");
 	}
-	const taskId = createHomeAgentSessionId(request.workspaceId, "claude");
+	const taskId = createHomeAgentSessionId(request.workspaceId, DEFAULT_SPRINT_THREAD_ID, "claude");
 	const launch = await prepareAgentLaunch({
 		taskId,
 		agentId: "claude",

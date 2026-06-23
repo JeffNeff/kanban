@@ -23,6 +23,7 @@
 // rather than re-messaging the sidebar agent — so a board mutation by the sidebar
 // agent can never bounce back into another message to it.
 import { createHomeAgentSessionId, isHomeAgentSessionId } from "@runtime-home-agent-session";
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useClineChatRuntimeActions } from "@/hooks/use-cline-chat-runtime-actions";
@@ -84,7 +85,7 @@ export function useJarvisHomeAgentChannel(options: UseJarvisHomeAgentChannelOpti
 		if (!workspaceId || !selectedAgentId || !isNativeClineAgentSelected(selectedAgentId)) {
 			return null;
 		}
-		return createHomeAgentSessionId(workspaceId, selectedAgentId);
+		return createHomeAgentSessionId(workspaceId, DEFAULT_SPRINT_THREAD_ID, selectedAgentId);
 	}, [workspaceId, selectedAgentId]);
 
 	// An ask() is in flight — every assistant message observed during it is the

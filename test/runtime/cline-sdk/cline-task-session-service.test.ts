@@ -494,7 +494,7 @@ describe("InMemoryClineTaskSessionService", () => {
 		expect(taskSummary.state).toBe("running");
 
 		// The home agent bypasses the cap even though the only slot is held by task-1.
-		const homeAgentId = createHomeAgentSessionId("workspace-1", "cline");
+		const homeAgentId = createHomeAgentSessionId("workspace-1", "sprint-default", "cline");
 		const homeSummary = await service.startTaskSession({ taskId: homeAgentId, cwd: "/tmp/wt2", prompt: "go" });
 		expect(homeSummary.state).toBe("running");
 		await vi.waitFor(() => {
