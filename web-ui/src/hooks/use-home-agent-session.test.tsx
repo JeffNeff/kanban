@@ -114,6 +114,13 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigResponse> = {}): Ru
 		openPrPromptTemplate: "pr",
 		commitPromptTemplateDefault: "commit",
 		openPrPromptTemplateDefault: "pr",
+		jarvisEnabled: false,
+		jarvisRealtimeProvider: "gemini-live",
+		jarvisRealtimeModel: "",
+		jarvisVoice: "",
+		jarvisProactiveEnabled: false,
+		jarvisAllowDestructiveActions: false,
+		jarvisCredentialConfigured: false,
 		...overrides,
 	};
 }

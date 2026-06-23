@@ -28,6 +28,8 @@ import type {
 	RuntimeConfigResponse,
 	RuntimeDebugResetAllStateResponse,
 	RuntimeFeaturebaseTokenResponse,
+	RuntimeJarvisRealtimeProvider,
+	RuntimeJarvisRealtimeSessionResponse,
 	RuntimeProjectShortcut,
 	RuntimeRunUpdateResponse,
 	RuntimeUpdateStatusResponse,
@@ -48,10 +50,29 @@ export async function saveRuntimeConfig(
 		readyForReviewNotificationsEnabled?: boolean;
 		commitPromptTemplate?: string;
 		openPrPromptTemplate?: string;
+		jarvisEnabled?: boolean;
+		jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
+		jarvisRealtimeModel?: string;
+		jarvisVoice?: string;
+		jarvisProactiveEnabled?: boolean;
+		jarvisAllowDestructiveActions?: boolean;
+		// Write-only. Stored server-side via the Jarvis credential service for the
+		// secondary openai-realtime provider; never echoed back in the response.
+		jarvisApiKey?: string | null;
 	},
 ): Promise<RuntimeConfigResponse> {
 	const trpcClient = getRuntimeTrpcClient(workspaceId);
 	return await trpcClient.runtime.saveConfig.mutate(nextConfig);
+}
+
+// Opens/authorizes a backend-proxied Jarvis realtime session. The short-lived
+// provider access token never reaches the browser — only the non-secret session
+// descriptor (provider/model/voice/expiry) is returned.
+export async function mintJarvisRealtimeToken(
+	workspaceId: string | null,
+): Promise<RuntimeJarvisRealtimeSessionResponse> {
+	const trpcClient = getRuntimeTrpcClient(workspaceId);
+	return await trpcClient.runtime.mintJarvisRealtimeToken.mutate();
 }
 
 export async function saveClineProviderSettings(

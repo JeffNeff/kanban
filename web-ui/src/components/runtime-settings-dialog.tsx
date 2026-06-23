@@ -17,6 +17,7 @@ import {
 	ExternalLink,
 	FolderOpen,
 	GitCommit,
+	Mic,
 	Palette,
 	Plus,
 	Settings,
@@ -26,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccountOrganizationSection } from "@/components/shared/account-organization-section";
 import { ClineSetupSection } from "@/components/shared/cline-setup-section";
+import { JarvisSettingsSection } from "@/components/shared/jarvis-settings-section";
 import {
 	getRuntimeShortcutIconComponent,
 	getRuntimeShortcutPickerOption,
@@ -40,6 +42,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { TASK_GIT_BASE_REF_PROMPT_VARIABLE, type TaskGitAction } from "@/git-actions/build-task-git-action-prompt";
 import { useRuntimeSettingsClineController } from "@/hooks/use-runtime-settings-cline-controller";
 import { useRuntimeSettingsClineMcpController } from "@/hooks/use-runtime-settings-cline-mcp-controller";
+import { useRuntimeSettingsJarvisController } from "@/hooks/use-runtime-settings-jarvis-controller";
 import { previewThemeId, readStoredThemeId, saveThemeId, THEME_GROUPS, THEMES, type ThemeId } from "@/hooks/use-theme";
 import { useLayoutCustomizations } from "@/resize/layout-customizations";
 import { openFileOnHost } from "@/runtime/runtime-config-query";
@@ -94,7 +97,7 @@ export type RuntimeSettingsSection = "shortcuts";
 
 const SETTINGS_AGENT_ORDER: readonly RuntimeAgentId[] = ["cline", "claude", "codex", "droid", "kiro"];
 
-type SettingsNavId = "general" | "cline" | "git-prompts" | "notifications" | "appearance" | "project";
+type SettingsNavId = "general" | "cline" | "git-prompts" | "notifications" | "voice" | "appearance" | "project";
 
 const SETTINGS_NAV_ITEMS: ReadonlyArray<{
 	id: SettingsNavId;
@@ -106,6 +109,7 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
 	{ id: "cline", label: "Cline", icon: <Bot size={16} />, clineOnly: true },
 	{ id: "git-prompts", label: "Git Prompts", icon: <GitCommit size={16} /> },
 	{ id: "notifications", label: "Notifications", icon: <Bell size={16} /> },
+	{ id: "voice", label: "Voice / Jarvis", icon: <Mic size={16} /> },
 	{ id: "appearance", label: "Appearance", icon: <Palette size={16} /> },
 	{ id: "project", label: "Project", icon: <FolderOpen size={16} /> },
 ];
@@ -457,6 +461,11 @@ export function RuntimeSettingsDialog({
 		selectedAgentId,
 		liveAuthStatuses: liveMcpAuthStatuses,
 	});
+	const jarvisSettings = useRuntimeSettingsJarvisController({
+		open,
+		workspaceId,
+		config,
+	});
 	const hasUnsavedChanges = useMemo(() => {
 		if (!config) {
 			return false;
@@ -474,6 +483,9 @@ export function RuntimeSettingsDialog({
 			return true;
 		}
 		if (clineMcpSettings.hasUnsavedChanges) {
+			return true;
+		}
+		if (jarvisSettings.hasUnsavedChanges) {
 			return true;
 		}
 		if (draftThemeId !== initialThemeId) {
@@ -496,6 +508,7 @@ export function RuntimeSettingsDialog({
 		agentAutonomousModeEnabled,
 		clineMcpSettings.hasUnsavedChanges,
 		clineSettings.hasUnsavedChanges,
+		jarvisSettings.hasUnsavedChanges,
 		commitPromptTemplate,
 		config,
 		draftThemeId,
@@ -694,6 +707,13 @@ export function RuntimeSettingsDialog({
 			const clineMcpSaveResult = await clineMcpSettings.saveMcpSettings();
 			if (!clineMcpSaveResult.ok) {
 				setSaveError(clineMcpSaveResult.message ?? "Could not save Cline MCP settings.");
+				return;
+			}
+		}
+		if (jarvisSettings.hasUnsavedChanges) {
+			const jarvisSaveResult = await jarvisSettings.saveJarvisSettings();
+			if (!jarvisSaveResult.ok) {
+				setSaveError(jarvisSaveResult.message ?? "Could not save Voice / Jarvis settings.");
 				return;
 			}
 		}
@@ -939,6 +959,18 @@ export function RuntimeSettingsDialog({
 								/>
 							) : null}
 						</div>
+					</div>
+
+					{/* ---- Voice / Jarvis ---- */}
+					<div data-settings-section="voice" />
+					<div className="sticky top-0 -mx-5 px-5 pt-4 pb-2 bg-surface-1 z-10">
+						<h2 className="flex items-center gap-2 text-base font-semibold text-text-primary m-0">
+							<Mic size={16} className="text-text-secondary" />
+							Voice / Jarvis
+						</h2>
+					</div>
+					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+						<JarvisSettingsSection controller={jarvisSettings} controlsDisabled={controlsDisabled} />
 					</div>
 
 					{/* ---- Appearance ---- */}
