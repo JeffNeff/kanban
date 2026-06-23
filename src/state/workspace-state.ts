@@ -15,7 +15,7 @@ import {
 	runtimeTaskSessionSummarySchema,
 	runtimeWorkspaceStateSaveRequestSchema,
 } from "../core/api-contract";
-import { updateTaskDependencies } from "../core/task-board-mutations";
+import { normalizeBoardThreads, updateTaskDependencies } from "../core/task-board-mutations";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { runGit } from "../workspace/git-utils";
 
@@ -139,14 +139,15 @@ export interface LoadWorkspaceContextOptions {
 }
 
 function createEmptyBoard(): RuntimeBoardData {
-	return {
+	return normalizeBoardThreads({
 		columns: BOARD_COLUMNS.map((column) => ({
 			id: column.id,
 			title: column.title,
 			cards: [],
 		})),
 		dependencies: [],
-	};
+		threads: [],
+	});
 }
 
 function createEmptyWorkspaceIndex(): WorkspaceIndexFile {
@@ -294,8 +295,10 @@ function parseWorkspaceStateSavePayload(payload: RuntimeWorkspaceStateSaveReques
 async function readWorkspaceBoard(workspaceId: string): Promise<RuntimeBoardData> {
 	const boardPath = getWorkspaceBoardPath(workspaceId);
 	const rawBoard = await readJsonFile(boardPath);
-	return updateTaskDependencies(
-		parsePersistedStateFile(boardPath, BOARD_FILENAME, rawBoard, runtimeBoardDataSchema, createEmptyBoard()),
+	return normalizeBoardThreads(
+		updateTaskDependencies(
+			parsePersistedStateFile(boardPath, BOARD_FILENAME, rawBoard, runtimeBoardDataSchema, createEmptyBoard()),
+		),
 	);
 }
 

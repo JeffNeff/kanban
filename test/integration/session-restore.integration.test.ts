@@ -64,6 +64,7 @@ function createBoard(): RuntimeBoardData {
 			{ id: "trash", title: "Done", cards: [] },
 		],
 		dependencies: [],
+		threads: [],
 	};
 }
 

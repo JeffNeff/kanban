@@ -152,6 +152,22 @@ function normalizeRuntimeTaskClineSettings(input: {
 	};
 }
 
+// A board thread is a "sprint lane": a horizontal swimlane that groups cards
+// within the existing columns. Two roles exist — ordinary "sprint" lanes and the
+// single fixed "review_merge" lane that hosts the global review/merge agent.
+export const runtimeBoardThreadRoleSchema = z.enum(["sprint", "review_merge"]);
+export type RuntimeBoardThreadRole = z.infer<typeof runtimeBoardThreadRoleSchema>;
+
+export const runtimeBoardThreadSchema = z.object({
+	id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+	name: z.string(),
+	role: runtimeBoardThreadRoleSchema,
+	color: z.string(),
+	order: z.number(),
+	agentId: runtimeAgentIdSchema.optional(),
+});
+export type RuntimeBoardThread = z.infer<typeof runtimeBoardThreadSchema>;
+
 export const runtimeBoardCardSchema = z
 	.object({
 		id: z.string(),
@@ -167,6 +183,9 @@ export const runtimeBoardCardSchema = z
 		clineModelId: z.string().optional(),
 		clineReasoningEffort: runtimeLegacyTaskClineReasoningEffortSchema.optional(),
 		baseRef: z.string(),
+		// The board thread (sprint lane) this card belongs to. Missing on legacy
+		// boards; the lazy migration backfills it to the default sprint lane.
+		threadId: z.string().optional(),
 		createdAt: z.number(),
 		updatedAt: z.number(),
 	})
@@ -210,6 +229,7 @@ export type RuntimeBoardDependency = z.infer<typeof runtimeBoardDependencySchema
 export const runtimeBoardDataSchema = z.object({
 	columns: z.array(runtimeBoardColumnSchema),
 	dependencies: z.array(runtimeBoardDependencySchema).default([]),
+	threads: z.array(runtimeBoardThreadSchema).default([]),
 });
 export type RuntimeBoardData = z.infer<typeof runtimeBoardDataSchema>;
 

@@ -43,6 +43,7 @@ function buildSnapshot(): JarvisBoardSnapshot {
 				{ id: "trash", title: "Trash", cards: [] },
 			],
 			dependencies: [],
+			threads: [],
 		},
 		sessions: {
 			"task-running": {

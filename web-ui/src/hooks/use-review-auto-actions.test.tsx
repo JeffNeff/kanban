@@ -31,6 +31,7 @@ function createBoard(autoReviewEnabled: boolean): BoardData {
 			{ id: "trash", title: "Done", cards: [] },
 		],
 		dependencies: [],
+		threads: [],
 	};
 }
 

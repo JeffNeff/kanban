@@ -4,12 +4,25 @@ import type {
 	RuntimeBoardColumnId,
 	RuntimeBoardData,
 	RuntimeBoardDependency,
+	RuntimeBoardThread,
 	RuntimeTaskAutoReviewMode,
 	RuntimeTaskClineSettings,
 	RuntimeTaskImage,
 } from "./api-contract";
 import { createUniqueTaskId } from "./task-id";
 import { resolveTaskTitle } from "./task-title";
+
+// Fixed identities for the two threads every normalized board is guaranteed to
+// have. The review/merge lane is unique and protected; the default sprint lane is
+// the home for any card that does not name a (known) thread.
+export const REVIEW_MERGE_THREAD_ID = "review-merge";
+export const DEFAULT_SPRINT_THREAD_ID = "sprint-default";
+
+// Thread colors. These mirror the web-ui design tokens (status-gold / status-blue
+// from globals.css) but are stored as plain hex strings so the runtime layer
+// stays independent of the UI theme.
+const REVIEW_MERGE_THREAD_COLOR = "#D4A72C";
+const DEFAULT_SPRINT_THREAD_COLOR = "#4C9AFF";
 
 export interface RuntimeCreateTaskInput {
 	taskId?: string;
@@ -21,6 +34,7 @@ export interface RuntimeCreateTaskInput {
 	images?: RuntimeTaskImage[];
 	agentId?: RuntimeAgentId;
 	clineSettings?: RuntimeTaskClineSettings;
+	threadId?: string;
 	baseRef: string;
 }
 
@@ -310,6 +324,7 @@ export function addTaskToColumn(
 		...(input.agentId ? { agentId: input.agentId } : {}),
 		...(input.clineSettings !== undefined ? { clineSettings: cloneTaskClineSettings(input.clineSettings) } : {}),
 		baseRef,
+		threadId: input.threadId?.trim() || DEFAULT_SPRINT_THREAD_ID,
 		createdAt: now,
 		updatedAt: now,
 	};
@@ -653,5 +668,241 @@ export function updateTask(
 		},
 		task: updatedTask,
 		updated: true,
+	};
+}
+
+function createThreadId(): string {
+	return crypto.randomUUID().replaceAll("-", "").slice(0, 8);
+}
+
+function createUniqueThreadId(existingIds: Set<string>, randomId: () => string): string {
+	for (let attempt = 0; attempt < 256; attempt += 1) {
+		const candidate = randomId().trim();
+		if (candidate && !existingIds.has(candidate)) {
+			return candidate;
+		}
+	}
+	throw new Error("Could not generate a unique board thread ID.");
+}
+
+function buildReviewMergeThread(): RuntimeBoardThread {
+	return {
+		id: REVIEW_MERGE_THREAD_ID,
+		name: "Review / Merge",
+		role: "review_merge",
+		color: REVIEW_MERGE_THREAD_COLOR,
+		order: 0,
+	};
+}
+
+function buildDefaultSprintThread(): RuntimeBoardThread {
+	return {
+		id: DEFAULT_SPRINT_THREAD_ID,
+		name: "Sprint 1",
+		role: "sprint",
+		color: DEFAULT_SPRINT_THREAD_COLOR,
+		order: 1,
+	};
+}
+
+function countCardsInThread(board: RuntimeBoardData, threadId: string): number {
+	let count = 0;
+	for (const column of board.columns) {
+		for (const card of column.cards) {
+			if (card.threadId === threadId) {
+				count += 1;
+			}
+		}
+	}
+	return count;
+}
+
+// Guarantee the board-thread invariants and backfill cards onto a valid lane.
+// Idempotent and safe to run on every load — this is the lazy migration that
+// upgrades legacy boards (no `threads` key) in place:
+//   - exactly one review/merge lane (fixed id, protected, order 0),
+//   - at least the default sprint lane (fixed id, order 1),
+//   - every card pinned to a known thread, defaulting to the sprint lane.
+export function normalizeBoardThreads(board: RuntimeBoardData): RuntimeBoardData {
+	const existingThreads = board.threads;
+
+	// Exactly one review/merge lane, using the canonical fixed identity. Preserve
+	// the existing one (it may carry user edits) when it already matches the
+	// canonical id; otherwise synthesize it. Any other review_merge-role thread is
+	// dropped so the "exactly one" invariant always holds.
+	const existingReviewMerge = existingThreads.find(
+		(thread) => thread.id === REVIEW_MERGE_THREAD_ID && thread.role === "review_merge",
+	);
+	const reviewMergeThread = existingReviewMerge ?? buildReviewMergeThread();
+
+	// At least one sprint lane, and always the default sprint lane specifically so
+	// the card backfill below has a valid home. Existing sprint lanes keep their
+	// identity and order.
+	const existingSprintThreads = existingThreads.filter((thread) => thread.role === "sprint");
+	const hasDefaultSprint = existingSprintThreads.some((thread) => thread.id === DEFAULT_SPRINT_THREAD_ID);
+	const sprintThreads = hasDefaultSprint
+		? existingSprintThreads
+		: [buildDefaultSprintThread(), ...existingSprintThreads];
+
+	const threads = [reviewMergeThread, ...sprintThreads];
+	const knownThreadIds = new Set(threads.map((thread) => thread.id));
+
+	// Backfill: every card whose threadId is missing or points at a thread that no
+	// longer exists lands in the default sprint lane.
+	let cardsChanged = false;
+	const columns = board.columns.map((column) => {
+		let columnChanged = false;
+		const cards = column.cards.map((card) => {
+			if (card.threadId && knownThreadIds.has(card.threadId)) {
+				return card;
+			}
+			columnChanged = true;
+			return { ...card, threadId: DEFAULT_SPRINT_THREAD_ID };
+		});
+		if (!columnChanged) {
+			return column;
+		}
+		cardsChanged = true;
+		return { ...column, cards };
+	});
+
+	const threadsChanged =
+		threads.length !== existingThreads.length || threads.some((thread, index) => thread !== existingThreads[index]);
+
+	if (!threadsChanged && !cardsChanged) {
+		return board;
+	}
+	return {
+		...board,
+		columns,
+		threads,
+	};
+}
+
+export interface RuntimeAddBoardThreadInput {
+	name: string;
+	color: string;
+	agentId?: RuntimeAgentId;
+	threadId?: string;
+}
+
+export interface RuntimeAddBoardThreadResult {
+	board: RuntimeBoardData;
+	thread: RuntimeBoardThread;
+}
+
+// Add a new sprint lane. The review/merge lane is fixed and never created here.
+export function addBoardThread(
+	board: RuntimeBoardData,
+	input: RuntimeAddBoardThreadInput,
+	randomId: () => string = createThreadId,
+): RuntimeAddBoardThreadResult {
+	const name = input.name.trim();
+	if (!name) {
+		throw new Error("Board thread name is required.");
+	}
+	const color = input.color.trim();
+	if (!color) {
+		throw new Error("Board thread color is required.");
+	}
+	const existingIds = new Set(board.threads.map((thread) => thread.id));
+	const explicitId = input.threadId?.trim();
+	if (explicitId && existingIds.has(explicitId)) {
+		throw new Error(`Board thread "${explicitId}" already exists.`);
+	}
+	const id = explicitId || createUniqueThreadId(existingIds, randomId);
+	const maxOrder = board.threads.reduce((max, thread) => Math.max(max, thread.order), 0);
+	const thread: RuntimeBoardThread = {
+		id,
+		name,
+		role: "sprint",
+		color,
+		order: maxOrder + 1,
+		...(input.agentId ? { agentId: input.agentId } : {}),
+	};
+	return {
+		board: {
+			...board,
+			threads: [...board.threads, thread],
+		},
+		thread,
+	};
+}
+
+export function renameBoardThread(board: RuntimeBoardData, threadId: string, name: string): RuntimeBoardData {
+	const id = threadId.trim();
+	const trimmedName = name.trim();
+	if (!trimmedName) {
+		throw new Error("Board thread name is required.");
+	}
+	const index = board.threads.findIndex((thread) => thread.id === id);
+	if (index === -1) {
+		throw new Error(`Board thread "${threadId}" not found.`);
+	}
+	const existing = board.threads[index];
+	if (!existing || existing.name === trimmedName) {
+		return board;
+	}
+	const threads = board.threads.map((thread, threadIndex) =>
+		threadIndex === index ? { ...thread, name: trimmedName } : thread,
+	);
+	return {
+		...board,
+		threads,
+	};
+}
+
+// Remove a sprint lane. Rejects removing the protected review/merge lane or any
+// lane that still holds cards (the caller must move/clear them first).
+export function removeBoardThread(board: RuntimeBoardData, threadId: string): RuntimeBoardData {
+	const id = threadId.trim();
+	const thread = board.threads.find((candidate) => candidate.id === id);
+	if (!thread) {
+		throw new Error(`Board thread "${threadId}" not found.`);
+	}
+	if (thread.role === "review_merge") {
+		throw new Error("The Review / Merge thread cannot be removed.");
+	}
+	const cardCount = countCardsInThread(board, id);
+	if (cardCount > 0) {
+		throw new Error(`Board thread "${threadId}" still has ${cardCount} card(s) and cannot be removed.`);
+	}
+	return {
+		...board,
+		threads: board.threads.filter((candidate) => candidate.id !== id),
+	};
+}
+
+export function setCardThreadId(board: RuntimeBoardData, taskId: string, threadId: string): RuntimeBoardData {
+	const normalizedTaskId = taskId.trim();
+	const normalizedThreadId = threadId.trim();
+	if (!normalizedTaskId) {
+		throw new Error("Task id is required.");
+	}
+	if (!board.threads.some((thread) => thread.id === normalizedThreadId)) {
+		throw new Error(`Board thread "${threadId}" not found.`);
+	}
+	const found = findTaskLocation(board, normalizedTaskId);
+	if (!found) {
+		throw new Error(`Task "${taskId}" not found.`);
+	}
+	if (found.task.threadId === normalizedThreadId) {
+		return board;
+	}
+	const columns = board.columns.map((column, columnIndex) => {
+		if (columnIndex !== found.columnIndex) {
+			return column;
+		}
+		const cards = column.cards.map((card) =>
+			card.id === normalizedTaskId ? { ...card, threadId: normalizedThreadId } : card,
+		);
+		return {
+			...column,
+			cards,
+		};
+	});
+	return {
+		...board,
+		columns,
 	};
 }

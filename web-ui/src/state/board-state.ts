@@ -11,12 +11,17 @@ import {
 	type BoardColumnId,
 	type BoardData,
 	type BoardDependency,
+	type BoardThread,
+	type BoardThreadRole,
 	type CardSelection,
 	DEFAULT_TASK_AUTO_REVIEW_MODE,
 	resolveTaskAutoReviewMode,
 	type TaskAutoReviewMode,
 	type TaskImage,
 } from "@/types";
+
+const BOARD_THREAD_ROLES: readonly BoardThreadRole[] = ["sprint", "review_merge"];
+const THREAD_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export interface TaskDraft {
 	title?: string;
@@ -162,6 +167,7 @@ function normalizeCard(rawCard: unknown): BoardCard | null {
 		clineProviderId?: unknown;
 		clineModelId?: unknown;
 		clineReasoningEffort?: unknown;
+		threadId?: unknown;
 		createdAt?: unknown;
 		updatedAt?: unknown;
 	};
@@ -199,8 +205,38 @@ function normalizeCard(rawCard: unknown): BoardCard | null {
 		baseRef,
 		...(typeof card.agentId === "string" && card.agentId ? { agentId: card.agentId as RuntimeAgentId } : {}),
 		...(clineSettings !== undefined ? { clineSettings } : {}),
+		...(typeof card.threadId === "string" && card.threadId ? { threadId: card.threadId } : {}),
 		createdAt: typeof card.createdAt === "number" ? card.createdAt : now,
 		updatedAt: typeof card.updatedAt === "number" ? card.updatedAt : now,
+	};
+}
+
+function normalizeThread(rawThread: unknown): BoardThread | null {
+	if (!rawThread || typeof rawThread !== "object") {
+		return null;
+	}
+	const thread = rawThread as {
+		id?: unknown;
+		name?: unknown;
+		role?: unknown;
+		color?: unknown;
+		order?: unknown;
+		agentId?: unknown;
+	};
+	const id = typeof thread.id === "string" ? thread.id.trim() : "";
+	if (!id || !THREAD_ID_PATTERN.test(id)) {
+		return null;
+	}
+	if (!BOARD_THREAD_ROLES.includes(thread.role as BoardThreadRole)) {
+		return null;
+	}
+	return {
+		id,
+		name: typeof thread.name === "string" ? thread.name : "",
+		role: thread.role as BoardThreadRole,
+		color: typeof thread.color === "string" ? thread.color : "",
+		order: typeof thread.order === "number" ? thread.order : 0,
+		...(typeof thread.agentId === "string" && thread.agentId ? { agentId: thread.agentId as RuntimeAgentId } : {}),
 	};
 }
 
@@ -267,6 +303,7 @@ export function normalizeBoardData(rawBoard: unknown): BoardData | null {
 
 	const candidateColumns = (rawBoard as { columns?: unknown }).columns;
 	const candidateDependencies = (rawBoard as { dependencies?: unknown }).dependencies;
+	const candidateThreads = (rawBoard as { threads?: unknown }).threads;
 	if (!Array.isArray(candidateColumns)) {
 		return null;
 	}
@@ -311,10 +348,27 @@ export function normalizeBoardData(rawBoard: unknown): BoardData | null {
 		}
 	}
 
-	return runtimeTaskState.updateTaskDependencies({
-		columns: normalizedColumns,
-		dependencies: normalizedDependencies,
-	});
+	const normalizedThreads: BoardThread[] = [];
+	if (Array.isArray(candidateThreads)) {
+		for (const rawThread of candidateThreads) {
+			const thread = normalizeThread(rawThread);
+			if (!thread) {
+				continue;
+			}
+			normalizedThreads.push(thread);
+		}
+	}
+
+	// Mirror the server load path: ensure the thread invariants and backfill card
+	// thread ids so the client renders a normalized board even if the payload
+	// predates the thread migration.
+	return runtimeTaskState.normalizeBoardThreads(
+		runtimeTaskState.updateTaskDependencies({
+			columns: normalizedColumns,
+			dependencies: normalizedDependencies,
+			threads: normalizedThreads,
+		}),
+	);
 }
 
 export function addTaskToColumn(board: BoardData, columnId: BoardColumnId, draft: TaskDraft): BoardData {

@@ -45,6 +45,7 @@ function snapshot(): JarvisBoardSnapshot {
 				},
 			],
 			dependencies: [{ id: "dep-1", fromTaskId: "a", toTaskId: "b", createdAt: 3 }],
+			threads: [],
 		},
 		sessions: {
 			a: {

@@ -34,6 +34,7 @@ function boardWithOneCard(): BoardData {
 			{ id: "trash", title: "Trash", cards: [] },
 		],
 		dependencies: [],
+		threads: [],
 	};
 }
 

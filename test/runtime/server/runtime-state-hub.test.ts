@@ -75,7 +75,7 @@ function buildWorkspaceState(): RuntimeWorkspaceStateResponse {
 		repoPath: WORKSPACE_PATH,
 		statePath: `${WORKSPACE_PATH}/.kanban`,
 		git: { currentBranch: null, defaultBranch: null, branches: [] },
-		board: { columns: [], dependencies: [] },
+		board: { columns: [], dependencies: [], threads: [] },
 		sessions: {},
 		revision: 1,
 	};

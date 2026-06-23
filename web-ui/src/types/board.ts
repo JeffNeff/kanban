@@ -1,12 +1,17 @@
 import type {
 	RuntimeAgentId,
 	RuntimeBoardColumnId,
+	RuntimeBoardThread,
+	RuntimeBoardThreadRole,
 	RuntimeTaskAutoReviewMode,
 	RuntimeTaskClineSettings,
 	RuntimeTaskImage,
 } from "@/runtime/types";
 
 export type BoardColumnId = RuntimeBoardColumnId;
+
+export type BoardThreadRole = RuntimeBoardThreadRole;
+export type BoardThread = RuntimeBoardThread;
 
 export type TaskAutoReviewMode = RuntimeTaskAutoReviewMode;
 export type TaskImage = RuntimeTaskImage;
@@ -46,6 +51,7 @@ export interface BoardCard {
 	images?: TaskImage[];
 	agentId?: RuntimeAgentId;
 	clineSettings?: RuntimeTaskClineSettings;
+	threadId?: string;
 	baseRef: string;
 	createdAt: number;
 	updatedAt: number;
@@ -67,6 +73,7 @@ export interface BoardDependency {
 export interface BoardData {
 	columns: BoardColumn[];
 	dependencies: BoardDependency[];
+	threads: BoardThread[];
 }
 
 export interface ReviewTaskWorkspaceSnapshot {

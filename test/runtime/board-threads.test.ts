@@ -1,0 +1,301 @@
+import { describe, expect, it } from "vitest";
+
+import { type RuntimeBoardCard, type RuntimeBoardData, runtimeBoardDataSchema } from "../../src/core/api-contract";
+import {
+	addBoardThread,
+	addTaskToColumn,
+	DEFAULT_SPRINT_THREAD_ID,
+	normalizeBoardThreads,
+	REVIEW_MERGE_THREAD_ID,
+	removeBoardThread,
+	renameBoardThread,
+	setCardThreadId,
+} from "../../src/core/task-board-mutations";
+
+function makeCard(id: string, threadId?: string): RuntimeBoardCard {
+	return {
+		id,
+		title: id,
+		prompt: id,
+		startInPlanMode: false,
+		baseRef: "main",
+		createdAt: 1,
+		updatedAt: 1,
+		...(threadId ? { threadId } : {}),
+	};
+}
+
+function emptyBoard(): RuntimeBoardData {
+	return {
+		columns: [
+			{ id: "backlog", title: "Backlog", cards: [] },
+			{ id: "in_progress", title: "In Progress", cards: [] },
+			{ id: "review", title: "Review", cards: [] },
+			{ id: "trash", title: "Done", cards: [] },
+		],
+		dependencies: [],
+		threads: [],
+	};
+}
+
+function allCards(board: RuntimeBoardData): RuntimeBoardCard[] {
+	return board.columns.flatMap((column) => column.cards);
+}
+
+function reviewMergeThreads(board: RuntimeBoardData) {
+	return board.threads.filter((thread) => thread.role === "review_merge");
+}
+
+describe("normalizeBoardThreads — legacy migration", () => {
+	it("upgrades a legacy board.json with no threads key", () => {
+		// A legacy on-disk board: no `threads` key, no `dependencies` key, cards
+		// without a `threadId`.
+		const legacyBoardJson = {
+			columns: [
+				{
+					id: "backlog",
+					title: "Backlog",
+					cards: [
+						{
+							id: "task-1",
+							prompt: "First",
+							startInPlanMode: false,
+							baseRef: "main",
+							createdAt: 1,
+							updatedAt: 1,
+						},
+					],
+				},
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{
+					id: "review",
+					title: "Review",
+					cards: [
+						{
+							id: "task-2",
+							prompt: "Second",
+							startInPlanMode: false,
+							baseRef: "main",
+							createdAt: 2,
+							updatedAt: 2,
+						},
+					],
+				},
+				{ id: "trash", title: "Done", cards: [] },
+			],
+		};
+
+		// The schema's `.default([])` fills the missing arrays, just like reading an
+		// old board.json off disk.
+		const parsed = runtimeBoardDataSchema.parse(legacyBoardJson);
+		expect(parsed.threads).toEqual([]);
+		expect(parsed.dependencies).toEqual([]);
+		expect(allCards(parsed).every((card) => card.threadId === undefined)).toBe(true);
+
+		const migrated = normalizeBoardThreads(parsed);
+
+		// Exactly one review/merge lane plus the default sprint lane.
+		expect(reviewMergeThreads(migrated)).toHaveLength(1);
+		const reviewMerge = migrated.threads.find((thread) => thread.id === REVIEW_MERGE_THREAD_ID);
+		const sprint = migrated.threads.find((thread) => thread.id === DEFAULT_SPRINT_THREAD_ID);
+		expect(reviewMerge).toMatchObject({ role: "review_merge", order: 0, name: "Review / Merge" });
+		expect(sprint).toMatchObject({ role: "sprint", order: 1, name: "Sprint 1" });
+
+		// Every existing card lands on the default sprint lane.
+		expect(allCards(migrated).map((card) => card.threadId)).toEqual([
+			DEFAULT_SPRINT_THREAD_ID,
+			DEFAULT_SPRINT_THREAD_ID,
+		]);
+	});
+
+	it("adds default threads to an empty board", () => {
+		const migrated = normalizeBoardThreads(emptyBoard());
+		expect(migrated.threads.map((thread) => thread.id)).toEqual([REVIEW_MERGE_THREAD_ID, DEFAULT_SPRINT_THREAD_ID]);
+	});
+});
+
+describe("normalizeBoardThreads — idempotency", () => {
+	it("is a no-op on an already-normalized board (reference-equal)", () => {
+		const once = normalizeBoardThreads(emptyBoard());
+		const twice = normalizeBoardThreads(once);
+		expect(twice).toBe(once);
+	});
+
+	it("running twice equals running once", () => {
+		const legacy: RuntimeBoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [makeCard("task-1"), makeCard("task-2", "unknown-thread")] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+			threads: [],
+		};
+		const once = normalizeBoardThreads(legacy);
+		const twice = normalizeBoardThreads(once);
+		expect(twice).toEqual(once);
+		expect(twice).toBe(once);
+	});
+
+	it("preserves existing custom threads and known card thread ids", () => {
+		const board: RuntimeBoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [makeCard("task-1", "sprint-2")] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+			threads: [
+				{ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+				{ id: DEFAULT_SPRINT_THREAD_ID, name: "Sprint 1", role: "sprint", color: "#4C9AFF", order: 1 },
+				{ id: "sprint-2", name: "Sprint 2", role: "sprint", color: "#4C9AFF", order: 2 },
+			],
+		};
+		const result = normalizeBoardThreads(board);
+		expect(result).toBe(board);
+		expect(allCards(result)[0]?.threadId).toBe("sprint-2");
+	});
+
+	it("backfills cards that reference an unknown thread", () => {
+		const board: RuntimeBoardData = {
+			...emptyBoard(),
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [makeCard("task-1", "ghost-thread")] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+		};
+		const result = normalizeBoardThreads(board);
+		expect(allCards(result)[0]?.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+	});
+});
+
+describe("addBoardThread", () => {
+	it("appends a sprint lane with the next order", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		const { board: nextBoard, thread } = addBoardThread(
+			board,
+			{ name: "Sprint 2", color: "#4C9AFF" },
+			() => "sprint-x",
+		);
+		expect(thread).toMatchObject({ id: "sprint-x", name: "Sprint 2", role: "sprint", order: 2 });
+		expect(nextBoard.threads).toHaveLength(3);
+	});
+
+	it("rejects an empty name", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => addBoardThread(board, { name: "   ", color: "#4C9AFF" })).toThrow(/name is required/i);
+	});
+
+	it("rejects a duplicate explicit id", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() =>
+			addBoardThread(board, { name: "Dupe", color: "#4C9AFF", threadId: DEFAULT_SPRINT_THREAD_ID }),
+		).toThrow(/already exists/i);
+	});
+});
+
+describe("renameBoardThread", () => {
+	it("renames a thread", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		const renamed = renameBoardThread(board, DEFAULT_SPRINT_THREAD_ID, "Backlog Lane");
+		expect(renamed.threads.find((thread) => thread.id === DEFAULT_SPRINT_THREAD_ID)?.name).toBe("Backlog Lane");
+	});
+
+	it("throws for an unknown thread", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => renameBoardThread(board, "nope", "X")).toThrow(/not found/i);
+	});
+});
+
+describe("removeBoardThread", () => {
+	it("removes an empty sprint lane", () => {
+		const board = addBoardThread(normalizeBoardThreads(emptyBoard()), {
+			name: "Sprint 2",
+			color: "#4C9AFF",
+			threadId: "sprint-2",
+		}).board;
+		const result = removeBoardThread(board, "sprint-2");
+		expect(result.threads.some((thread) => thread.id === "sprint-2")).toBe(false);
+	});
+
+	it("rejects removing the review/merge lane", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => removeBoardThread(board, REVIEW_MERGE_THREAD_ID)).toThrow(/cannot be removed/i);
+	});
+
+	it("rejects removing a non-empty lane", () => {
+		const created = addTaskToColumn(
+			normalizeBoardThreads(emptyBoard()),
+			"backlog",
+			{ prompt: "Task", baseRef: "main" },
+			() => "aaaaa111",
+		);
+		expect(() => removeBoardThread(created.board, DEFAULT_SPRINT_THREAD_ID)).toThrow(/still has/i);
+	});
+
+	it("throws for an unknown thread", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => removeBoardThread(board, "ghost")).toThrow(/not found/i);
+	});
+});
+
+describe("setCardThreadId", () => {
+	it("moves a card to another known thread", () => {
+		const board = addBoardThread(normalizeBoardThreads(emptyBoard()), {
+			name: "Sprint 2",
+			color: "#4C9AFF",
+			threadId: "sprint-2",
+		}).board;
+		const created = addTaskToColumn(board, "backlog", { prompt: "Task", baseRef: "main" }, () => "aaaaa111");
+		expect(created.task.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+
+		const result = setCardThreadId(created.board, "aaaaa", "sprint-2");
+		expect(allCards(result).find((card) => card.id === "aaaaa")?.threadId).toBe("sprint-2");
+	});
+
+	it("rejects an unknown thread", () => {
+		const created = addTaskToColumn(
+			normalizeBoardThreads(emptyBoard()),
+			"backlog",
+			{ prompt: "Task", baseRef: "main" },
+			() => "aaaaa111",
+		);
+		expect(() => setCardThreadId(created.board, "aaaaa", "ghost")).toThrow(/not found/i);
+	});
+
+	it("rejects an unknown task", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => setCardThreadId(board, "missing", DEFAULT_SPRINT_THREAD_ID)).toThrow(/not found/i);
+	});
+});
+
+describe("addTaskToColumn — threadId", () => {
+	it("defaults new cards to the sprint lane", () => {
+		const created = addTaskToColumn(
+			normalizeBoardThreads(emptyBoard()),
+			"backlog",
+			{ prompt: "Task", baseRef: "main" },
+			() => "aaaaa111",
+		);
+		expect(created.task.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+	});
+
+	it("honors an explicit threadId", () => {
+		const board = addBoardThread(normalizeBoardThreads(emptyBoard()), {
+			name: "Sprint 2",
+			color: "#4C9AFF",
+			threadId: "sprint-2",
+		}).board;
+		const created = addTaskToColumn(
+			board,
+			"backlog",
+			{ prompt: "Task", baseRef: "main", threadId: "sprint-2" },
+			() => "aaaaa111",
+		);
+		expect(created.task.threadId).toBe("sprint-2");
+	});
+});

@@ -1,3 +1,5 @@
+import { normalizeBoardThreads } from "@runtime-task-state";
+
 import type { BoardColumn, BoardColumnId, BoardData } from "@/types";
 
 const columnOrder: Array<{ id: BoardColumnId; title: string }> = [
@@ -16,8 +18,9 @@ function createEmptyColumn(id: BoardColumnId, title: string): BoardColumn {
 }
 
 export function createInitialBoardData(): BoardData {
-	return {
+	return normalizeBoardThreads({
 		columns: columnOrder.map((column) => createEmptyColumn(column.id, column.title)),
 		dependencies: [],
-	};
+		threads: [],
+	});
 }
