@@ -221,6 +221,13 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 		setState("connecting");
 		try {
 			socket = new WebSocket(buildLiveSocketUrl(options.workspaceId));
+			// Vertex Live sends its frames as BINARY WebSocket frames. Without this,
+			// the browser delivers each as a Blob and `String(data)` becomes
+			// "[object Blob]", so every server frame (including setupComplete) fails to
+			// parse and the session hangs on "connecting". ArrayBuffer lets us decode
+			// synchronously in onmessage below. (Node's `ws` masked this — it always
+			// hands back a Buffer whose toString() decodes cleanly.)
+			socket.binaryType = "arraybuffer";
 		} catch (error) {
 			errorListeners.emit(error instanceof Error ? error.message : String(error));
 			scheduleReconnect();
@@ -238,7 +245,15 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 			);
 		};
 		socket.onmessage = (messageEvent) => {
-			handleServerFrame(String(messageEvent.data));
+			const data: unknown = messageEvent.data;
+			if (typeof data === "string") {
+				handleServerFrame(data);
+			} else if (data instanceof ArrayBuffer) {
+				handleServerFrame(new TextDecoder().decode(data));
+			} else if (data instanceof Blob) {
+				// Defensive: only reached if binaryType somehow isn't "arraybuffer".
+				void data.text().then(handleServerFrame);
+			}
 		};
 		socket.onerror = () => {
 			errorListeners.emit("Jarvis Live connection error.");
