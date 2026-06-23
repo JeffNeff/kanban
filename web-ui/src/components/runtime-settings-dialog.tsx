@@ -93,7 +93,7 @@ const GIT_PROMPT_VARIANT_OPTIONS: Array<{ value: TaskGitAction; label: string }>
 	{ value: "pr", label: "Make PR" },
 ];
 
-export type RuntimeSettingsSection = "shortcuts";
+export type RuntimeSettingsSection = "shortcuts" | "voice";
 
 const SETTINGS_AGENT_ORDER: readonly RuntimeAgentId[] = ["cline", "claude", "codex", "droid", "kiro"];
 
@@ -565,11 +565,18 @@ export function RuntimeSettingsDialog({
 	useWindowEvent("focus", open ? refreshNotificationPermission : null);
 
 	useEffect(() => {
-		if (!open || initialSection !== "shortcuts") {
+		if (!open || !initialSection) {
 			return;
 		}
 		const timeout = window.setTimeout(() => {
-			shortcutsSectionRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+			if (initialSection === "shortcuts") {
+				shortcutsSectionRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+				return;
+			}
+			setActiveSection(initialSection);
+			bodyRef.current
+				?.querySelector(`[data-settings-section="${initialSection}"]`)
+				?.scrollIntoView({ block: "start", behavior: "smooth" });
 		}, 500);
 		return () => {
 			window.clearTimeout(timeout);

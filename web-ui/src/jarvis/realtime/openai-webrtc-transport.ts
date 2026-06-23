@@ -332,6 +332,17 @@ export function createOpenAiWebrtcTransport(options: JarvisRealtimeTransportOpti
 		requestResponse: () => {
 			sendEvent({ type: "response.create" });
 		},
+		speakProactive: (text: string) => {
+			sendEvent({
+				type: "conversation.item.create",
+				item: {
+					type: "message",
+					role: "user",
+					content: [{ type: "input_text", text }],
+				},
+			});
+			sendEvent({ type: "response.create" });
+		},
 		setMicrophoneMuted: (muted: boolean) => {
 			if (!microphoneStream) {
 				return;

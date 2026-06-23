@@ -43,6 +43,7 @@ import { useDocumentVisibility } from "@/hooks/use-document-visibility";
 import { useFeaturebaseFeedbackWidget } from "@/hooks/use-featurebase-feedback-widget";
 import { useGitActions } from "@/hooks/use-git-actions";
 import { useHomeSidebarAgentPanel } from "@/hooks/use-home-sidebar-agent-panel";
+import { useJarvisPanel } from "@/hooks/use-jarvis-panel";
 import { useKanbanAccessGate } from "@/hooks/use-kanban-access-gate";
 import { useOpenWorkspace } from "@/hooks/use-open-workspace";
 import { parseRemovedProjectPathFromStreamError, useProjectNavigation } from "@/hooks/use-project-navigation";
@@ -66,6 +67,7 @@ import { useTerminalConnectionReady } from "@/runtime/use-terminal-connection-re
 import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
 import { saveWorkspaceState } from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
+import { LocalStorageKey } from "@/storage/local-storage-store";
 import {
 	getTaskWorkspaceInfo,
 	getTaskWorkspaceSnapshot,
@@ -74,6 +76,7 @@ import {
 } from "@/stores/workspace-metadata-store";
 import { useTerminalThemeColors } from "@/terminal/theme-colors";
 import type { BoardData } from "@/types";
+import { useBooleanLocalStorageValue } from "@/utils/react-use";
 
 // How many failed reconnect attempts to ride out behind the non-blocking
 // "Reconnecting" banner before falling back to the full-screen dead end. The
@@ -91,6 +94,7 @@ export default function App(): ReactElement {
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
+	const [isJarvisEnabled, setIsJarvisEnabled] = useBooleanLocalStorageValue(LocalStorageKey.JarvisEnabled, false);
 	const [pendingTaskStartAfterEditId, setPendingTaskStartAfterEditId] = useState<string | null>(null);
 	const taskEditorResetRef = useRef<() => void>(() => {});
 	const lastStreamErrorRef = useRef<string | null>(null);
@@ -548,6 +552,15 @@ export default function App(): ReactElement {
 		setSettingsInitialSection(section ?? null);
 		setIsSettingsOpen(true);
 	}, []);
+	const handleToggleJarvis = useCallback(() => {
+		setIsJarvisEnabled((current) => !current);
+	}, [setIsJarvisEnabled]);
+	const handleDisableJarvis = useCallback(() => {
+		setIsJarvisEnabled(false);
+	}, [setIsJarvisEnabled]);
+	const handleOpenJarvisSettings = useCallback(() => {
+		handleOpenSettings("voice");
+	}, [handleOpenSettings]);
 	const handleToggleGitHistory = useCallback(() => {
 		if (hasNoProjects) {
 			return;
@@ -616,6 +629,24 @@ export default function App(): ReactElement {
 		setSelectedTaskId,
 	});
 
+	const jarvisPanel = useJarvisPanel({
+		enabled: isJarvisEnabled,
+		onDisable: handleDisableJarvis,
+		onOpenSettings: handleOpenJarvisSettings,
+		runtimeConfig: runtimeProjectConfig,
+		workspaceId: currentProjectId,
+		board,
+		setBoard,
+		sessions,
+		latestTaskReadyForReview,
+		defaultTaskBranchRef,
+		onStartTask: handleStartTaskFromBoard,
+		onMarkTaskDone: handleMoveReviewCardToTrash,
+		onLinkTasks: handleCreateDependency,
+		onUnlinkTasks: handleDeleteDependency,
+		onSendAgentMessage: sendTaskChatMessage,
+	});
+
 	useAppHotkeys({
 		selectedCard,
 		isDetailTerminalOpen,
@@ -631,6 +662,7 @@ export default function App(): ReactElement {
 		handleToggleGitHistory,
 		handleCloseGitHistory,
 		onStartAllTasks: handleStartAllBacklogTasksFromBoard,
+		onToggleJarvis: handleToggleJarvis,
 	});
 
 	useEffect(() => {
@@ -869,6 +901,8 @@ export default function App(): ReactElement {
 						}
 						isTerminalOpen={selectedCard ? isDetailTerminalOpen : showHomeBottomTerminal}
 						isTerminalLoading={selectedCard ? isDetailTerminalStarting : isHomeTerminalStarting}
+						onToggleJarvis={handleToggleJarvis}
+						isJarvisEnabled={isJarvisEnabled}
 						onOpenSettings={handleOpenSettings}
 						showDebugButton={debugModeEnabled}
 						onOpenDebugDialog={debugModeEnabled ? handleOpenDebugDialog : undefined}
@@ -1165,6 +1199,8 @@ export default function App(): ReactElement {
 				/>
 
 				<UpdateNotificationController />
+
+				{jarvisPanel}
 
 				<AlertDialog
 					open={gitActionError !== null}

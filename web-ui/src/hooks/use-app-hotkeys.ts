@@ -21,6 +21,7 @@ interface UseAppHotkeysInput {
 	handleToggleGitHistory: () => void;
 	handleCloseGitHistory: () => void;
 	onStartAllTasks: () => void;
+	onToggleJarvis: () => void;
 }
 
 export function useAppHotkeys({
@@ -38,6 +39,7 @@ export function useAppHotkeys({
 	handleToggleGitHistory,
 	handleCloseGitHistory,
 	onStartAllTasks,
+	onToggleJarvis,
 }: UseAppHotkeysInput): void {
 	useHotkeys(
 		"mod+j",
@@ -130,6 +132,19 @@ export function useAppHotkeys({
 			preventDefault: true,
 		},
 		[handleOpenSettings],
+	);
+
+	useHotkeys(
+		"mod+shift+j",
+		() => {
+			onToggleJarvis();
+		},
+		{
+			enableOnFormTags: true,
+			enableOnContentEditable: true,
+			preventDefault: true,
+		},
+		[onToggleJarvis],
 	);
 
 	useHotkeys(

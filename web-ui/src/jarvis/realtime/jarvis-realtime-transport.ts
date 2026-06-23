@@ -92,6 +92,12 @@ export interface JarvisRealtimeTransport {
 	injectContextItem: (text: string, options?: { requestResponse?: boolean }) => void;
 	/** Ask the model to produce its next spoken response now. */
 	requestResponse: () => void;
+	/**
+	 * Make Jarvis speak a short proactive announcement out loud (board narration
+	 * such as "task X is ready for review"). The text is an instruction to the
+	 * model, not user speech; the proactive-narration hook decides when to call it.
+	 */
+	speakProactive: (text: string) => void;
 	/** Mute/unmute the local mic without dropping the session (privacy kill switch). */
 	setMicrophoneMuted: (muted: boolean) => void;
 	onToolCall: (handler: (call: JarvisRealtimeToolCall) => void) => JarvisUnsubscribe;

@@ -285,6 +285,11 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 			// Gemini Live resumes on its own after a tool response, so an explicit
 			// "respond now" trigger is unnecessary for this provider.
 		},
+		speakProactive: (text: string) => {
+			// A completed client turn prompts Gemini Live to respond immediately, so
+			// the proactive narration is spoken without waiting for the user.
+			sendRaw(buildClientTextTurnMessage(text, true));
+		},
 		setMicrophoneMuted: (muted: boolean) => {
 			micMuted = muted;
 			microphone?.setMuted(muted);

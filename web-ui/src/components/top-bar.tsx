@@ -10,6 +10,8 @@ import {
 	Command,
 	GitBranch,
 	Menu,
+	Mic,
+	MicOff,
 	Play,
 	Plus,
 	Settings,
@@ -26,6 +28,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-is-mobile";
@@ -295,6 +298,8 @@ export function TopBar({
 	onToggleTerminal,
 	isTerminalOpen,
 	isTerminalLoading,
+	onToggleJarvis,
+	isJarvisEnabled,
 	onToggleGitHistory,
 	isGitHistoryOpen,
 	onOpenSettings,
@@ -330,6 +335,8 @@ export function TopBar({
 	onToggleTerminal?: () => void;
 	isTerminalOpen?: boolean;
 	isTerminalLoading?: boolean;
+	onToggleJarvis?: () => void;
+	isJarvisEnabled?: boolean;
 	onToggleGitHistory?: () => void;
 	isGitHistoryOpen?: boolean;
 	onOpenSettings?: (section?: SettingsSection) => void;
@@ -631,6 +638,27 @@ export function TopBar({
 									/>
 								</Tooltip>
 							) : null}
+							{onToggleJarvis ? (
+								<Tooltip
+									side="bottom"
+									content={
+										<span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+											<span>{isJarvisEnabled ? "Turn off Jarvis" : "Talk to Jarvis"}</span>
+											<Kbd>{isMacPlatform ? "⌘" : "Ctrl"}⇧J</Kbd>
+										</span>
+									}
+								>
+									<Button
+										variant={isJarvisEnabled ? "primary" : "ghost"}
+										size="sm"
+										icon={isJarvisEnabled ? <Mic size={16} /> : <MicOff size={16} />}
+										onClick={onToggleJarvis}
+										aria-label={isJarvisEnabled ? "Turn off Jarvis voice" : "Turn on Jarvis voice"}
+										aria-pressed={isJarvisEnabled}
+										className="ml-0.5"
+									/>
+								</Tooltip>
+							) : null}
 							{showDebugButton && onOpenDebugDialog ? (
 								<Button
 									variant="ghost"
@@ -667,6 +695,17 @@ export function TopBar({
 									onClick={onToggleTerminal}
 									disabled={Boolean(isTerminalLoading)}
 									aria-label={isTerminalOpen ? "Close terminal" : "Open terminal"}
+									className={MOBILE_TOUCH_TARGET}
+								/>
+							) : null}
+							{onToggleJarvis ? (
+								<Button
+									variant={isJarvisEnabled ? "primary" : "ghost"}
+									size="sm"
+									icon={isJarvisEnabled ? <Mic size={16} /> : <MicOff size={16} />}
+									onClick={onToggleJarvis}
+									aria-label={isJarvisEnabled ? "Turn off Jarvis voice" : "Turn on Jarvis voice"}
+									aria-pressed={isJarvisEnabled}
 									className={MOBILE_TOUCH_TARGET}
 								/>
 							) : null}
