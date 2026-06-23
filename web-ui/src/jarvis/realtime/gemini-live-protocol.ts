@@ -105,8 +105,12 @@ export function buildClientTextTurnMessage(text: string, turnComplete: boolean):
 export function buildToolResponseMessage(results: JarvisRealtimeToolResult[]): string {
 	return JSON.stringify({
 		toolResponse: {
+			// Do NOT send `id` here. Vertex's Live FunctionResponse has no `id` field
+			// and rejects the entire frame with close 1007 ("Unknown name 'id' ...
+			// Cannot find field"), which tore the session down right after every tool
+			// call (the widget showed "Reconnecting…"). Vertex correlates responses to
+			// calls by name + turn order, so name + response is sufficient.
 			functionResponses: results.map((result) => ({
-				id: result.id,
 				name: result.name,
 				response: result.response,
 			})),
