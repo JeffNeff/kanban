@@ -171,7 +171,14 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		},
 		mintJarvisRealtimeToken: async (workspaceScope) => {
 			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
-			const result = await jarvisRealtimeService.mintRealtimeToken({
+			// describeRealtimeSession returns the browser-safe descriptor: for the
+			// primary gemini-live provider it does NOT mint a Vertex token (the Live
+			// proxy is the single minter, so the browser mint here would otherwise
+			// be a wasted OAuth round-trip and double the per-workspace rate-limit
+			// pressure). The secondary openai-realtime provider still mints and
+			// returns its short-lived ephemeral `client_secret` for the
+			// browser-direct WebRTC handshake.
+			const result = await jarvisRealtimeService.describeRealtimeSession({
 				workspaceId: workspaceScope.workspaceId,
 				config: {
 					jarvisEnabled: scopedRuntimeConfig.jarvisEnabled,
@@ -180,8 +187,6 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 					voice: scopedRuntimeConfig.jarvisVoice,
 				},
 			});
-			// The access token is consumed only by the backend Live proxy. Strip it
-			// here and return just the non-secret session descriptor to the browser.
 			if (!result.ok) {
 				return {
 					ok: false,
@@ -197,12 +202,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				model: result.model,
 				voice: result.voice,
 				expiresAt: result.expiresAt,
-				// Only the secondary openai-realtime provider returns a browser-usable
-				// secret: its `client_secret` is a short-lived ephemeral token DESIGNED
-				// for a browser-direct WebRTC handshake. The primary gemini-live path
-				// keeps its broadly-scoped Vertex token server-side (consumed by the
-				// Live proxy) and never returns it here.
-				clientSecret: result.provider === "openai-realtime" ? result.token : null,
+				clientSecret: result.clientSecret,
 			};
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {

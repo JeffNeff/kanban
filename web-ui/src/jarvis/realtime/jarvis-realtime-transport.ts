@@ -10,8 +10,20 @@
 // rest of Jarvis needs: tool calls, connection state, audio levels, transcripts.
 import type { RuntimeJarvisRealtimeProvider } from "@/runtime/types";
 
-/** Lifecycle of a realtime connection, as a small state machine. */
-export type JarvisRealtimeConnectionState = "idle" | "connecting" | "connected" | "reconnecting" | "closed" | "error";
+/**
+ * Lifecycle of a realtime connection, as a small state machine. `failed` is the
+ * TERMINAL state: the transport has stopped retrying (reconnect cap exceeded or a
+ * fatal close code) and will not recover on its own — the UI must offer a manual
+ * retry/reload rather than imply an in-progress reconnect.
+ */
+export type JarvisRealtimeConnectionState =
+	| "idle"
+	| "connecting"
+	| "connected"
+	| "reconnecting"
+	| "closed"
+	| "error"
+	| "failed";
 
 /** A function-tool call emitted by the realtime model. */
 export interface JarvisRealtimeToolCall {

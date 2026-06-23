@@ -30,6 +30,38 @@ import type {
 const LIVE_WS_PATH = "/api/jarvis/live";
 const RECONNECT_BASE_DELAY_MS = 500;
 const RECONNECT_MAX_DELAY_MS = 5_000;
+// Cap transient reconnects so an unrecoverable failure becomes a terminal state
+// the user can act on, instead of an endless "Reconnecting…" with the mic still
+// streaming to a paid API.
+const MAX_RECONNECT_ATTEMPTS = 6;
+// A fatal close code (protocol/server error) gets at most this many retries
+// before going terminal — a single retry covers a one-off blip without storming.
+const MAX_FATAL_RETRIES = 1;
+
+const TERMINAL_RECONNECT_MESSAGE = "Jarvis couldn't reconnect — reload to try again.";
+
+/**
+ * Classify a WebSocket close code. Normal/expected closes (the ~10-min Live cap
+ * goAway is 1000/1001; 1005/1006 are clean-no-status / abnormal network drops)
+ * are transient and earn a bounded resume reconnect. Protocol, policy, and
+ * server/application errors are unrecoverable for this session and fail fast.
+ */
+function isFatalCloseCode(code: number): boolean {
+	if (code === 1002 || code === 1003 || code === 1007 || code === 1008 || code === 1010 || code === 1011) {
+		return true;
+	}
+	// Application-specific codes (Vertex/proxy signal session-fatal conditions here).
+	return code >= 4000 && code <= 4999;
+}
+
+/** Build the terminal message for a fatal close, preferring the relayed reason. */
+function describeFatalClose(code: number, reason: string): string {
+	const trimmed = reason.trim();
+	if (trimmed) {
+		return `Jarvis stopped: ${trimmed}. Reload to try again.`;
+	}
+	return `Jarvis hit a connection error (code ${code}) and can't continue. Reload to try again.`;
+}
 
 function buildLiveSocketUrl(workspaceId: string | null): string {
 	const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -50,8 +82,13 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 	let socket: WebSocket | null = null;
 	let microphone: JarvisMicrophoneCapture | null = null;
 	let playback: JarvisAudioPlayback | null = null;
+	let playbackUnavailable = false;
 	let reconnectTimer: number | null = null;
 	let reconnectAttempt = 0;
+	let fatalRetryCount = 0;
+	// Terminal: a fatal close or the reconnect cap stopped retries for good. Guards
+	// every reconnect path so nothing re-arms the socket once we've given up.
+	let terminated = false;
 	let setupAcknowledged = false;
 	let disposed = false;
 	let micMuted = false;
@@ -73,14 +110,25 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 		}
 	};
 
-	const ensurePlayback = (): JarvisAudioPlayback => {
+	const ensurePlayback = (): JarvisAudioPlayback | null => {
+		if (playbackUnavailable) {
+			return null;
+		}
 		if (!playback) {
-			playback = createJarvisAudioPlayback({
-				onLevel: (level) => {
-					outputLevel = level;
-					emitLevels();
-				},
-			});
+			try {
+				playback = createJarvisAudioPlayback({
+					onLevel: (level) => {
+						outputLevel = level;
+						emitLevels();
+					},
+				});
+			} catch {
+				// No usable audio output sink (e.g. a headless/output-less host):
+				// degrade to transcript-only rather than tearing the session down.
+				// Transcript deltas keep flowing through handleServerFrame below.
+				playbackUnavailable = true;
+				return null;
+			}
 		}
 		return playback;
 	};
@@ -104,23 +152,52 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 		microphone.setMuted(micMuted);
 	};
 
+	// Capture lifecycle relative to the socket. While the socket is down we suspend
+	// outbound capture (no audio is produced for a dead socket); a fresh
+	// setupComplete resumes it to the user's mute choice. A terminal failure stops
+	// capture entirely so the mic device is released.
+	const suspendCapture = () => {
+		setupAcknowledged = false;
+		microphone?.setMuted(true);
+	};
+
+	const resumeCapture = () => {
+		microphone?.setMuted(micMuted);
+	};
+
+	const stopMicrophone = () => {
+		const mic = microphone;
+		microphone = null;
+		inputLevel = 0;
+		void mic?.stop();
+	};
+
 	const handleServerFrame = (frameText: string) => {
 		for (const event of parseGeminiLiveServerMessage(frameText)) {
 			switch (event.kind) {
 				case "setupComplete": {
+					// A clean (re)connect: reset both retry budgets and resume capture.
 					reconnectAttempt = 0;
+					fatalRetryCount = 0;
 					setupAcknowledged = true;
 					setState("connected");
-					void ensureMicrophone().catch((error) => {
-						errorListeners.emit(error instanceof Error ? error.message : String(error));
-					});
+					void ensureMicrophone()
+						.then(resumeCapture)
+						.catch((error) => {
+							errorListeners.emit(error instanceof Error ? error.message : String(error));
+						});
 					if (options.initialContext) {
 						sendRaw(buildClientTextTurnMessage(options.initialContext, false));
 					}
 					break;
 				}
 				case "audio": {
-					ensurePlayback().enqueue(decodeBase64Pcm16(event.pcm16Base64));
+					try {
+						ensurePlayback()?.enqueue(decodeBase64Pcm16(event.pcm16Base64));
+					} catch {
+						// A transient playback error must not drop the rest of the frame
+						// stream (transcripts, tool calls); skip just this chunk.
+					}
 					break;
 				}
 				case "inputTranscript": {
@@ -188,11 +265,33 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 			}
 			socket = null;
 		}
-		setupAcknowledged = false;
+		suspendCapture();
+	};
+
+	// Terminal failure: stop retrying for good, release the mic, and surface an
+	// actionable message + the `failed` state so the UI offers a manual retry/reload
+	// instead of an endless reconnect that keeps streaming audio to a paid API.
+	const failTerminal = (message: string) => {
+		if (terminated) {
+			return;
+		}
+		terminated = true;
+		clearReconnectTimer();
+		cleanupSocket();
+		stopMicrophone();
+		playback?.interrupt();
+		outputLevel = 0;
+		emitLevels();
+		errorListeners.emit(message);
+		setState("failed");
 	};
 
 	const scheduleReconnect = () => {
-		if (disposed || reconnectTimer !== null) {
+		if (disposed || terminated || reconnectTimer !== null) {
+			return;
+		}
+		if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+			failTerminal(TERMINAL_RECONNECT_MESSAGE);
 			return;
 		}
 		const delay = Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt);
@@ -205,7 +304,7 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 	};
 
 	const reconnect = () => {
-		if (disposed) {
+		if (disposed || terminated) {
 			return;
 		}
 		cleanupSocket();
@@ -213,7 +312,7 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 	};
 
 	const openSocket = () => {
-		if (disposed) {
+		if (disposed || terminated) {
 			return;
 		}
 		clearReconnectTimer();
@@ -256,11 +355,25 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 			}
 		};
 		socket.onerror = () => {
-			errorListeners.emit("Jarvis Live connection error.");
+			// A socket error is always followed by `onclose`; let that handler do the
+			// close-code classification (with the proxy-relayed code/reason) and decide
+			// resume-vs-terminal. Emitting a generic error here would surface alarming
+			// text during an otherwise-benign transparent reconnect.
 		};
-		socket.onclose = () => {
-			if (disposed) {
+		socket.onclose = (event) => {
+			if (disposed || terminated) {
 				return;
+			}
+			// Socket is down: suspend capture until a fresh setup resumes it.
+			suspendCapture();
+			if (isFatalCloseCode(event.code)) {
+				// Protocol/server error: allow a single retry for a one-off blip, then
+				// go terminal rather than storming an unrecoverable session.
+				if (fatalRetryCount >= MAX_FATAL_RETRIES) {
+					failTerminal(describeFatalClose(event.code, event.reason));
+					return;
+				}
+				fatalRetryCount += 1;
 			}
 			scheduleReconnect();
 		};
@@ -268,7 +381,13 @@ export function createGeminiLiveTransport(options: JarvisRealtimeTransportOption
 
 	return {
 		connect: async () => {
+			// Fresh session: clear the terminal/retry budgets so a reused instance
+			// reconnects cleanly (the session layer normally builds a new transport).
 			disposed = false;
+			terminated = false;
+			reconnectAttempt = 0;
+			fatalRetryCount = 0;
+			playbackUnavailable = false;
 			openSocket();
 		},
 		disconnect: async () => {

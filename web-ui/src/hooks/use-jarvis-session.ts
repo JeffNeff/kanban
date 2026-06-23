@@ -15,6 +15,7 @@
 import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { showAppToast } from "@/components/app-toaster";
+import { evaluateJarvisCostGuard } from "@/hooks/jarvis-cost-guard";
 import { createJarvisRealtimeTransport } from "@/jarvis/realtime/create-jarvis-transport";
 import type {
 	JarvisRealtimeAudioLevels,
@@ -87,6 +88,17 @@ const OUT_LEVEL_THRESHOLD = 0.04;
 const SPEAK_IDLE_MS = 700;
 const PHASE_TICK_MS = 90;
 
+// Cost guards. Disconnect after this much silence (no user AND no Jarvis speech),
+// and cap any single session regardless of activity, so the mic never streams
+// indefinitely to a paid realtime API. The user can resume from the paused state.
+const IDLE_DISCONNECT_MS = 5 * 60_000;
+const MAX_SESSION_MS = 60 * 60_000;
+const COST_GUARD_TICK_MS = 15_000;
+
+const IDLE_PAUSED_MESSAGE = "Jarvis paused due to inactivity.";
+const MAX_SESSION_PAUSED_MESSAGE = "Jarvis reached its session time limit and paused.";
+const TERMINAL_FAILURE_MESSAGE = "Jarvis couldn't reconnect — reload to try again.";
+
 const NO_LEVELS: JarvisRealtimeAudioLevels = { input: 0, output: 0 };
 
 export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessionController {
@@ -129,6 +141,13 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 	const transportRef = useRef<JarvisRealtimeTransport | null>(null);
 	const micDeniedRef = useRef(false);
 	const effectiveMicMutedRef = useRef(false);
+	// Anchored at the first connect and held across transparent reconnects so the
+	// max-session cap measures the whole session, not each ~10-min Live segment.
+	const sessionStartedAtRef = useRef(0);
+	// Latched once a cost guard fires so its async teardown can't double-trigger.
+	const costStoppedRef = useRef(false);
+	// Mirror of the last transport error so a terminal `failed` toast can quote it.
+	const latestErrorRef = useRef<string | null>(null);
 
 	const emitLevels = useCallback((next: JarvisRealtimeAudioLevels) => {
 		for (const listener of levelListenersRef.current) {
@@ -149,7 +168,7 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 			return "error";
 		}
 		const state = connectionStateRef.current;
-		if (state === "error") {
+		if (state === "error" || state === "failed") {
 			return "error";
 		}
 		if (state === "connecting" || state === "reconnecting") {
@@ -187,6 +206,30 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 		[syncPhase],
 	);
 
+	// Cost guard: tear the live session down with a clear paused message. Stopping
+	// the transport ends mic capture so audio is no longer streamed to the paid
+	// realtime API; the user resumes from the paused state via `retry`.
+	const stopForCost = useCallback(
+		async (message: string) => {
+			if (costStoppedRef.current) {
+				return;
+			}
+			costStoppedRef.current = true;
+			const activeTransport = transportRef.current;
+			transportRef.current = null;
+			setTransport(null);
+			await activeTransport?.disconnect().catch(() => undefined);
+			levelsRef.current = NO_LEVELS;
+			emitLevels(NO_LEVELS);
+			thinkingRef.current = false;
+			latestErrorRef.current = message;
+			setErrorMessage(message);
+			markConnectionState("error");
+			showAppToast({ intent: "warning", message, timeout: 7000 }, "jarvis-cost-paused");
+		},
+		[emitLevels, markConnectionState],
+	);
+
 	// Apply mic-mute / pause to the outbound audio without dropping the session.
 	useEffect(() => {
 		const effective = micMuted || paused;
@@ -209,6 +252,33 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 		};
 	}, [connectionState, emitLevels, syncPhase]);
 
+	// Cost guards: while connected, auto-disconnect after a long idle gap (no user
+	// AND no Jarvis speech) or once the session exceeds its hard cap.
+	useEffect(() => {
+		if (connectionState !== "connected") {
+			return;
+		}
+		const timer = window.setInterval(() => {
+			const now = Date.now();
+			const action = evaluateJarvisCostGuard({
+				now,
+				sessionStartedAt: sessionStartedAtRef.current || now,
+				lastUserActivityAt: lastUserActivityAtRef.current,
+				lastJarvisActivityAt: lastJarvisActivityAtRef.current,
+				idleMs: IDLE_DISCONNECT_MS,
+				maxSessionMs: MAX_SESSION_MS,
+			});
+			if (action === null) {
+				return;
+			}
+			window.clearInterval(timer);
+			void stopForCost(action === "max-session" ? MAX_SESSION_PAUSED_MESSAGE : IDLE_PAUSED_MESSAGE);
+		}, COST_GUARD_TICK_MS);
+		return () => {
+			window.clearInterval(timer);
+		};
+	}, [connectionState, stopForCost]);
+
 	// ── Connect / disconnect lifecycle ──────────────────────────────────────────
 	useEffect(() => {
 		if (!active) {
@@ -221,6 +291,15 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 		// The Gemini transport reconnects across its session cap; only celebrate the
 		// first successful connect so the toast doesn't re-fire on seamless reconnects.
 		let announcedConnected = false;
+		// Counts "reconnecting" emissions since the last successful connect so a
+		// single benign session refresh stays quiet (toast only on the 2nd+ attempt).
+		let reconnectAttempts = 0;
+
+		// Anchor the session clock (held across transparent reconnects) and clear any
+		// prior cost-pause / error latch for this fresh lifecycle.
+		sessionStartedAtRef.current = Date.now();
+		costStoppedRef.current = false;
+		latestErrorRef.current = null;
 
 		const teardownPartial = async () => {
 			for (const unsubscribe of unsubscribers) {
@@ -313,6 +392,10 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 			unsubscribers.push(
 				createdTransport.onStateChange((state) => {
 					if (state === "connected") {
+						reconnectAttempts = 0;
+						// A successful (re)connect clears any stale error from the prior drop.
+						latestErrorRef.current = null;
+						setErrorMessage(null);
 						if (!announcedConnected) {
 							announcedConnected = true;
 							showAppToast(
@@ -321,10 +404,18 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 							);
 						}
 					} else if (state === "reconnecting") {
-						showAppToast(
-							{ intent: "warning", message: "Reconnecting to Jarvis…", timeout: 4000 },
-							"jarvis-reconnecting",
-						);
+						reconnectAttempts += 1;
+						// The ~10-min Live cap triggers one transparent refresh; don't nag
+						// for that. Only surface the toast once a retry actually repeats.
+						if (reconnectAttempts >= 2) {
+							showAppToast(
+								{ intent: "warning", message: "Reconnecting to Jarvis…", timeout: 4000 },
+								"jarvis-reconnecting",
+							);
+						}
+					} else if (state === "failed") {
+						const message = latestErrorRef.current ?? TERMINAL_FAILURE_MESSAGE;
+						showAppToast({ intent: "danger", message, timeout: 8000 }, "jarvis-failed");
 					}
 					markConnectionState(state);
 				}),
@@ -364,6 +455,7 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 					void dispatcher.dispatch(call, toolContextRef.current).catch(() => undefined);
 				}),
 				createdTransport.onError((message) => {
+					latestErrorRef.current = message;
 					setErrorMessage(message);
 				}),
 				() => {
@@ -390,6 +482,7 @@ export function useJarvisSession(options: UseJarvisSessionOptions): JarvisSessio
 			thinkingRef.current = false;
 			lastUserActivityAtRef.current = 0;
 			lastJarvisActivityAtRef.current = 0;
+			sessionStartedAtRef.current = 0;
 			markConnectionState("idle");
 			void teardownPartial();
 		};

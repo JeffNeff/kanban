@@ -50,6 +50,14 @@ export type JarvisRealtimeMintResult =
 	| (JarvisRealtimeMintBase & { ok: true; token: string; expiresAt: number | null })
 	| (JarvisRealtimeMintBase & { ok: false; error: string });
 
+// Browser-facing session descriptor. For gemini-live this is pure non-secret
+// metadata (the backend Live proxy is the SINGLE minter of the Vertex token, so
+// the browser never mints one). For openai-realtime it carries the ephemeral
+// `client_secret` the browser-direct WebRTC handshake needs.
+export type JarvisRealtimeDescribeResult =
+	| (JarvisRealtimeMintBase & { ok: true; clientSecret: string | null; expiresAt: number | null })
+	| (JarvisRealtimeMintBase & { ok: false; error: string });
+
 export interface JarvisVertexAccessToken {
 	token: string;
 	expiresAt: number | null;
@@ -72,7 +80,18 @@ export interface CreateJarvisRealtimeServiceOptions {
 }
 
 export interface JarvisRealtimeService {
+	/**
+	 * Mint a provider access token. For gemini-live this is the broadly-scoped
+	 * Vertex OAuth token consumed ONLY by the backend Live proxy; for
+	 * openai-realtime it is the ephemeral client secret. Rate-limited per call.
+	 */
 	mintRealtimeToken(request: JarvisRealtimeMintRequest): Promise<JarvisRealtimeMintResult>;
+	/**
+	 * Describe a session for the browser. gemini-live returns non-secret metadata
+	 * WITHOUT minting (the proxy is the single minter), halving rate-limit
+	 * pressure; openai-realtime mints and returns the ephemeral client secret.
+	 */
+	describeRealtimeSession(request: JarvisRealtimeMintRequest): Promise<JarvisRealtimeDescribeResult>;
 	resetRateLimit(workspaceId?: string): void;
 }
 
@@ -194,28 +213,65 @@ export function createJarvisRealtimeService(options: CreateJarvisRealtimeService
 		};
 	};
 
+	const mintRealtimeToken = async ({
+		workspaceId,
+		config,
+	}: JarvisRealtimeMintRequest): Promise<JarvisRealtimeMintResult> => {
+		const base: JarvisRealtimeMintBase = {
+			provider: config.provider,
+			model: config.model,
+			voice: config.voice,
+		};
+		if (!config.jarvisEnabled) {
+			return { ...base, ok: false, error: "Jarvis voice mode is disabled." };
+		}
+		const limit = rateLimiter.check(workspaceId);
+		if (!limit.allowed) {
+			return { ...base, ok: false, error: "Jarvis realtime token rate limit exceeded. Try again shortly." };
+		}
+		rateLimiter.record(workspaceId);
+		try {
+			return config.provider === "openai-realtime" ? await mintOpenAiToken(base) : await mintVertexToken(base);
+		} catch (error) {
+			// Surface a generic message; the underlying error may reference auth state.
+			return { ...base, ok: false, error: toErrorMessage(error) };
+		}
+	};
+
+	const describeRealtimeSession = async ({
+		workspaceId,
+		config,
+	}: JarvisRealtimeMintRequest): Promise<JarvisRealtimeDescribeResult> => {
+		const base: JarvisRealtimeMintBase = {
+			provider: config.provider,
+			model: config.model,
+			voice: config.voice,
+		};
+		if (!config.jarvisEnabled) {
+			return { ...base, ok: false, error: "Jarvis voice mode is disabled." };
+		}
+		if (config.provider === "openai-realtime") {
+			// openai-realtime is browser-direct WebRTC, so the browser genuinely needs
+			// an ephemeral client secret: mint one (rate-limited like any mint).
+			const minted = await mintRealtimeToken({ workspaceId, config });
+			if (!minted.ok) {
+				return { ...base, ok: false, error: minted.error };
+			}
+			return { ...base, ok: true, clientSecret: minted.token, expiresAt: minted.expiresAt };
+		}
+		// gemini-live: the backend Live proxy is the single minter of the Vertex
+		// token, so the browser only needs non-secret metadata. Validate the
+		// credential is present and return WITHOUT minting — no wasted OAuth
+		// round-trip and no rate-limit consumption on this path.
+		if (!(await credentialService.isVertexConfigured())) {
+			return { ...base, ok: false, error: "Vertex credential is not configured." };
+		}
+		return { ...base, ok: true, clientSecret: null, expiresAt: null };
+	};
+
 	return {
-		async mintRealtimeToken({ workspaceId, config }): Promise<JarvisRealtimeMintResult> {
-			const base: JarvisRealtimeMintBase = {
-				provider: config.provider,
-				model: config.model,
-				voice: config.voice,
-			};
-			if (!config.jarvisEnabled) {
-				return { ...base, ok: false, error: "Jarvis voice mode is disabled." };
-			}
-			const limit = rateLimiter.check(workspaceId);
-			if (!limit.allowed) {
-				return { ...base, ok: false, error: "Jarvis realtime token rate limit exceeded. Try again shortly." };
-			}
-			rateLimiter.record(workspaceId);
-			try {
-				return config.provider === "openai-realtime" ? await mintOpenAiToken(base) : await mintVertexToken(base);
-			} catch (error) {
-				// Surface a generic message; the underlying error may reference auth state.
-				return { ...base, ok: false, error: toErrorMessage(error) };
-			}
-		},
+		mintRealtimeToken,
+		describeRealtimeSession,
 		resetRateLimit(workspaceId?: string): void {
 			rateLimiter.reset(workspaceId);
 		},

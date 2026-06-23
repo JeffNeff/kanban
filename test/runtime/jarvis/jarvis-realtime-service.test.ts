@@ -145,6 +145,92 @@ describe("createJarvisRealtimeService", () => {
 		}
 	});
 
+	it("describes a gemini-live session WITHOUT minting a Vertex token or spending the rate limit", async () => {
+		const mintAccessToken = vi.fn(async () => ({ token: "ya29.vertex-access-token", expiresAt: 1_700_000_000_000 }));
+		const createVertexAuthClient = vi.fn(() => ({ mintAccessToken }));
+		const service = createJarvisRealtimeService({
+			credentialService: createCredentialServiceStub(),
+			createVertexAuthClient,
+			// A budget of one proves describe doesn't consume it: the proxy can still mint.
+			maxMintsPerWindow: 1,
+		});
+
+		const result = await service.describeRealtimeSession({ workspaceId: "ws-1", config: geminiConfig });
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.provider).toBe("gemini-live");
+			expect(result.model).toBe("gemini-live-model");
+			expect(result.voice).toBe("Aoede");
+			// No Vertex bearer ever reaches the browser path: only non-secret metadata.
+			expect(result.clientSecret).toBeNull();
+			expect(result.expiresAt).toBeNull();
+			expect("token" in result).toBe(false);
+		}
+		// The browser describe must not mint — the backend Live proxy is the single minter.
+		expect(createVertexAuthClient).not.toHaveBeenCalled();
+		expect(mintAccessToken).not.toHaveBeenCalled();
+
+		// Rate-limit budget untouched: the proxy's own mint still succeeds within max=1.
+		const proxyMint = await service.mintRealtimeToken({ workspaceId: "ws-1", config: geminiConfig });
+		expect(proxyMint.ok).toBe(true);
+		expect(mintAccessToken).toHaveBeenCalledTimes(1);
+	});
+
+	it("fails the gemini-live describe when the Vertex credential is not configured", async () => {
+		const createVertexAuthClient = vi.fn();
+		const service = createJarvisRealtimeService({
+			credentialService: createCredentialServiceStub({ isVertexConfigured: async () => false }),
+			createVertexAuthClient: createVertexAuthClient as unknown as JarvisVertexAuthClientFactory,
+		});
+
+		const result = await service.describeRealtimeSession({ workspaceId: "ws-1", config: geminiConfig });
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error).toMatch(/not configured/i);
+		}
+		expect(createVertexAuthClient).not.toHaveBeenCalled();
+	});
+
+	it("mints the ephemeral client secret on the openai-realtime describe path", async () => {
+		const fetchImpl = vi.fn(async () => ({
+			ok: true,
+			status: 200,
+			json: async () => ({ client_secret: { value: "ek_secret", expires_at: 1_700 } }),
+		})) as unknown as typeof fetch;
+		const service = createJarvisRealtimeService({
+			credentialService: createCredentialServiceStub({
+				getOpenAiApiKey: async () => "sk-openai-test",
+				isOpenAiConfigured: async () => true,
+			}),
+			fetchImpl,
+		});
+
+		const result = await service.describeRealtimeSession({
+			workspaceId: "ws-1",
+			config: { jarvisEnabled: true, provider: "openai-realtime", model: "gpt-realtime", voice: "verse" },
+		});
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.clientSecret).toBe("ek_secret");
+			expect(result.expiresAt).toBe(1_700_000);
+		}
+	});
+
+	it("refuses to describe when Jarvis is disabled", async () => {
+		const service = createJarvisRealtimeService({ credentialService: createCredentialServiceStub() });
+		const result = await service.describeRealtimeSession({
+			workspaceId: "ws-1",
+			config: { ...geminiConfig, jarvisEnabled: false },
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error).toMatch(/disabled/i);
+		}
+	});
+
 	it("fails the OpenAI branch when no key is stored", async () => {
 		const fetchImpl = vi.fn();
 		const service = createJarvisRealtimeService({
