@@ -113,13 +113,13 @@ describe("jarvis-tool-registry", () => {
 		expect(ctx.actions.unlinkTasks).toHaveBeenCalledWith("dep-1");
 	});
 
-	it("builds a compact board context with state, unhealthy health, and edges", () => {
+	it("builds a compact board context with column-derived status, unhealthy health, and edges", () => {
 		const context = buildBoardContext(snapshot());
 		const inProgress = context.columns.find((column) => column.column === "in_progress");
-		expect(inProgress?.tasks[0]).toMatchObject({ id: "a", state: "running", health: "stuck" });
+		expect(inProgress?.tasks[0]).toMatchObject({ id: "a", status: "running", health: "stuck" });
 		const review = context.columns.find((column) => column.column === "review");
-		// Healthy/no session → no health field.
-		expect(review?.tasks[0]).toEqual({ id: "b", title: "Task B" });
+		// A review task surfaces "awaiting_review" from its column; healthy/no session → no health field.
+		expect(review?.tasks[0]).toEqual({ id: "b", title: "Task B", status: "awaiting_review" });
 		expect(context.dependencies).toEqual([{ blocker: "a", blocked: "b" }]);
 	});
 });

@@ -8,7 +8,8 @@
 // plus dependency edges. Long columns are capped so the context item never
 // balloons the realtime model's token budget.
 import type { RuntimeTaskSessionHealthStatus, RuntimeTaskSessionSummary } from "@/runtime/types";
-import type { BoardColumnId, BoardData } from "@/types/board";
+import type { BoardData } from "@/types/board";
+import { JARVIS_ACTIVE_COLUMNS, jarvisColumnLabel, jarvisTaskStatus } from "../jarvis-column-labels";
 
 export interface JarvisBoardSnapshot {
 	board: BoardData;
@@ -18,14 +19,17 @@ export interface JarvisBoardSnapshot {
 export interface JarvisBoardContextTask {
 	id: string;
 	title: string;
-	/** Live session state, when a session exists for the task. */
-	state?: RuntimeTaskSessionSummary["state"];
-	/** Health status, included only when not "healthy" (so noise stays low). */
+	/** Plain status derived from the COLUMN first (done / not_started / running /
+	 *  awaiting_review / failed / …). Finished and not-started tasks never inherit a
+	 *  stale session state. */
+	status: string;
+	/** Health status, only for active tasks and only when not "healthy". */
 	health?: RuntimeTaskSessionHealthStatus;
 }
 
 export interface JarvisBoardContextColumn {
-	column: BoardColumnId;
+	/** Human column name (e.g. "done" — never the raw "trash" id). */
+	column: string;
 	tasks: JarvisBoardContextTask[];
 	/** Number of tasks omitted by the per-column cap, if any. */
 	omitted?: number;
@@ -60,24 +64,24 @@ export function buildBoardContext(
 	const maxTitleLength = options.maxTitleLength ?? DEFAULT_MAX_TITLE_LENGTH;
 
 	const columns: JarvisBoardContextColumn[] = snapshot.board.columns.map((column) => {
+		const active = JARVIS_ACTIVE_COLUMNS.has(column.id);
 		const visibleCards = column.cards.slice(0, maxTasksPerColumn);
 		const tasks: JarvisBoardContextTask[] = visibleCards.map((card) => {
 			const session = snapshot.sessions[card.id];
 			const task: JarvisBoardContextTask = {
 				id: card.id,
 				title: shortenTitle(card.title || card.prompt, maxTitleLength),
+				status: jarvisTaskStatus(column.id, session?.state),
 			};
-			if (session) {
-				task.state = session.state;
-				if (session.health && session.health.status !== "healthy") {
-					task.health = session.health.status;
-				}
+			// Health is live-work signal only; never surface it for done/backlog tasks.
+			if (active && session?.health && session.health.status !== "healthy") {
+				task.health = session.health.status;
 			}
 			return task;
 		});
 		const omitted = column.cards.length - visibleCards.length;
 		return {
-			column: column.id,
+			column: jarvisColumnLabel(column.id),
 			tasks,
 			...(omitted > 0 ? { omitted } : {}),
 		};

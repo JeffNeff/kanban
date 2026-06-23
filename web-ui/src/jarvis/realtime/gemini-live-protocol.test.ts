@@ -60,7 +60,8 @@ describe("gemini-live-protocol", () => {
 			realtimeInput: { mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: "AAAA" }] },
 		});
 		expect(JSON.parse(buildToolResponseMessage([{ id: "c1", name: "start_task", response: { ok: true } }]))).toEqual({
-			toolResponse: { functionResponses: [{ id: "c1", name: "start_task", response: { ok: true } }] },
+			// Vertex's Live FunctionResponse has no `id` field; we send only name + response.
+			toolResponse: { functionResponses: [{ name: "start_task", response: { ok: true } }] },
 		});
 	});
 

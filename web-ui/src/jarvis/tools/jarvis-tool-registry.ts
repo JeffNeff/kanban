@@ -11,6 +11,13 @@
 import { classifyJarvisTool, type JarvisToolClassification, type JarvisToolName } from "@runtime-jarvis-tool-policy";
 import type { BoardColumnId } from "@/types/board";
 import { buildBoardContext, type JarvisBoardSnapshot } from "../context/build-board-context";
+import {
+	JARVIS_ACTIVE_COLUMNS,
+	JARVIS_COLUMN_NAMES,
+	jarvisColumnIdFromLabel,
+	jarvisColumnLabel,
+	jarvisTaskStatus,
+} from "../jarvis-column-labels";
 import type {
 	JarvisRealtimeFunctionDeclaration,
 	JarvisRealtimeJsonSchema,
@@ -113,31 +120,33 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 	),
 	defineTool(
 		"list_tasks",
-		"List tasks, optionally filtered to one column. Returns task id, title, session state, and health.",
+		'List tasks, optionally filtered to one column ("done" is the finished/archived column). Returns task id, title, column, status, and health.',
 		{
 			type: "object",
 			properties: {
 				column: {
 					type: "string",
 					description: "Optional column to filter to.",
-					enum: ["backlog", "in_progress", "review", "trash"],
+					enum: [...JARVIS_COLUMN_NAMES],
 				},
 			},
 		},
 		async (args, context) => {
 			const snapshot = context.reads.getBoardSnapshot();
 			const columnFilter = optionalString(args, "column");
+			const filterId = columnFilter ? jarvisColumnIdFromLabel(columnFilter) : null;
 			const tasks = snapshot.board.columns
-				.filter((column) => !columnFilter || column.id === columnFilter)
+				.filter((column) => !columnFilter || column.id === filterId)
 				.flatMap((column) =>
 					column.cards.map((card) => {
 						const session = snapshot.sessions[card.id];
+						const active = JARVIS_ACTIVE_COLUMNS.has(column.id);
 						return {
 							id: card.id,
 							title: card.title || card.prompt,
-							column: column.id,
-							state: session?.state ?? "idle",
-							health: session?.health?.status ?? null,
+							column: jarvisColumnLabel(column.id),
+							status: jarvisTaskStatus(column.id, session?.state),
+							health: active ? (session?.health?.status ?? null) : null,
 						};
 					}),
 				);
@@ -150,8 +159,16 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 		NO_PARAMETERS,
 		async (_args, context) => {
 			const snapshot = context.reads.getBoardSnapshot();
+			// Only tasks in active columns (in_progress / review) are live work. A
+			// session lingering on a done/backlog task is stale and must not be counted
+			// — that produced "N tasks awaiting review" for already-finished tasks.
+			const activeTaskIds = new Set(
+				snapshot.board.columns
+					.filter((column) => JARVIS_ACTIVE_COLUMNS.has(column.id))
+					.flatMap((column) => column.cards.map((card) => card.id)),
+			);
 			const active = Object.values(snapshot.sessions)
-				.filter((session) => session.state !== "idle")
+				.filter((session) => activeTaskIds.has(session.taskId) && session.state !== "idle")
 				.map((session) => ({
 					taskId: session.taskId,
 					title: taskTitle(snapshot, session.taskId),
