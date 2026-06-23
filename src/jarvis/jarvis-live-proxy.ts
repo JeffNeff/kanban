@@ -66,6 +66,11 @@ interface JarvisLiveConnectionContext {
 	config: RuntimeConfigState;
 }
 
+// A browser frame queued before the upstream socket is OPEN. Text frames carry
+// the `setup` model rewrite when flushed; binary audio frames forward verbatim.
+// Both kinds are retained so the original send order is preserved on flush.
+type PendingClientFrame = { binary: false; text: string } | { binary: true; data: RawData };
+
 // Guard against an unbounded relay buffer if one side stalls: once a socket's
 // queued bytes cross this mark we tear the session down rather than grow memory
 // without limit. Live audio is real-time, so a persistently backed-up peer is
@@ -158,9 +163,14 @@ export function createJarvisLiveProxyBridge({
 		scope: JarvisLiveWorkspaceScope,
 		config: RuntimeConfigState,
 	): Promise<void> => {
-		// Frames the browser sends before the upstream socket is OPEN (the client
-		// emits its `setup` immediately) are queued and flushed on upstream open.
-		const pendingClientFrames: string[] = [];
+		// Frames the browser sends before the upstream socket is OPEN are queued and
+		// flushed on upstream open. The client emits its `setup` frame the instant
+		// the socket opens — which lands while we are still awaiting the project id
+		// and token mint below — and the `ws` library does NOT buffer messages
+		// received before a "message" listener exists. So the browser listeners are
+		// attached SYNCHRONOUSLY at the top of this function, before the first
+		// await; only the mint/upstream-open work is async.
+		const pendingClientFrames: PendingClientFrame[] = [];
 		let upstream: WebSocket | null = null;
 		let closed = false;
 		let setupForwarded = false;
@@ -184,6 +194,57 @@ export function createJarvisLiveProxyBridge({
 
 		const region = resolveVertexRegion();
 		let projectId: string;
+
+		// The browser sends the bare configured model id in `setup.model`; rewrite
+		// it to the Vertex resource path (project + region stay server-side) before
+		// the first frame reaches upstream. Later frames forward untouched. This is
+		// only ever invoked while forwarding to an OPEN upstream, by which point the
+		// project id has been resolved.
+		const toUpstreamFrame = (text: string): string => {
+			if (setupForwarded) {
+				return text;
+			}
+			setupForwarded = true;
+			return rewriteSetupModelToResourcePath(text, { projectId, region });
+		};
+
+		const forwardOrQueueClientFrame = (data: RawData, isBinary: boolean) => {
+			// Live frames are JSON text (audio is base64 inside JSON). A binary frame
+			// is unexpected; forward it verbatim to stay transparent. Until upstream
+			// is OPEN, both kinds are queued so the first frames are never dropped.
+			if (isBinary) {
+				if (!upstream || upstream.readyState === upstream.CONNECTING) {
+					pendingClientFrames.push({ binary: true, data });
+					return;
+				}
+				if (upstream.readyState === upstream.OPEN && !isSocketOverHighWaterMark(upstream)) {
+					upstream.send(data, { binary: true });
+				}
+				return;
+			}
+			const text = Array.isArray(data) ? Buffer.concat(data).toString("utf8") : data.toString("utf8");
+			if (!upstream || upstream.readyState === upstream.CONNECTING) {
+				pendingClientFrames.push({ binary: false, text });
+				return;
+			}
+			if (upstream.readyState === upstream.OPEN && !isSocketOverHighWaterMark(upstream)) {
+				upstream.send(toUpstreamFrame(text));
+			}
+		};
+
+		// Attach the browser listeners before any await: early frames must reach the
+		// pending queue (flushed on upstream open) rather than be dropped.
+		browserSocket.on("message", forwardOrQueueClientFrame);
+
+		browserSocket.on("close", (code, reason) => {
+			closeBoth(code && code >= 1000 && code <= 4999 ? code : 1000, reason.toString() || "Browser closed");
+		});
+
+		browserSocket.on("error", (error) => {
+			warn?.(`Jarvis live client error: ${error instanceof Error ? error.message : String(error)}`);
+			closeBoth(1011, "Client connection error");
+		});
+
 		try {
 			const resolvedProjectId = await credentialService.getProjectId();
 			if (!resolvedProjectId) {
@@ -196,17 +257,6 @@ export function createJarvisLiveProxyBridge({
 			closeBoth(1011, "Vertex project id is unavailable");
 			return;
 		}
-
-		// The browser sends the bare configured model id in `setup.model`; rewrite
-		// it to the Vertex resource path (project + region stay server-side) before
-		// the first frame reaches upstream. Later frames forward untouched.
-		const toUpstreamFrame = (text: string): string => {
-			if (setupForwarded) {
-				return text;
-			}
-			setupForwarded = true;
-			return rewriteSetupModelToResourcePath(text, { projectId, region });
-		};
 
 		// Mint the short-lived Vertex OAuth token server-side. This reuses the
 		// realtime service (rate limit + ADC token mint); the token is consumed
@@ -240,8 +290,13 @@ export function createJarvisLiveProxyBridge({
 				return;
 			}
 			for (const frame of pendingClientFrames) {
-				if (upstream.readyState === upstream.OPEN) {
-					upstream.send(toUpstreamFrame(frame));
+				if (upstream.readyState !== upstream.OPEN) {
+					break;
+				}
+				if (frame.binary) {
+					upstream.send(frame.data, { binary: true });
+				} else {
+					upstream.send(toUpstreamFrame(frame.text));
 				}
 			}
 			pendingClientFrames.length = 0;
@@ -265,34 +320,6 @@ export function createJarvisLiveProxyBridge({
 		upstream.on("error", (error) => {
 			warn?.(`Jarvis live upstream error: ${error instanceof Error ? error.message : String(error)}`);
 			closeBoth(1011, "Upstream connection error");
-		});
-
-		browserSocket.on("message", (data: RawData, isBinary: boolean) => {
-			// Live frames are JSON text (audio is base64 inside JSON). A binary frame
-			// is unexpected; forward it verbatim to stay transparent.
-			if (isBinary) {
-				if (upstream && upstream.readyState === upstream.OPEN && !isSocketOverHighWaterMark(upstream)) {
-					upstream.send(data, { binary: true });
-				}
-				return;
-			}
-			const text = Array.isArray(data) ? Buffer.concat(data).toString("utf8") : data.toString("utf8");
-			if (!upstream || upstream.readyState === upstream.CONNECTING) {
-				pendingClientFrames.push(text);
-				return;
-			}
-			if (upstream.readyState === upstream.OPEN && !isSocketOverHighWaterMark(upstream)) {
-				upstream.send(toUpstreamFrame(text));
-			}
-		});
-
-		browserSocket.on("close", (code, reason) => {
-			closeBoth(code && code >= 1000 && code <= 4999 ? code : 1000, reason.toString() || "Browser closed");
-		});
-
-		browserSocket.on("error", (error) => {
-			warn?.(`Jarvis live client error: ${error instanceof Error ? error.message : String(error)}`);
-			closeBoth(1011, "Client connection error");
 		});
 	};
 

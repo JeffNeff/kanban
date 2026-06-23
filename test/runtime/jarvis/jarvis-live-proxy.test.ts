@@ -35,16 +35,23 @@ function stubCredentialService(): JarvisCredentialService {
 	} as unknown as JarvisCredentialService;
 }
 
-function stubRealtimeService(): JarvisRealtimeService {
+function stubRealtimeService(mintGate?: Promise<void>): JarvisRealtimeService {
 	return {
-		mintRealtimeToken: async () => ({
-			ok: true,
-			provider: "gemini-live",
-			model: "gemini-live-2.5-flash",
-			voice: "Puck",
-			token: "vertex-access-token",
-			expiresAt: null,
-		}),
+		mintRealtimeToken: async () => {
+			// When a gate is supplied the test holds the mint pending so it can deliver
+			// browser frames during the async window before the upstream socket exists.
+			if (mintGate) {
+				await mintGate;
+			}
+			return {
+				ok: true,
+				provider: "gemini-live",
+				model: "gemini-live-2.5-flash",
+				voice: "Puck",
+				token: "vertex-access-token",
+				expiresAt: null,
+			};
+		},
 		resetRateLimit: () => undefined,
 	} as unknown as JarvisRealtimeService;
 }
@@ -56,17 +63,23 @@ interface TestHarness {
 	port: number;
 	capturedAuthHeaders: string[];
 	upstreamReceived: string[];
+	upstreamBinaryReceived: Buffer[];
 	upstreamSocket: () => WebSocket | null;
 }
 
-async function startHarness(config: RuntimeConfigState): Promise<TestHarness> {
+async function startHarness(config: RuntimeConfigState, mintGate?: Promise<void>): Promise<TestHarness> {
 	const upstream = new WebSocketServer({ port: 0 });
 	let upstreamSocket: WebSocket | null = null;
 	const upstreamReceived: string[] = [];
+	const upstreamBinaryReceived: Buffer[] = [];
 	upstream.on("connection", (socket) => {
 		upstreamSocket = socket;
-		socket.on("message", (data) => {
-			upstreamReceived.push(data.toString());
+		socket.on("message", (data, isBinary) => {
+			if (isBinary) {
+				upstreamBinaryReceived.push(data as Buffer);
+			} else {
+				upstreamReceived.push(data.toString());
+			}
 		});
 	});
 	await new Promise<void>((resolve) => upstream.once("listening", resolve));
@@ -80,7 +93,7 @@ async function startHarness(config: RuntimeConfigState): Promise<TestHarness> {
 		resolveWorkspaceScope: async (workspaceId): Promise<JarvisLiveWorkspaceScope | null> =>
 			workspaceId === WORKSPACE_ID ? { workspaceId, workspacePath: "/tmp/ws-1" } : null,
 		loadRuntimeConfig: async () => config,
-		realtimeService: stubRealtimeService(),
+		realtimeService: stubRealtimeService(mintGate),
 		credentialService: stubCredentialService(),
 		createUpstreamSocket: (_url, headers) => {
 			capturedAuthHeaders.push(headers.Authorization ?? "");
@@ -99,6 +112,7 @@ async function startHarness(config: RuntimeConfigState): Promise<TestHarness> {
 		port,
 		capturedAuthHeaders,
 		upstreamReceived,
+		upstreamBinaryReceived,
 		upstreamSocket: () => upstreamSocket,
 	};
 }
@@ -167,6 +181,47 @@ describe("jarvis-live-proxy", () => {
 		activeHarness.upstreamSocket()?.send(JSON.stringify({ serverContent: { turnComplete: true } }));
 		await waitFor(() => clientReceived.length > 0);
 		expect(JSON.parse(clientReceived[0] ?? "{}")).toEqual({ serverContent: { turnComplete: true } });
+
+		client.close();
+	});
+
+	it("forwards client frames delivered before the async token mint resolves", async () => {
+		// The browser transport sends its Live `setup` frame the instant the socket
+		// opens — which is while the proxy is still awaiting the project id and token
+		// mint, before the upstream socket exists. The bridge must have its browser
+		// "message" listener attached synchronously (before those awaits) so these
+		// early frames are queued, not dropped, and flushed once upstream opens.
+		let releaseMint: () => void = () => undefined;
+		const mintGate = new Promise<void>((resolve) => {
+			releaseMint = resolve;
+		});
+		harness = await startHarness(buildRuntimeConfig(), mintGate);
+		const activeHarness = harness;
+
+		const client = new WebSocket(clientUrl(activeHarness.port, WORKSPACE_ID));
+		await new Promise<void>((resolve, reject) => {
+			client.once("open", resolve);
+			client.once("error", reject);
+		});
+
+		// Deliver the setup frame and an audio frame while the mint is still gated.
+		client.send(JSON.stringify({ setup: { model: "gemini-live-2.5-flash", generationConfig: {} } }));
+		const audioBytes = Buffer.from([0x01, 0x02, 0x03, 0x04]);
+		client.send(audioBytes, { binary: true });
+
+		// The upstream socket has not been created yet, so nothing can be forwarded.
+		expect(activeHarness.upstreamReceived.length).toBe(0);
+		expect(activeHarness.upstreamBinaryReceived.length).toBe(0);
+
+		// Let the mint resolve: the proxy opens upstream and flushes the queue.
+		releaseMint();
+
+		await waitFor(() => activeHarness.upstreamReceived.length > 0 && activeHarness.upstreamBinaryReceived.length > 0);
+		const forwarded = JSON.parse(activeHarness.upstreamReceived[0] ?? "{}") as { setup?: { model?: string } };
+		expect(forwarded.setup?.model).toBe(
+			"projects/test-project/locations/us-central1/publishers/google/models/gemini-live-2.5-flash",
+		);
+		expect(activeHarness.upstreamBinaryReceived[0]?.equals(audioBytes)).toBe(true);
 
 		client.close();
 	});
