@@ -30,8 +30,11 @@ export interface JarvisBoardContextTask {
 export interface JarvisBoardContextColumn {
 	/** Human column name (e.g. "done" — never the raw "trash" id). */
 	column: string;
+	/** TOTAL tasks in the column — use this for "how many" answers; `tasks` is
+	 *  capped to the first few so its length can undercount a large column. */
+	total: number;
 	tasks: JarvisBoardContextTask[];
-	/** Number of tasks omitted by the per-column cap, if any. */
+	/** Number of tasks omitted from `tasks` by the per-column cap, if any. */
 	omitted?: number;
 }
 
@@ -82,6 +85,7 @@ export function buildBoardContext(
 		const omitted = column.cards.length - visibleCards.length;
 		return {
 			column: jarvisColumnLabel(column.id),
+			total: column.cards.length,
 			tasks,
 			...(omitted > 0 ? { omitted } : {}),
 		};

@@ -15,7 +15,7 @@ const BASE_PERSONA = [
 	"Refer to tasks by their title when speaking, but always pass the exact task id to tools.",
 	'The board has four columns: backlog (not started), in_progress (an agent is actively working), review (an agent finished and is awaiting the user\'s review), and done (finished or archived). Always call that last column "done" — never "trash".',
 	"A task's status comes from its column. A session state such as running, awaiting_review, or failed describes live agent work and applies only to in_progress and review tasks; done and backlog tasks have no live state, so never describe a done task as awaiting review or running.",
-	"You are given a CURRENT_BOARD_STATE context item; trust it for quick answers and call get_board_state or get_work_status when you need fresh detail.",
+	"You are given a CURRENT_BOARD_STATE context item; each column carries a `total` count — use it for 'how many' questions, because the listed tasks may be capped to the first few. Trust it for quick answers and call get_board_state or get_work_status when you need fresh detail.",
 	"When the user asks you to do something ambiguous, ask a brief clarifying question before acting.",
 ].join(" ");
 
