@@ -65,6 +65,18 @@ describe("gemini-live-protocol", () => {
 		});
 	});
 
+	it("omits the `id` from tool responses even when the caller supplies one (Vertex rejects it with close 1007)", () => {
+		// Regression for the shipped bug: forwarding the call `id` on the FunctionResponse
+		// made Vertex close the whole session with 1007 ("Unknown name 'id' ... Cannot
+		// find field") right after every tool call. Vertex correlates by name + turn order.
+		const frame = buildToolResponseMessage([{ id: "call-123", name: "list_tasks", response: { ok: true } }]);
+		const parsed = JSON.parse(frame);
+		expect(parsed.toolResponse.functionResponses[0]).not.toHaveProperty("id");
+		expect(Object.keys(parsed.toolResponse.functionResponses[0]).sort()).toEqual(["name", "response"]);
+		// And it must not leak in verbatim anywhere in the serialized frame.
+		expect(frame).not.toContain("call-123");
+	});
+
 	it("parses audio, transcripts, and turn lifecycle from serverContent", () => {
 		const events = parseGeminiLiveServerMessage(
 			JSON.stringify({

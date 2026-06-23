@@ -73,6 +73,13 @@ class FakeWebSocket {
 		this.onmessage?.({ data });
 	}
 
+	// Vertex Live delivers its frames as BINARY WebSocket frames. With
+	// binaryType="arraybuffer" the browser hands them back as an ArrayBuffer, which
+	// is the path that decoded as "[object Blob]" before the fix.
+	simulateBinaryMessage(data: ArrayBuffer): void {
+		this.onmessage?.({ data });
+	}
+
 	simulateClose(code: number, reason = ""): void {
 		this.readyState = FakeWebSocket.CLOSED;
 		this.onclose?.({ code, reason });
@@ -80,6 +87,25 @@ class FakeWebSocket {
 }
 
 const SETUP_COMPLETE_FRAME = JSON.stringify({ setupComplete: {} });
+
+// A 4-byte (two-sample) PCM16 chunk: base64 "AAAAAA==" decodes to four zero bytes.
+const AUDIO_FRAME = JSON.stringify({
+	serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "AAAAAA==" } }] } },
+});
+
+/**
+ * Encode a server frame the way Vertex sends it on the wire: a binary ArrayBuffer.
+ * The buffer is allocated via the realm-local `ArrayBuffer` constructor so it passes
+ * the transport's `data instanceof ArrayBuffer` check — under jsdom, a buffer minted
+ * by Node's `TextEncoder` belongs to a different realm and would fail that check
+ * (a test-harness artifact; in a real browser every binary frame is a true ArrayBuffer).
+ */
+function encodeFrame(text: string): ArrayBuffer {
+	const bytes = new TextEncoder().encode(text);
+	const buffer = new ArrayBuffer(bytes.byteLength);
+	new Uint8Array(buffer).set(bytes);
+	return buffer;
+}
 
 const SESSION: JarvisRealtimeSessionDescriptor = {
 	provider: "gemini-live",
@@ -247,5 +273,51 @@ describe("createGeminiLiveTransport lifecycle", () => {
 
 		expect(states.at(-1)).toBe("failed");
 		expect(audioMocks.micStop).toHaveBeenCalled();
+	});
+
+	// ── Browser-only binary-frame paths (the classes the three shipped bugs hit) ──
+	// These passed nothing in Node before because `ws` always hands back a Buffer
+	// whose toString() decodes cleanly; only a real browser surfaced them.
+
+	it("sets the socket binaryType to arraybuffer so Vertex binary frames decode instead of arriving as Blobs", () => {
+		startTransport();
+		// Without this, the browser yields a Blob and String(data) => "[object Blob]",
+		// so every server frame (including setupComplete) fails to parse and the
+		// session hangs forever on "connecting".
+		expect(latestSocket().binaryType).toBe("arraybuffer");
+	});
+
+	it("sends the setup on open and reaches connected from an inbound ArrayBuffer setupComplete frame", async () => {
+		startTransport();
+		const socket = latestSocket();
+		socket.simulateOpen();
+
+		// Bug (a): the client must emit its setup the instant the socket opens — the
+		// proxy used to drop this first frame, so it never reached Vertex.
+		expect(socket.sent).toHaveLength(1);
+		expect(JSON.parse(socket.sent[0] as string)).toHaveProperty("setup");
+
+		// Bug (b): the setupComplete acknowledgement arrives as a BINARY frame and must
+		// be TextDecoder-decoded (not stringified to "[object Blob]") to drive connect.
+		socket.simulateBinaryMessage(encodeFrame(SETUP_COMPLETE_FRAME));
+		await flushMicrotasks();
+
+		expect(states).toContain("connected");
+	});
+
+	it("decodes a binary audio frame and enqueues it for playback", async () => {
+		startTransport();
+		const socket = latestSocket();
+		socket.simulateOpen();
+		socket.simulateBinaryMessage(encodeFrame(SETUP_COMPLETE_FRAME));
+		await flushMicrotasks();
+
+		// The audio frame is also binary; the same decode path must yield PCM the
+		// playback sink can enqueue, rather than silently dropping every chunk.
+		socket.simulateBinaryMessage(encodeFrame(AUDIO_FRAME));
+		await flushMicrotasks();
+
+		expect(audioMocks.playbackEnqueue).toHaveBeenCalledTimes(1);
+		expect(audioMocks.playbackEnqueue).toHaveBeenCalledWith(expect.any(Int16Array));
 	});
 });
