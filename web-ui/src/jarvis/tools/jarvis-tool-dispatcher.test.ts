@@ -10,7 +10,21 @@ function buildSnapshot(): JarvisBoardSnapshot {
 		board: {
 			columns: [
 				{ id: "backlog", title: "Backlog", cards: [] },
-				{ id: "in_progress", title: "In Progress", cards: [] },
+				{
+					id: "in_progress",
+					title: "In Progress",
+					cards: [
+						{
+							id: "task-running",
+							title: "Wire up the parser",
+							prompt: "Wire up the parser",
+							startInPlanMode: false,
+							baseRef: "main",
+							createdAt: 0,
+							updatedAt: 0,
+						},
+					],
+				},
 				{
 					id: "review",
 					title: "Review",
@@ -30,7 +44,12 @@ function buildSnapshot(): JarvisBoardSnapshot {
 			],
 			dependencies: [],
 		},
-		sessions: {},
+		sessions: {
+			"task-running": {
+				taskId: "task-running",
+				state: "running",
+			} as JarvisBoardSnapshot["sessions"][string],
+		},
 	};
 }
 
@@ -40,6 +59,8 @@ function buildActions(): JarvisBoardActions {
 		startTask: vi.fn(async () => undefined),
 		moveTask: vi.fn(async () => undefined),
 		markTaskDone: vi.fn(async () => undefined),
+		stopTask: vi.fn(async () => undefined),
+		deleteTask: vi.fn(async () => undefined),
 		linkTasks: vi.fn(async () => undefined),
 		unlinkTasks: vi.fn(async () => undefined),
 		sendAgentMessage: vi.fn(async () => undefined),
@@ -114,6 +135,53 @@ describe("jarvis-tool-dispatcher", () => {
 		expect(executed.status).toBe("executed");
 		expect(actions.markTaskDone).toHaveBeenCalledTimes(1);
 		expect(actions.markTaskDone).toHaveBeenCalledWith("task-1", "review");
+	});
+
+	it("hard-refuses stop_task when destructive actions are disabled", async () => {
+		const { transport, sendToolResult } = buildTransport();
+		const actions = buildActions();
+		const dispatcher = createJarvisToolDispatcher({ transport });
+
+		const row = await dispatcher.dispatch(
+			call("stop_task", { taskId: "task-running" }),
+			buildContext(actions, false),
+		);
+
+		expect(row.status).toBe("refused");
+		expect(actions.stopTask).not.toHaveBeenCalled();
+		expect(sendToolResult.mock.calls[0]?.[0]?.response).toMatchObject({ refused: true });
+	});
+
+	it("requires propose → confirm for stop_task, then stops the running agent", async () => {
+		const { transport } = buildTransport();
+		const actions = buildActions();
+		const dispatcher = createJarvisToolDispatcher({ transport });
+		const context = buildContext(actions, true);
+
+		// First call only proposes — the agent keeps running.
+		const proposed = await dispatcher.dispatch(call("stop_task", { taskId: "task-running" }), context);
+		expect(proposed.status).toBe("proposed");
+		expect(actions.stopTask).not.toHaveBeenCalled();
+
+		// Second call confirms — now it actually stops.
+		const executed = await dispatcher.dispatch(call("stop_task", { taskId: "task-running" }), context);
+		expect(executed.status).toBe("executed");
+		expect(actions.stopTask).toHaveBeenCalledTimes(1);
+		expect(actions.stopTask).toHaveBeenCalledWith("task-running");
+	});
+
+	it("errors (without stopping) when a confirmed stop_task targets a task with no running agent", async () => {
+		const { transport } = buildTransport();
+		const actions = buildActions();
+		const dispatcher = createJarvisToolDispatcher({ transport });
+		const context = buildContext(actions, true);
+
+		// task-1 exists (review) but has no live session, so the confirm must error.
+		await dispatcher.dispatch(call("stop_task", { taskId: "task-1" }), context);
+		const row = await dispatcher.dispatch(call("stop_task", { taskId: "task-1" }), context);
+
+		expect(row.status).toBe("error");
+		expect(actions.stopTask).not.toHaveBeenCalled();
 	});
 
 	it("does not let a confirm for a different id execute on its own", async () => {

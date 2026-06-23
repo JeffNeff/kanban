@@ -10,14 +10,8 @@ import {
 } from "../../../src/jarvis/jarvis-tool-policy";
 
 describe("jarvis-tool-policy", () => {
-	it("classifies destructive tools (done/trash, delete, mass-column, discard-changes) as destructive", () => {
-		for (const tool of [
-			"mark_task_done",
-			"trash_task",
-			"delete_task",
-			"clear_column",
-			"discard_task_changes",
-		] as const) {
+	it("classifies the destructive board mutations (archive done, stop agent, delete) as destructive", () => {
+		for (const tool of ["mark_task_done", "stop_task", "delete_task"] as const) {
 			expect(isDestructiveJarvisTool(tool)).toBe(true);
 			expect(classifyJarvisTool(tool)).toBe("destructive");
 		}

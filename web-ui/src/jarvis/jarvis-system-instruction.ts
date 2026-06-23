@@ -20,7 +20,7 @@ const BASE_PERSONA = [
 ].join(" ");
 
 const DESTRUCTIVE_ENABLED = [
-	"Some actions are destructive (for example mark_task_done, which archives a task).",
+	"Some actions are destructive: mark_task_done archives a finished task, stop_task cancels the running agent on an in-progress task, and delete_task permanently deletes a task and its workspace.",
 	"For any destructive action you MUST first propose it and get an explicit spoken 'yes' from the user before calling the tool a second time to actually perform it.",
 	"State clearly what you are about to do and which task it affects before asking for confirmation.",
 ].join(" ");

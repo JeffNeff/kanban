@@ -15,6 +15,7 @@ import {
 	findCardSelection,
 	getTaskColumnId,
 	moveTaskToColumn,
+	removeTask,
 	updateTask,
 } from "@/state/board-state";
 import { clearTaskWorkspaceInfo, setTaskWorkspaceInfo } from "@/stores/workspace-metadata-store";
@@ -83,6 +84,7 @@ export interface UseBoardInteractionsResult {
 	handleCardSelect: (taskId: string) => void;
 	handleMoveToTrash: () => void;
 	handleMoveReviewCardToTrash: (taskId: string) => void;
+	handleDeleteTask: (taskId: string) => void;
 	handleRestoreTaskFromTrash: (taskId: string) => void;
 	handleResumeTask: (taskId: string) => void;
 	handleCancelAutomaticTaskAction: (taskId: string) => void;
@@ -853,6 +855,48 @@ export function useBoardInteractions({
 		trashTaskIds,
 	]);
 
+	// Permanently delete a single task: drop it from the board and tear down its
+	// runtime session + worktree, mirroring the clear-trash teardown but scoped to
+	// one task. Used by the Jarvis `delete_task` voice tool (destructive, gated).
+	const handleDeleteTask = useCallback(
+		(taskId: string) => {
+			if (!findCardSelection(board, taskId)) {
+				return;
+			}
+			setBoard((currentBoard) => removeTask(currentBoard, taskId).board);
+			setSessions((currentSessions) => {
+				if (!(taskId in currentSessions)) {
+					return currentSessions;
+				}
+				const nextSessions = { ...currentSessions };
+				delete nextSessions[taskId];
+				return nextSessions;
+			});
+			if (selectedTaskId === taskId) {
+				setSelectedTaskId(null);
+			}
+			clearTaskWorkspaceInfo(taskId);
+
+			void (async () => {
+				await stopTaskSession(taskId);
+				// Permanent deletion: drop the server-side session state (not just the
+				// worktree) so transcripts stop accumulating in the runtime heap.
+				await disposeTaskChatSession(taskId);
+				await cleanupTaskWorkspace(taskId);
+			})();
+		},
+		[
+			board,
+			cleanupTaskWorkspace,
+			disposeTaskChatSession,
+			selectedTaskId,
+			setBoard,
+			setSelectedTaskId,
+			setSessions,
+			stopTaskSession,
+		],
+	);
+
 	const resetBoardInteractionsState = useCallback(() => {
 		previousSessionsRef.current = {};
 		moveToTrashLoadingByIdRef.current = {};
@@ -880,6 +924,7 @@ export function useBoardInteractions({
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveReviewCardToTrash,
+		handleDeleteTask,
 		handleRestoreTaskFromTrash,
 		handleResumeTask,
 		handleCancelAutomaticTaskAction,

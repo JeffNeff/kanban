@@ -20,6 +20,10 @@ export interface UseJarvisBoardActionsOptions {
 	onStartTask: (taskId: string) => void;
 	/** Archive a finished (review) task (App's move-to-trash handler). */
 	onMarkTaskDone: (taskId: string) => void;
+	/** Stop a task's running agent session (App's runtime stopTaskSession). */
+	onStopTask: (taskId: string) => Promise<void>;
+	/** Permanently delete a task and tear down its workspace (App's delete handler). */
+	onDeleteTask: (taskId: string) => void;
 	/** Add a blocker→blocked dependency edge (App's create-dependency handler). */
 	onLinkTasks: (blockerTaskId: string, blockedTaskId: string) => void;
 	/** Remove a dependency edge by id (App's delete-dependency handler). */
@@ -34,6 +38,8 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		defaultTaskBranchRef,
 		onStartTask,
 		onMarkTaskDone,
+		onStopTask,
+		onDeleteTask,
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
@@ -87,6 +93,20 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		[onMarkTaskDone],
 	);
 
+	const stopTask = useCallback(
+		async (taskId: string): Promise<void> => {
+			await onStopTask(taskId);
+		},
+		[onStopTask],
+	);
+
+	const deleteTask = useCallback(
+		async (taskId: string): Promise<void> => {
+			onDeleteTask(taskId);
+		},
+		[onDeleteTask],
+	);
+
 	const linkTasks = useCallback(
 		async (blockerTaskId: string, blockedTaskId: string): Promise<void> => {
 			onLinkTasks(blockerTaskId, blockedTaskId);
@@ -112,7 +132,17 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 	);
 
 	return useMemo(
-		() => ({ createTask, startTask, moveTask, markTaskDone, linkTasks, unlinkTasks, sendAgentMessage }),
-		[createTask, startTask, moveTask, markTaskDone, linkTasks, unlinkTasks, sendAgentMessage],
+		() => ({
+			createTask,
+			startTask,
+			moveTask,
+			markTaskDone,
+			stopTask,
+			deleteTask,
+			linkTasks,
+			unlinkTasks,
+			sendAgentMessage,
+		}),
+		[createTask, startTask, moveTask, markTaskDone, stopTask, deleteTask, linkTasks, unlinkTasks, sendAgentMessage],
 	);
 }

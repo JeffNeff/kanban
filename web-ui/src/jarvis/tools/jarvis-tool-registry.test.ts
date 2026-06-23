@@ -1,3 +1,4 @@
+import { JARVIS_TOOL_NAMES } from "@runtime-jarvis-tool-policy";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildBoardContext, type JarvisBoardSnapshot } from "../context/build-board-context";
@@ -69,6 +70,8 @@ function context(actions: Partial<JarvisBoardActions> = {}): JarvisToolContext {
 			startTask: vi.fn(async () => undefined),
 			moveTask: vi.fn(async () => undefined),
 			markTaskDone: vi.fn(async () => undefined),
+			stopTask: vi.fn(async () => undefined),
+			deleteTask: vi.fn(async () => undefined),
 			linkTasks: vi.fn(async () => undefined),
 			unlinkTasks: vi.fn(async () => undefined),
 			sendAgentMessage: vi.fn(async () => undefined),
@@ -78,15 +81,56 @@ function context(actions: Partial<JarvisBoardActions> = {}): JarvisToolContext {
 }
 
 describe("jarvis-tool-registry", () => {
-	it("classifies only mark_task_done as destructive", () => {
+	it("classifies the destructive board mutations (done / stop / delete) as destructive", () => {
 		const destructive = JARVIS_TOOL_DEFINITIONS.filter((tool) => tool.classification === "destructive").map(
 			(tool) => tool.name,
 		);
-		expect(destructive).toEqual(["mark_task_done"]);
+		expect(new Set(destructive)).toEqual(new Set(["mark_task_done", "stop_task", "delete_task"]));
 	});
 
 	it("advertises one declaration per tool", () => {
 		expect(toRealtimeFunctionDeclarations()).toHaveLength(JARVIS_TOOL_DEFINITIONS.length);
+	});
+
+	it("keeps policy and registry consistent: every policy tool has a handler and there are no orphan handlers", () => {
+		const policyNames = [...JARVIS_TOOL_NAMES].sort();
+		const registryNames = JARVIS_TOOL_DEFINITIONS.map((tool) => tool.name).sort();
+		expect(registryNames).toEqual(policyNames);
+		// Each declared tool must also be resolvable by name through the dispatcher seam.
+		for (const name of JARVIS_TOOL_NAMES) {
+			expect(getJarvisToolDefinition(name)).toBeDefined();
+		}
+	});
+
+	it("stops a running task's agent via the injected action", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("stop_task");
+		const result = await definition?.handler({ taskId: "a" }, ctx);
+		expect(ctx.actions.stopTask).toHaveBeenCalledWith("a");
+		expect(result).toMatchObject({ ok: true, taskId: "a", stoppedFromState: "running" });
+	});
+
+	it("refuses to stop a task that has no running agent", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("stop_task");
+		// Task "b" exists (review) but has no live session.
+		await expect(definition?.handler({ taskId: "b" }, ctx)).rejects.toThrow();
+		expect(ctx.actions.stopTask).not.toHaveBeenCalled();
+	});
+
+	it("deletes an existing task via the injected action", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("delete_task");
+		const result = await definition?.handler({ taskId: "b" }, ctx);
+		expect(ctx.actions.deleteTask).toHaveBeenCalledWith("b");
+		expect(result).toMatchObject({ ok: true, taskId: "b" });
+	});
+
+	it("refuses to delete a task that does not exist", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("delete_task");
+		await expect(definition?.handler({ taskId: "missing" }, ctx)).rejects.toThrow();
+		expect(ctx.actions.deleteTask).not.toHaveBeenCalled();
 	});
 
 	it("creates a task via the injected action", async () => {

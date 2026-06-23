@@ -1,9 +1,15 @@
 // Single source of truth for classifying Jarvis voice tools as safe vs.
 // destructive. Imported by both the backend realtime token/proxy layer and the
 // browser tool dispatcher so the destructive-action gate cannot drift between
-// the two sides. A tool is "destructive" when invoking it can lose work or move
-// a task out of an active column without an easy undo (done/trash, delete,
-// mass-column operations, discarding uncommitted changes).
+// the two sides. A tool is "destructive" when invoking it can lose work or
+// interrupt an agent without an easy undo: archiving a finished task
+// (mark_task_done), stopping a running agent mid-task (stop_task), or
+// permanently deleting a task and its workspace (delete_task).
+//
+// Every name here MUST have a matching handler in the browser tool registry and
+// vice-versa — the model must never be advertised a tool that has no handler.
+// That invariant is asserted by the registry/policy consistency test, so do not
+// add a name here without also adding its registry definition.
 
 /** Every Jarvis voice tool the realtime model is allowed to call. */
 export const JARVIS_TOOL_NAMES = [
@@ -18,10 +24,8 @@ export const JARVIS_TOOL_NAMES = [
 	"unlink_tasks",
 	"send_agent_message",
 	"mark_task_done",
-	"trash_task",
+	"stop_task",
 	"delete_task",
-	"clear_column",
-	"discard_task_changes",
 ] as const;
 
 export type JarvisToolName = (typeof JARVIS_TOOL_NAMES)[number];
@@ -33,10 +37,8 @@ export type JarvisToolClassification = "safe" | "destructive";
 // set; everything else in JARVIS_TOOL_NAMES is treated as safe.
 const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<JarvisToolName> = new Set<JarvisToolName>([
 	"mark_task_done",
-	"trash_task",
+	"stop_task",
 	"delete_task",
-	"clear_column",
-	"discard_task_changes",
 ]);
 
 export function isJarvisToolName(value: string): value is JarvisToolName {

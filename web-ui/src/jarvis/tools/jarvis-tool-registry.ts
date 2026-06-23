@@ -9,6 +9,7 @@
 // manual UI's optimistic state, persistence, and concurrency handling. No new
 // privileged endpoints are introduced here.
 import { classifyJarvisTool, type JarvisToolClassification, type JarvisToolName } from "@runtime-jarvis-tool-policy";
+import type { RuntimeTaskSessionState } from "@/runtime/types";
 import type { BoardColumnId } from "@/types/board";
 import { buildBoardContext, type JarvisBoardSnapshot } from "../context/build-board-context";
 import {
@@ -72,6 +73,24 @@ function requireExistingTask(snapshot: JarvisBoardSnapshot, taskId: string): Boa
 		throw new JarvisToolArgumentError(`No task with id "${taskId}" exists on the board.`);
 	}
 	return column;
+}
+
+// Session states where a live agent is actually working and can be stopped.
+const STOPPABLE_SESSION_STATES: ReadonlySet<RuntimeTaskSessionState> = new Set<RuntimeTaskSessionState>([
+	"running",
+	"queued",
+]);
+
+/** Validate that a task exists AND has a live agent to stop; returns its state. */
+function requireRunningSession(snapshot: JarvisBoardSnapshot, taskId: string): RuntimeTaskSessionState {
+	requireExistingTask(snapshot, taskId);
+	const state = snapshot.sessions[taskId]?.state;
+	if (!state || !STOPPABLE_SESSION_STATES.has(state)) {
+		throw new JarvisToolArgumentError(
+			`Task "${taskId}" has no running agent to stop (current state: ${state ?? "not started"}).`,
+		);
+	}
+	return state;
 }
 
 function taskTitle(snapshot: JarvisBoardSnapshot, taskId: string): string {
@@ -275,6 +294,45 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 			const fromColumn = requireExistingTask(snapshot, taskId);
 			await context.actions.markTaskDone(taskId, fromColumn);
 			return { ok: true, taskId, title: taskTitle(snapshot, taskId) };
+		},
+		(args) => (typeof args.taskId === "string" ? args.taskId : ""),
+	),
+	defineTool(
+		"stop_task",
+		"Stop (cancel) the running agent on an in-progress task. Destructive — it interrupts live work, so it is gated behind explicit confirmation.",
+		{
+			type: "object",
+			properties: {
+				taskId: { type: "string", description: "The task whose running agent should be stopped." },
+			},
+			required: ["taskId"],
+		},
+		async (args, context) => {
+			const taskId = requireString(args, "taskId");
+			const snapshot = context.reads.getBoardSnapshot();
+			const state = requireRunningSession(snapshot, taskId);
+			await context.actions.stopTask(taskId);
+			return { ok: true, taskId, title: taskTitle(snapshot, taskId), stoppedFromState: state };
+		},
+		(args) => (typeof args.taskId === "string" ? args.taskId : ""),
+	),
+	defineTool(
+		"delete_task",
+		"Permanently delete a task and tear down its workspace; this cannot be undone. Destructive — gated behind explicit confirmation. To merely archive a finished task use mark_task_done instead.",
+		{
+			type: "object",
+			properties: {
+				taskId: { type: "string", description: "The task to permanently delete." },
+			},
+			required: ["taskId"],
+		},
+		async (args, context) => {
+			const taskId = requireString(args, "taskId");
+			const snapshot = context.reads.getBoardSnapshot();
+			requireExistingTask(snapshot, taskId);
+			const title = taskTitle(snapshot, taskId);
+			await context.actions.deleteTask(taskId);
+			return { ok: true, taskId, title };
 		},
 		(args) => (typeof args.taskId === "string" ? args.taskId : ""),
 	),

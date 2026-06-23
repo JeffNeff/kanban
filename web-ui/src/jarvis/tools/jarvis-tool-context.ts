@@ -44,6 +44,10 @@ export interface JarvisBoardActions {
 	moveTask: (taskId: string, toColumnId: BoardColumnId) => Promise<void>;
 	/** Destructive: archive a finished task (wired to the move-to-trash handler). */
 	markTaskDone: (taskId: string, fromColumnId: BoardColumnId) => Promise<void>;
+	/** Destructive: stop a running agent on a task (wired to runtime stopTaskSession). */
+	stopTask: (taskId: string) => Promise<void>;
+	/** Destructive: permanently delete a task and tear down its workspace/session. */
+	deleteTask: (taskId: string) => Promise<void>;
 	linkTasks: (blockerTaskId: string, blockedTaskId: string) => Promise<void>;
 	unlinkTasks: (dependencyId: string) => Promise<void>;
 	sendAgentMessage: (taskId: string, message: string) => Promise<void>;

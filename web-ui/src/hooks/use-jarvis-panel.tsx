@@ -45,6 +45,8 @@ export interface UseJarvisPanelInput {
 	defaultTaskBranchRef: string | null;
 	onStartTask: (taskId: string) => void;
 	onMarkTaskDone: (taskId: string) => void;
+	onStopTask: (taskId: string) => Promise<void>;
+	onDeleteTask: (taskId: string) => void;
 	onLinkTasks: (blockerTaskId: string, blockedTaskId: string) => void;
 	onUnlinkTasks: (dependencyId: string) => void;
 	onSendAgentMessage: (taskId: string, message: string) => Promise<ClineChatActionResult>;
@@ -64,6 +66,8 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		defaultTaskBranchRef,
 		onStartTask,
 		onMarkTaskDone,
+		onStopTask,
+		onDeleteTask,
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
@@ -88,6 +92,8 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		defaultTaskBranchRef,
 		onStartTask,
 		onMarkTaskDone,
+		onStopTask,
+		onDeleteTask,
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
