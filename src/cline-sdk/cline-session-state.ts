@@ -75,6 +75,8 @@ export function cloneSummary(summary: RuntimeTaskSessionSummary): RuntimeTaskSes
 		latestHookActivity: summary.latestHookActivity ? { ...summary.latestHookActivity } : null,
 		latestTurnCheckpoint: summary.latestTurnCheckpoint ? { ...summary.latestTurnCheckpoint } : null,
 		previousTurnCheckpoint: summary.previousTurnCheckpoint ? { ...summary.previousTurnCheckpoint } : null,
+		health: summary.health ? { ...summary.health } : (summary.health ?? null),
+		autoRecovery: summary.autoRecovery ? { ...summary.autoRecovery } : (summary.autoRecovery ?? null),
 	};
 }
 
@@ -104,6 +106,8 @@ export function createDefaultSummary(taskId: string): RuntimeTaskSessionSummary 
 		warningMessage: null,
 		latestTurnCheckpoint: null,
 		previousTurnCheckpoint: null,
+		health: null,
+		autoRecovery: null,
 	};
 }
 
@@ -367,6 +371,22 @@ export function finishToolCallMessage(
 	return message;
 }
 
+// Cap each tool input/output/error section embedded in a chat message. Tool
+// payloads inline whole file reads and command output, so without a bound a
+// single long-running task accumulates unbounded message content in the server
+// heap (the root of the slow OOM in cline/kanban#273). The full, untruncated
+// payload still lives in the SDK's persisted session artifacts; this only
+// bounds the Kanban-side in-memory + hydrated chat representation.
+const MAX_TOOL_PAYLOAD_CHARS = 16_384;
+
+function truncateToolPayload(text: string, maxChars = MAX_TOOL_PAYLOAD_CHARS): string {
+	if (text.length <= maxChars) {
+		return text;
+	}
+	const omitted = text.length - maxChars;
+	return `${text.slice(0, maxChars)}\n… [truncated ${omitted.toLocaleString("en-US")} characters]`;
+}
+
 function stringifyPayload(payload: unknown): string {
 	if (payload === undefined || payload === null) {
 		return "";
@@ -393,16 +413,16 @@ function buildToolCallContent(input: {
 	const inputText = stringifyPayload(input.input);
 	if (inputText) {
 		lines.push("Input:");
-		lines.push(inputText);
+		lines.push(truncateToolPayload(inputText));
 	}
 	if (input.error) {
 		lines.push("Error:");
-		lines.push(input.error);
+		lines.push(truncateToolPayload(input.error));
 	} else if (input.output !== undefined) {
 		const outputText = stringifyPayload(input.output);
 		if (outputText) {
 			lines.push("Output:");
-			lines.push(outputText);
+			lines.push(truncateToolPayload(outputText));
 		}
 	}
 	if (typeof input.durationMs === "number" && Number.isFinite(input.durationMs)) {
@@ -416,7 +436,15 @@ function updateMessageInEntry(
 	messageId: string,
 	updater: (currentMessage: ClineTaskMessage) => ClineTaskMessage,
 ): ClineTaskMessage | null {
-	const messageIndex = entry.messages.findIndex((message) => message.id === messageId);
+	// Streaming deltas always target the most recently appended active message,
+	// and messages are only ever appended or replaced in place (never removed),
+	// so the tail is the hot path. Checking it first keeps per-delta updates O(1)
+	// instead of an O(n) findIndex over the whole transcript on every chunk.
+	const lastIndex = entry.messages.length - 1;
+	const messageIndex =
+		lastIndex >= 0 && entry.messages[lastIndex]?.id === messageId
+			? lastIndex
+			: entry.messages.findIndex((message) => message.id === messageId);
 	if (messageIndex < 0) {
 		return null;
 	}

@@ -15,13 +15,13 @@ import {
 	findCardSelection,
 	getTaskColumnId,
 	moveTaskToColumn,
+	removeTask,
 	updateTask,
 } from "@/state/board-state";
 import { clearTaskWorkspaceInfo, setTaskWorkspaceInfo } from "@/stores/workspace-metadata-store";
 import type { SendTerminalInputOptions } from "@/terminal/terminal-input";
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
 import { resolveTaskAutoReviewMode } from "@/types";
-import { getNextDetailTaskIdAfterTrashMove } from "@/utils/detail-view-task-order";
 import {
 	getBrowserNotificationPermission,
 	hasPromptedForBrowserNotificationPermission,
@@ -57,6 +57,7 @@ interface UseBoardInteractionsInput {
 	setIsClearTrashDialogOpen: Dispatch<SetStateAction<boolean>>;
 	setIsGitHistoryOpen: Dispatch<SetStateAction<boolean>>;
 	stopTaskSession: (taskId: string) => Promise<void>;
+	disposeTaskChatSession: (taskId: string) => Promise<void>;
 	cleanupTaskWorkspace: (taskId: string) => Promise<unknown>;
 	ensureTaskWorkspace: UseTaskSessionsResult["ensureTaskWorkspace"];
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
@@ -83,7 +84,9 @@ export interface UseBoardInteractionsResult {
 	handleCardSelect: (taskId: string) => void;
 	handleMoveToTrash: () => void;
 	handleMoveReviewCardToTrash: (taskId: string) => void;
+	handleDeleteTask: (taskId: string) => void;
 	handleRestoreTaskFromTrash: (taskId: string) => void;
+	handleResumeTask: (taskId: string) => void;
 	handleCancelAutomaticTaskAction: (taskId: string) => void;
 	handleOpenClearTrash: () => void;
 	handleConfirmClearTrash: () => void;
@@ -105,6 +108,7 @@ export function useBoardInteractions({
 	setIsClearTrashDialogOpen,
 	setIsGitHistoryOpen,
 	stopTaskSession,
+	disposeTaskChatSession,
 	cleanupTaskWorkspace,
 	ensureTaskWorkspace,
 	startTaskSession,
@@ -433,7 +437,6 @@ export function useBoardInteractions({
 		setBoard((currentBoard) => {
 			let nextBoard = currentBoard;
 			const previousSessions = previousSessionsRef.current;
-			const blockedInterruptedTaskIds = new Set<string>();
 			for (const summary of Object.values(sessions)) {
 				const previous = previousSessions[summary.taskId];
 				if (previous && previous.updatedAt > summary.updatedAt) {
@@ -462,49 +465,15 @@ export function useBoardInteractions({
 					if (moved.moved) {
 						nextBoard = moved.board;
 					}
-					continue;
 				}
-				if (
-					summary.state === "interrupted" &&
-					previous?.state !== "interrupted" &&
-					columnId &&
-					columnId !== "trash"
-				) {
-					const nextTaskId = getNextDetailTaskIdAfterTrashMove(nextBoard, summary.taskId);
-					const programmaticMoveAttempt = tryProgrammaticCardMove(summary.taskId, columnId, "trash", {
-						skipTrashWorkflow: true,
-					});
-					if (programmaticMoveAttempt === "started" || programmaticMoveAttempt === "blocked") {
-						if (programmaticMoveAttempt === "blocked") {
-							blockedInterruptedTaskIds.add(summary.taskId);
-						}
-						setSelectedTaskId((currentSelectedTaskId) =>
-							currentSelectedTaskId === summary.taskId ? nextTaskId : currentSelectedTaskId,
-						);
-						continue;
-					}
-					const moved = moveTaskToColumn(nextBoard, summary.taskId, "trash", { insertAtTop: true });
-					if (moved.moved) {
-						setSelectedTaskId((currentSelectedTaskId) =>
-							currentSelectedTaskId === summary.taskId ? nextTaskId : currentSelectedTaskId,
-						);
-						nextBoard = moved.board;
-					}
-				}
+				// `interrupted` means the live process died across a restart/crash, not
+				// that the work should be discarded (issue #411). Leave the card in its
+				// column so the user can Resume it; do NOT auto-move it to Done.
 			}
-			const nextPreviousSessions = { ...sessions };
-			for (const taskId of blockedInterruptedTaskIds) {
-				const previousSession = previousSessions[taskId];
-				if (previousSession) {
-					nextPreviousSessions[taskId] = previousSession;
-					continue;
-				}
-				delete nextPreviousSessions[taskId];
-			}
-			previousSessionsRef.current = nextPreviousSessions;
+			previousSessionsRef.current = { ...sessions };
 			return nextBoard;
 		});
-	}, [programmaticCardMoveCycle, sessions, setBoard, setSelectedTaskId, tryProgrammaticCardMove]);
+	}, [programmaticCardMoveCycle, sessions, setBoard, tryProgrammaticCardMove]);
 
 	const { confirmMoveTaskToTrash, handleCreateDependency, handleDeleteDependency, requestMoveTaskToTrash } =
 		useLinkedBacklogTaskActions({
@@ -797,6 +766,21 @@ export function useBoardInteractions({
 		[board, resumeTaskFromTrash, setBoard, tryProgrammaticCardMove],
 	);
 
+	// Resume a task whose live session was interrupted by a restart/crash (#411).
+	// The card is already in In Progress or Review, so no column move is needed:
+	// we just reconnect the agent (the existing resume path drives the agent CLI's
+	// --continue/resume flags so the prior conversation is restored).
+	const handleResumeTask = useCallback(
+		(taskId: string) => {
+			const selection = findCardSelection(board, taskId);
+			if (!selection || (selection.column.id !== "review" && selection.column.id !== "in_progress")) {
+				return;
+			}
+			void resumeTaskFromTrash(selection.card, taskId);
+		},
+		[board, resumeTaskFromTrash],
+	);
+
 	const handleCancelAutomaticTaskAction = useCallback(
 		(taskId: string) => {
 			setBoard((currentBoard) => {
@@ -851,12 +835,17 @@ export function useBoardInteractions({
 			await Promise.all(
 				taskIds.map(async (taskId) => {
 					await stopTaskSession(taskId);
+					// Permanent deletion (clearing trash): drop the server-side session
+					// state, not just the worktree, so transcripts stop accumulating in
+					// the runtime heap.
+					await disposeTaskChatSession(taskId);
 					await cleanupTaskWorkspace(taskId);
 				}),
 			);
 		})();
 	}, [
 		cleanupTaskWorkspace,
+		disposeTaskChatSession,
 		selectedTaskId,
 		setBoard,
 		setIsClearTrashDialogOpen,
@@ -865,6 +854,48 @@ export function useBoardInteractions({
 		stopTaskSession,
 		trashTaskIds,
 	]);
+
+	// Permanently delete a single task: drop it from the board and tear down its
+	// runtime session + worktree, mirroring the clear-trash teardown but scoped to
+	// one task. Used by the Jarvis `delete_task` voice tool (destructive, gated).
+	const handleDeleteTask = useCallback(
+		(taskId: string) => {
+			if (!findCardSelection(board, taskId)) {
+				return;
+			}
+			setBoard((currentBoard) => removeTask(currentBoard, taskId).board);
+			setSessions((currentSessions) => {
+				if (!(taskId in currentSessions)) {
+					return currentSessions;
+				}
+				const nextSessions = { ...currentSessions };
+				delete nextSessions[taskId];
+				return nextSessions;
+			});
+			if (selectedTaskId === taskId) {
+				setSelectedTaskId(null);
+			}
+			clearTaskWorkspaceInfo(taskId);
+
+			void (async () => {
+				await stopTaskSession(taskId);
+				// Permanent deletion: drop the server-side session state (not just the
+				// worktree) so transcripts stop accumulating in the runtime heap.
+				await disposeTaskChatSession(taskId);
+				await cleanupTaskWorkspace(taskId);
+			})();
+		},
+		[
+			board,
+			cleanupTaskWorkspace,
+			disposeTaskChatSession,
+			selectedTaskId,
+			setBoard,
+			setSelectedTaskId,
+			setSessions,
+			stopTaskSession,
+		],
+	);
 
 	const resetBoardInteractionsState = useCallback(() => {
 		previousSessionsRef.current = {};
@@ -893,7 +924,9 @@ export function useBoardInteractions({
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveReviewCardToTrash,
+		handleDeleteTask,
 		handleRestoreTaskFromTrash,
+		handleResumeTask,
 		handleCancelAutomaticTaskAction,
 		handleOpenClearTrash,
 		handleConfirmClearTrash,

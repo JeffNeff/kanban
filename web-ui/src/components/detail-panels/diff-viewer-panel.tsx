@@ -16,7 +16,7 @@ import {
 	useIncrementalExpand,
 } from "@/components/shared/diff-renderer";
 import { Button } from "@/components/ui/button";
-import type { RuntimeWorkspaceFileChange } from "@/runtime/types";
+import type { RuntimeWorkspaceFileChange, RuntimeWorkspaceFileTextOmitReason } from "@/runtime/types";
 import { buildFileTree } from "@/utils/file-tree";
 import { isBinaryFilePath } from "@/utils/is-binary-file-path";
 import { isMacPlatform } from "@/utils/platform";
@@ -26,6 +26,8 @@ interface FileDiffGroup {
 	entries: Array<{
 		id: string;
 		isBinary: boolean;
+		textOmitted: boolean;
+		omitReason: RuntimeWorkspaceFileTextOmitReason | undefined;
 		oldText: string | null;
 		newText: string;
 	}>;
@@ -502,6 +504,24 @@ function SplitDiff({
 	);
 }
 
+function OmittedDiffNotice({
+	reason,
+	isSelected,
+}: {
+	reason: RuntimeWorkspaceFileTextOmitReason | undefined;
+	isSelected: boolean;
+}): React.ReactElement {
+	// Diff text is loaded lazily for the selected file; the selected entry is
+	// already being fetched, the rest load when the user navigates to them.
+	const label =
+		reason === "too-large"
+			? "This file is too large to display."
+			: isSelected
+				? "Loading diff…"
+				: "Select this file to load its diff.";
+	return <div className="px-3 py-4 text-[12px] text-text-tertiary">{label}</div>;
+}
+
 export function DiffViewerPanel({
 	workspaceFiles,
 	selectedPath,
@@ -533,7 +553,9 @@ export function DiffViewerPanel({
 		return (workspaceFiles ?? []).map((file, index) => ({
 			id: `workspace-${file.path}-${index}`,
 			path: file.path,
-			isBinary: isBinaryFilePath(file.path),
+			isBinary: isBinaryFilePath(file.path) || file.omitReason === "binary",
+			textOmitted: file.textOmitted === true,
+			omitReason: file.omitReason,
 			oldText: file.oldText,
 			newText: file.newText ?? "",
 			additions: file.additions,
@@ -562,6 +584,8 @@ export function DiffViewerPanel({
 			group.entries.push({
 				id: entry.id,
 				isBinary: entry.isBinary,
+				textOmitted: entry.textOmitted,
+				omitReason: entry.omitReason,
 				oldText: entry.oldText,
 				newText: entry.newText,
 			});
@@ -889,7 +913,12 @@ export function DiffViewerPanel({
 										>
 											{group.entries.map((entry) => (
 												<div key={entry.id} className="kb-diff-entry">
-													{entry.isBinary ? null : viewMode === "split" ? (
+													{entry.isBinary ? null : entry.textOmitted ? (
+														<OmittedDiffNotice
+															reason={entry.omitReason}
+															isSelected={selectedPath === group.path}
+														/>
+													) : viewMode === "split" ? (
 														<SplitDiff
 															path={group.path}
 															oldText={entry.oldText}

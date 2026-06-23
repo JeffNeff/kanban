@@ -68,8 +68,9 @@ class FakeTerminalManager implements TerminalSessionService {
 			rows: 24,
 		}),
 	);
-	recoverStaleSession = vi.fn(() => createSummary());
-	writeInput = vi.fn(() => createSummary());
+	hasActiveSession = vi.fn(() => true);
+	recoverStaleSession = vi.fn((): RuntimeTaskSessionSummary | null => createSummary());
+	writeInput = vi.fn((): RuntimeTaskSessionSummary | null => createSummary());
 	resize = vi.fn(() => true);
 	pauseOutput = vi.fn(() => true);
 	resumeOutput = vi.fn(() => true);
@@ -463,5 +464,48 @@ describe("createTerminalWebSocketBridge", () => {
 		await closeSocket(controlSocketA.socket);
 		await closeSocket(ioSocketB.socket);
 		await closeSocket(controlSocketB.socket);
+	});
+
+	it("flags requiresResume on restore for a restored review session without a live process (#411)", async () => {
+		terminalManager.hasActiveSession.mockReturnValue(false);
+		terminalManager.recoverStaleSession.mockReturnValue({
+			...createSummary(),
+			state: "awaiting_review",
+			reviewReason: "interrupted",
+		});
+		const controlUrl = `${runtimeUrl}/api/terminal/control?taskId=${TASK_ID}&workspaceId=${WORKSPACE_ID}&clientId=resume-client`;
+		const control = await openQueuedWebSocket(controlUrl);
+		const restore = await waitForControlMessage(control, (message) => message.type === "restore");
+
+		expect(restore).toMatchObject({ type: "restore", requiresResume: true });
+
+		await closeSocket(control.socket);
+	});
+
+	it("keeps a restored review IO socket open and nudges the user to Resume on input (#411)", async () => {
+		terminalManager.hasActiveSession.mockReturnValue(false);
+		terminalManager.recoverStaleSession.mockReturnValue({
+			...createSummary(),
+			state: "interrupted",
+			reviewReason: "interrupted",
+		});
+		terminalManager.writeInput.mockReturnValue(null);
+		const ioUrl = `${runtimeUrl}/api/terminal/io?taskId=${TASK_ID}&workspaceId=${WORKSPACE_ID}&clientId=resume-client`;
+		const ioSocket = await openQueuedWebSocket(ioUrl);
+
+		ioSocket.socket.send(Buffer.from("\r", "utf8"));
+		const hint = await waitForIoMessage(ioSocket);
+		expect(hint.toString("utf8")).toContain("Use Resume to reconnect");
+
+		// The socket must stay open instead of being torn down on the first keypress.
+		await new Promise<void>((resolve, reject) => {
+			const timeoutId = setTimeout(resolve, 100);
+			ioSocket.socket.once("close", () => {
+				clearTimeout(timeoutId);
+				reject(new Error("Expected restored review IO socket to remain open."));
+			});
+		});
+
+		await closeSocket(ioSocket.socket);
 	});
 });

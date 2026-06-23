@@ -113,6 +113,14 @@ function createRuntimeConfig(selectedAgentId: RuntimeConfigResponse["selectedAge
 		openPrPromptTemplate: "pr",
 		commitPromptTemplateDefault: "commit",
 		openPrPromptTemplateDefault: "pr",
+		jarvisEnabled: false,
+		jarvisRealtimeProvider: "gemini-live",
+		jarvisRealtimeModel: "",
+		jarvisVertexRegion: "",
+		jarvisVoice: "",
+		jarvisProactiveEnabled: false,
+		jarvisAllowDestructiveActions: false,
+		jarvisCredentialConfigured: false,
 	};
 }
 

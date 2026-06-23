@@ -46,19 +46,24 @@ function createWorkspaceChangesResponse(path: string): RuntimeWorkspaceChangesRe
 
 interface HookSnapshot {
 	paths: string[];
+	changes: RuntimeWorkspaceChangesResponse | null;
 	isLoading: boolean;
 	isRuntimeAvailable: boolean;
 }
 
 function HookHarness({
 	taskId,
+	stateVersion = 0,
 	viewKey = null,
 	clearOnViewTransition = true,
+	textPath = null,
 	onSnapshot,
 }: {
 	taskId: string;
+	stateVersion?: number;
 	viewKey?: string | null;
 	clearOnViewTransition?: boolean;
+	textPath?: string | null;
 	onSnapshot: (snapshot: HookSnapshot) => void;
 }): null {
 	const workspaceChanges = useRuntimeWorkspaceChanges(
@@ -66,15 +71,17 @@ function HookHarness({
 		"project-1",
 		"main",
 		"working_copy",
-		0,
+		stateVersion,
 		null,
 		viewKey,
 		clearOnViewTransition,
+		textPath,
 	);
 
 	useEffect(() => {
 		onSnapshot({
 			paths: workspaceChanges.changes?.files.map((file) => file.path) ?? [],
+			changes: workspaceChanges.changes,
 			isLoading: workspaceChanges.isLoading,
 			isRuntimeAvailable: workspaceChanges.isRuntimeAvailable,
 		});
@@ -277,5 +284,120 @@ describe("useRuntimeWorkspaceChanges", () => {
 			isLoading: false,
 			isRuntimeAvailable: true,
 		});
+	});
+
+	it("echoes the state key and keeps the previous diff object on unchanged responses", async () => {
+		const firstResponse = {
+			...createWorkspaceChangesResponse("task-a.ts"),
+			stateKey: "key-1",
+		};
+		getChangesQueryMock.mockResolvedValueOnce(firstResponse);
+		getChangesQueryMock.mockResolvedValueOnce({
+			repoRoot: "/tmp/project",
+			generatedAt: Date.now(),
+			files: [],
+			stateKey: "key-1",
+			unchanged: true,
+		});
+
+		const snapshots: HookSnapshot[] = [];
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					taskId="task-a"
+					textPath="task-a.ts"
+					onSnapshot={(snapshot) => {
+						snapshots.push(snapshot);
+					}}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(getChangesQueryMock.mock.calls[0]?.[0]).toMatchObject({
+			lazyText: true,
+			textPath: "task-a.ts",
+		});
+		expect(getChangesQueryMock.mock.calls[0]?.[0]?.knownStateKey).toBeUndefined();
+		const settledChanges = snapshots.at(-1)?.changes;
+		expect(settledChanges?.files.map((file) => file.path)).toEqual(["task-a.ts"]);
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					taskId="task-a"
+					stateVersion={1}
+					textPath="task-a.ts"
+					onSnapshot={(snapshot) => {
+						snapshots.push(snapshot);
+					}}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(getChangesQueryMock.mock.calls[1]?.[0]).toMatchObject({ knownStateKey: "key-1" });
+		// The unchanged stub must not replace the data: identity is preserved so
+		// consumers skip re-rendering.
+		expect(snapshots.at(-1)?.changes).toBe(settledChanges);
+		expect(snapshots.at(-1)).toMatchObject({
+			paths: ["task-a.ts"],
+			isLoading: false,
+		});
+	});
+
+	it("withholds the state key when the selected file's text has not been loaded yet", async () => {
+		const metadataOnlyResponse: RuntimeWorkspaceChangesResponse = {
+			repoRoot: "/tmp/project",
+			generatedAt: Date.now(),
+			files: [
+				{
+					path: "task-a.ts",
+					status: "modified",
+					additions: 3,
+					deletions: 1,
+					oldText: null,
+					newText: null,
+					textOmitted: true,
+					omitReason: "not-loaded",
+				},
+			],
+			stateKey: "key-1",
+		};
+		getChangesQueryMock.mockResolvedValue(metadataOnlyResponse);
+
+		const snapshots: HookSnapshot[] = [];
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					taskId="task-a"
+					textPath="task-a.ts"
+					onSnapshot={(snapshot) => {
+						snapshots.push(snapshot);
+					}}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					taskId="task-a"
+					stateVersion={1}
+					textPath="task-a.ts"
+					onSnapshot={(snapshot) => {
+						snapshots.push(snapshot);
+					}}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		// The selected file still needs its text, so the poll must not be
+		// answered with an unchanged stub.
+		expect(getChangesQueryMock.mock.calls[1]?.[0]?.knownStateKey).toBeUndefined();
 	});
 });

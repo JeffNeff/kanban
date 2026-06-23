@@ -23,6 +23,7 @@ import {
 	type RuntimeTaskChatMessagesRequest,
 	type RuntimeTaskChatReloadRequest,
 	type RuntimeTaskChatSendRequest,
+	type RuntimeTaskSessionDisposeRequest,
 	type RuntimeTaskSessionInputRequest,
 	type RuntimeTaskSessionStartRequest,
 	type RuntimeTaskSessionStopRequest,
@@ -55,6 +56,7 @@ import {
 	runtimeTaskChatMessagesRequestSchema,
 	runtimeTaskChatReloadRequestSchema,
 	runtimeTaskChatSendRequestSchema,
+	runtimeTaskSessionDisposeRequestSchema,
 	runtimeTaskSessionInputRequestSchema,
 	runtimeTaskSessionStartRequestSchema,
 	runtimeTaskSessionStopRequestSchema,
@@ -246,6 +248,17 @@ export function parseTaskSessionStopRequest(value: unknown): RuntimeTaskSessionS
 	};
 }
 
+export function parseTaskSessionDisposeRequest(value: unknown): RuntimeTaskSessionDisposeRequest {
+	const parsed = parseWithSchema(runtimeTaskSessionDisposeRequestSchema, value);
+	const taskId = parsed.taskId.trim();
+	if (!taskId) {
+		throw new Error("Invalid task session dispose payload.");
+	}
+	return {
+		taskId,
+	};
+}
+
 export function parseTaskSessionInputRequest(value: unknown): RuntimeTaskSessionInputRequest {
 	const parsed = parseWithSchema(runtimeTaskSessionInputRequestSchema, value);
 	const taskId = parsed.taskId.trim();
@@ -264,8 +277,11 @@ export function parseTaskChatMessagesRequest(value: unknown): RuntimeTaskChatMes
 	if (!taskId) {
 		throw new Error("Task chat taskId cannot be empty.");
 	}
+	const before = parsed.before?.trim();
 	return {
 		taskId,
+		...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+		...(before ? { before } : {}),
 	};
 }
 

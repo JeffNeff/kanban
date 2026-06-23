@@ -101,6 +101,10 @@ export function resolveAgentCommand(runtimeConfig: RuntimeConfigState): Resolved
 export function buildRuntimeConfigResponse(
 	runtimeConfig: RuntimeConfigState,
 	clineProviderSettings: RuntimeClineProviderSettings,
+	// Whether the active Jarvis realtime provider's credential is available
+	// server-side. Injected by the caller from the Jarvis credential service so
+	// this pure builder stays free of filesystem/secret access.
+	jarvisCredentialConfigured: boolean,
 ): RuntimeConfigResponse {
 	const detectedCommands = detectInstalledCommands();
 	const agents = getCuratedDefinitions(runtimeConfig, detectedCommands);
@@ -124,5 +128,13 @@ export function buildRuntimeConfigResponse(
 		openPrPromptTemplate: runtimeConfig.openPrPromptTemplate,
 		commitPromptTemplateDefault: runtimeConfig.commitPromptTemplateDefault,
 		openPrPromptTemplateDefault: runtimeConfig.openPrPromptTemplateDefault,
+		jarvisEnabled: runtimeConfig.jarvisEnabled,
+		jarvisRealtimeProvider: runtimeConfig.jarvisRealtimeProvider,
+		jarvisRealtimeModel: runtimeConfig.jarvisRealtimeModel,
+		jarvisVertexRegion: runtimeConfig.jarvisVertexRegion,
+		jarvisVoice: runtimeConfig.jarvisVoice,
+		jarvisProactiveEnabled: runtimeConfig.jarvisProactiveEnabled,
+		jarvisAllowDestructiveActions: runtimeConfig.jarvisAllowDestructiveActions,
+		jarvisCredentialConfigured,
 	};
 }

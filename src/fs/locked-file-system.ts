@@ -13,11 +13,33 @@ const DEFAULT_LOCK_RETRIES: NonNullable<LockOptions["retries"]> = {
 	randomize: false,
 };
 
+export interface LockWaitProgress {
+	/** Milliseconds elapsed since this acquisition started waiting. */
+	elapsedMs: number;
+	/** Number of contended attempts so far. */
+	attempts: number;
+}
+
 interface BaseLockRequest {
 	path: string;
 	staleMs?: number;
 	retries?: LockOptions["retries"];
 	onCompromised?: LockOptions["onCompromised"];
+	/**
+	 * When true, contention (ELOCKED) never fails the acquisition. The lock is
+	 * retried indefinitely until it can be held — or until the current holder's
+	 * lockfile goes stale and is reclaimed. Use for operations that must queue
+	 * rather than hard-fail under heavy concurrency (e.g. task worktree setup when
+	 * many tasks start at once), where the previous fixed retry budget caused
+	 * queued callers to throw ELOCKED.
+	 */
+	waitForever?: boolean;
+	/**
+	 * Invoked while waiting for a contended `waitForever` lock so callers can
+	 * surface "still waiting" progress. Never invoked once the lock is held, and
+	 * never invoked for non-`waitForever` requests.
+	 */
+	onWaiting?: (progress: LockWaitProgress) => void;
 }
 
 export interface FileLockRequest extends BaseLockRequest {
@@ -35,8 +57,27 @@ export type LockRequest = FileLockRequest | DirectoryLockRequest;
 
 interface NormalizedLockRequest {
 	path: string;
+	lockfilePath: string;
 	options: LockOptions;
 	sortKey: string;
+	waitForever: boolean;
+	onWaiting?: (progress: LockWaitProgress) => void;
+}
+
+// How long to pause between contended attempts for a `waitForever` lock. Each
+// underlying proper-lockfile attempt already spends its own retry budget (and
+// reclaims a stale lock) before throwing ELOCKED, so this only paces the outer
+// loop; it does not gate stale-lock recovery.
+const WAIT_FOREVER_RETRY_DELAY_MS = 250;
+
+function isLockedError(error: unknown): boolean {
+	return (
+		typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "ELOCKED"
+	);
+}
+
+function delay(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export interface AtomicTextWriteOptions {
@@ -44,17 +85,28 @@ export interface AtomicTextWriteOptions {
 	executable?: boolean;
 }
 
+const compromisedLockfilePaths = new Set<string>();
+
+function createDefaultOnCompromisedHandler(lockfilePath: string): NonNullable<LockOptions["onCompromised"]> {
+	return (error) => {
+		// proper-lockfile invokes onCompromised from a timer callback, where its
+		// default handler rethrows and kills the whole process. It also marks the
+		// lock as released before calling this, so there is no lockfile cleanup to
+		// do here — just record the compromise and keep the process alive.
+		compromisedLockfilePaths.add(lockfilePath);
+		const message = error instanceof Error ? error.message : String(error);
+		process.stderr.write(`[kanban] File lock compromised; continuing without it: ${lockfilePath} (${message})\n`);
+	};
+}
+
 function createLockOptions(request: LockRequest, lockfilePath: string): LockOptions {
-	const options: LockOptions = {
+	return {
 		stale: request.staleMs ?? DEFAULT_LOCK_STALE_MS,
 		retries: request.retries ?? DEFAULT_LOCK_RETRIES,
 		realpath: false,
 		lockfilePath,
+		onCompromised: request.onCompromised ?? createDefaultOnCompromisedHandler(lockfilePath),
 	};
-	if (typeof request.onCompromised === "function") {
-		options.onCompromised = request.onCompromised;
-	}
-	return options;
 }
 
 async function readFileIfExists(path: string): Promise<string | null> {
@@ -75,8 +127,11 @@ export class LockedFileSystem {
 			const lockfilePath = request.lockfilePath ?? join(request.path, request.lockfileName ?? ".lock");
 			return {
 				path: request.path,
+				lockfilePath,
 				options: createLockOptions(request, lockfilePath),
 				sortKey: lockfilePath,
+				waitForever: request.waitForever ?? false,
+				onWaiting: request.onWaiting,
 			};
 		}
 
@@ -84,9 +139,32 @@ export class LockedFileSystem {
 		const lockfilePath = request.lockfilePath ?? `${request.path}.lock`;
 		return {
 			path: request.path,
+			lockfilePath,
 			options: createLockOptions(request, lockfilePath),
 			sortKey: lockfilePath,
+			waitForever: request.waitForever ?? false,
+			onWaiting: request.onWaiting,
 		};
+	}
+
+	private async acquireLock(request: NormalizedLockRequest): Promise<() => Promise<void>> {
+		if (!request.waitForever) {
+			return await lockfile.lock(request.path, request.options);
+		}
+		const startedAt = Date.now();
+		let attempts = 0;
+		for (;;) {
+			try {
+				return await lockfile.lock(request.path, request.options);
+			} catch (error) {
+				if (!isLockedError(error)) {
+					throw error;
+				}
+				attempts += 1;
+				request.onWaiting?.({ elapsedMs: Date.now() - startedAt, attempts });
+				await delay(WAIT_FOREVER_RETRY_DELAY_MS);
+			}
+		}
 	}
 
 	async withLock<T>(request: LockRequest, operation: () => Promise<T>): Promise<T> {
@@ -100,15 +178,29 @@ export class LockedFileSystem {
 		const orderedRequests = normalizedRequests
 			.slice()
 			.sort((left, right) => left.sortKey.localeCompare(right.sortKey));
-		const releases: Array<() => Promise<void>> = [];
+		const heldLocks: Array<{ lockfilePath: string; release: () => Promise<void> }> = [];
 		try {
 			for (const request of orderedRequests) {
-				releases.push(await lockfile.lock(request.path, request.options));
+				heldLocks.push({
+					lockfilePath: request.lockfilePath,
+					release: await this.acquireLock(request),
+				});
 			}
 			return await operation();
 		} finally {
-			for (const release of releases.reverse()) {
-				await release();
+			for (const heldLock of heldLocks.reverse()) {
+				try {
+					await heldLock.release();
+				} catch (error) {
+					// A compromised lock is already marked released by proper-lockfile,
+					// so releasing it rejects with ERELEASED. Release failures must not
+					// mask the operation result or crash the server.
+					const wasCompromised = compromisedLockfilePaths.delete(heldLock.lockfilePath);
+					if (!wasCompromised) {
+						const message = error instanceof Error ? error.message : String(error);
+						process.stderr.write(`[kanban] Failed to release file lock: ${heldLock.lockfilePath} (${message})\n`);
+					}
+				}
 			}
 		}
 	}

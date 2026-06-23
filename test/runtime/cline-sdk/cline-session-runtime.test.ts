@@ -12,6 +12,7 @@ function createNoopMcpRuntimeService() {
 		})),
 		getAuthStatuses: vi.fn(async () => []),
 		authorizeServer: vi.fn(),
+		dispose: vi.fn(async () => {}),
 	};
 }
 
@@ -91,6 +92,7 @@ describe("InMemoryClineSessionRuntime", () => {
 				})),
 				getAuthStatuses: vi.fn(async () => []),
 				authorizeServer: vi.fn(),
+				dispose: vi.fn(async () => {}),
 			}),
 		});
 
@@ -744,6 +746,93 @@ describe("InMemoryClineSessionRuntime", () => {
 		expect(fakeHost.delete).toHaveBeenCalledWith(liveSessionId);
 		expect(fakeHost.delete).not.toHaveBeenCalledWith("task-2-old");
 		expect(runtime.getTaskSessionId("task-1")).toBeNull();
+	});
+
+	it("restarts a task after /clear instead of losing the retained start config", async () => {
+		// Regression for #273: clearTaskSessions (the /clear command) used to drop the
+		// retained start config, so the next message threw "No previous Cline session
+		// config." It must survive /clear so the follow-up message restarts the task.
+		const fakeHost = {
+			start: vi.fn(async (input: { config?: { sessionId?: string } }) => ({
+				sessionId: input.config?.sessionId ?? "session-1",
+				result: {},
+			})),
+			send: vi.fn(async () => ({ ok: true })),
+			stop: vi.fn(async () => {}),
+			abort: vi.fn(async () => {}),
+			delete: vi.fn(async () => true),
+			dispose: vi.fn(async () => {}),
+			get: vi.fn(async () => undefined),
+			list: vi.fn(async () => []),
+			readMessages: vi.fn(async () => []),
+			subscribe: vi.fn(() => () => {}),
+		};
+
+		const runtime = createInMemoryClineSessionRuntime({
+			createSessionHost: async () => fakeHost,
+			createMcpRuntimeService: createNoopMcpRuntimeService,
+		});
+
+		await runtime.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "Investigate startup",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+		});
+
+		await runtime.clearTaskSessions("task-1");
+		expect(runtime.getTaskSessionId("task-1")).toBeNull();
+		expect(runtime.canRestartTaskSession("task-1")).toBe(true);
+
+		// The follow-up message (dispatchResolvedTaskInput -> restartTaskSession) must
+		// reuse the retained config rather than throw "No previous Cline session config".
+		await expect(
+			runtime.restartTaskSession({ taskId: "task-1", prompt: "Continue after clear" }),
+		).resolves.toMatchObject({ sessionId: expect.any(String) });
+		expect(fakeHost.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: "Continue after clear" }));
+	});
+
+	it("drops the retained start config on permanent disposal", async () => {
+		// The #273 memory bound lives on disposeTaskSessions (permanent deletion):
+		// freeing the retained start config there stops the per-task systemPrompt from
+		// leaking forever. After disposal the task can no longer be restarted.
+		const fakeHost = {
+			start: vi.fn(async (input: { config?: { sessionId?: string } }) => ({
+				sessionId: input.config?.sessionId ?? "session-1",
+				result: {},
+			})),
+			send: vi.fn(async () => ({})),
+			stop: vi.fn(async () => {}),
+			abort: vi.fn(async () => {}),
+			delete: vi.fn(async () => true),
+			dispose: vi.fn(async () => {}),
+			get: vi.fn(async () => undefined),
+			list: vi.fn(async () => []),
+			readMessages: vi.fn(async () => []),
+			subscribe: vi.fn(() => () => {}),
+		};
+
+		const runtime = createInMemoryClineSessionRuntime({
+			createSessionHost: async () => fakeHost,
+			createMcpRuntimeService: createNoopMcpRuntimeService,
+		});
+
+		await runtime.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "Investigate startup",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+		});
+
+		await runtime.disposeTaskSessions("task-1");
+		expect(runtime.canRestartTaskSession("task-1")).toBe(false);
+		await expect(runtime.restartTaskSession({ taskId: "task-1", prompt: "Continue after dispose" })).rejects.toThrow(
+			"No previous Cline session config",
+		);
 	});
 
 	it("reads persisted task history by scanning task-prefixed SDK session ids", async () => {

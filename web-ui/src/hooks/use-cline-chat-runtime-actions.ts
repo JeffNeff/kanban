@@ -38,6 +38,14 @@ interface UseClineChatRuntimeActionsResult {
 	cancelTaskChatTurn: (taskId: string) => Promise<ClineChatActionResult>;
 }
 
+// Cap how many of the most recent transcript messages a chat surface requests.
+// A long-running session can accumulate thousands of messages; loading the
+// entire array on every mount/switch wastes bandwidth and main-thread work for
+// history a user almost never scrolls back to. The server still windows by this
+// limit, so older messages stay in the SDK's persisted session and load on a
+// full reload.
+const CHAT_HISTORY_RECENT_LIMIT = 800;
+
 function toErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -81,7 +89,10 @@ export function useClineChatRuntimeActions({
 				return null;
 			}
 			try {
-				const payload = await getRuntimeTrpcClient(currentProjectId).runtime.getTaskChatMessages.query({ taskId });
+				const payload = await getRuntimeTrpcClient(currentProjectId).runtime.getTaskChatMessages.query({
+					taskId,
+					limit: CHAT_HISTORY_RECENT_LIMIT,
+				});
 				return payload.ok ? payload.messages : null;
 			} catch {
 				return null;

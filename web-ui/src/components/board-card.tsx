@@ -2,9 +2,9 @@ import { Draggable } from "@hello-pangea/dnd";
 import { getRuntimeAgentCatalogEntry } from "@runtime-agent-catalog";
 import { formatClineToolCallLabel } from "@runtime-cline-tool-call-display";
 import { buildTaskWorktreeDisplayPath } from "@runtime-task-worktree-path";
-import { AlertCircle, AlertTriangle, Bot, GitBranch, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Bot, Clock, GitBranch, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
 	formatClineReasoningEffortLabel,
@@ -141,9 +141,69 @@ function isCardCreditLimitError(summary: RuntimeTaskSessionSummary | undefined):
 	return summary.latestHookActivity?.notificationType === "credit_limit";
 }
 
+interface CardHealthIndicator {
+	kind: "api_error" | "stuck";
+	iconClassName: string;
+	tooltip: string;
+}
+
+// Map an unhealthy session-health state (set by the server-side health monitor)
+// to a card badge: red for API/agent errors, orange for stalled sessions. Returns
+// null for healthy sessions so no badge renders.
+function getCardHealthIndicator(summary: RuntimeTaskSessionSummary | undefined): CardHealthIndicator | null {
+	const health = summary?.health;
+	if (!health) {
+		return null;
+	}
+	if (health.status === "api_error") {
+		return {
+			kind: "api_error",
+			iconClassName: "text-status-red",
+			tooltip: health.lastError ?? "The agent hit an API error",
+		};
+	}
+	if (health.status === "stuck") {
+		// Use the server timestamps the monitor recorded to avoid client clock skew.
+		const idleMs =
+			health.lastActivityAt != null && health.checkedAt > health.lastActivityAt
+				? health.checkedAt - health.lastActivityAt
+				: null;
+		const idleMinutes = idleMs != null ? Math.max(1, Math.round(idleMs / 60_000)) : null;
+		return {
+			kind: "stuck",
+			iconClassName: "text-status-orange",
+			tooltip: idleMinutes
+				? `No agent activity for ~${idleMinutes} min — the session may be stuck`
+				: "The session may be stuck (no recent agent activity)",
+		};
+	}
+	return null;
+}
+
+interface CardRecoveryIndicator {
+	tooltip: string;
+}
+
+// Surface an in-flight automatic-recovery episode (driven by the server-side
+// recovery monitor) on an in-progress card: a rotating-arrow badge whose tooltip
+// names the latest action ("Auto-resumed…", "Replaced unhealthy agent…"). Only the
+// active phases render here — a recovered session goes back to the normal spinner,
+// and a failed one leaves "running" for awaiting_review/error and is surfaced
+// through the usual review/error activity row.
+function getCardRecoveryIndicator(summary: RuntimeTaskSessionSummary | undefined): CardRecoveryIndicator | null {
+	const autoRecovery = summary?.autoRecovery;
+	if (!autoRecovery || (autoRecovery.phase !== "pending" && autoRecovery.phase !== "recovering")) {
+		return null;
+	}
+	return { tooltip: autoRecovery.lastReason ?? "Attempting automatic recovery…" };
+}
+
 function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined): CardSessionActivity | null {
 	if (!summary) {
 		return null;
+	}
+	if (summary.state === "queued") {
+		return { dotColor: SESSION_ACTIVITY_COLOR.waiting, text: "Queued" };
 	}
 	if (isCardCreditLimitError(summary)) {
 		return { dotColor: SESSION_ACTIVITY_COLOR.warning, text: "Out of credits" };
@@ -210,13 +270,15 @@ function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined):
 	return null;
 }
 
-export function BoardCard({
+// Memoized so board-wide re-renders (session updates, drag state) only reach
+// cards whose props actually changed; callers must pass stable callbacks.
+export const BoardCard = React.memo(function BoardCard({
 	card,
 	index,
 	columnId,
 	sessionSummary,
 	selected = false,
-	onClick,
+	onCardClick,
 	onStart,
 	onMoveToTrash,
 	onRestoreFromTrash,
@@ -240,7 +302,7 @@ export function BoardCard({
 	columnId: BoardColumnId;
 	sessionSummary?: RuntimeTaskSessionSummary;
 	selected?: boolean;
-	onClick?: () => void;
+	onCardClick?: (card: BoardCardModel) => void;
 	onStart?: (taskId: string) => void;
 	onMoveToTrash?: (taskId: string) => void;
 	onRestoreFromTrash?: (taskId: string) => void;
@@ -397,11 +459,34 @@ export function BoardCard({
 	}, [descriptionFont, descriptionWidth, displayDescription]);
 
 	const isCreditLimit = isCardCreditLimitError(sessionSummary);
+	const healthIndicator = getCardHealthIndicator(sessionSummary);
+	const recoveryIndicator = getCardRecoveryIndicator(sessionSummary);
 	const renderStatusMarker = () => {
 		if (isCreditLimit) {
 			return <AlertTriangle size={12} className="text-status-orange" />;
 		}
 		if (columnId === "in_progress") {
+			// An in-flight recovery takes precedence over the raw health badge — it is
+			// the actionable state, and its tooltip already names the underlying cause.
+			if (recoveryIndicator) {
+				return (
+					<Tooltip side="bottom" content={recoveryIndicator.tooltip}>
+						<span className="inline-flex items-center">
+							<RotateCcw size={12} className="text-status-orange" />
+						</span>
+					</Tooltip>
+				);
+			}
+			if (healthIndicator) {
+				const HealthIcon = healthIndicator.kind === "api_error" ? AlertCircle : Clock;
+				return (
+					<Tooltip side="bottom" content={healthIndicator.tooltip}>
+						<span className="inline-flex items-center">
+							<HealthIcon size={12} className={healthIndicator.iconClassName} />
+						</span>
+					</Tooltip>
+				);
+			}
 			if (sessionSummary?.state === "failed") {
 				return <AlertCircle size={12} className="text-status-red" />;
 			}
@@ -518,8 +603,8 @@ export function BoardCard({
 							if (target?.closest("button, a, input, textarea, [contenteditable='true']")) {
 								return;
 							}
-							if (!snapshot.isDragging && onClick) {
-								onClick();
+							if (!snapshot.isDragging && onCardClick) {
+								onCardClick(card);
 							}
 						}}
 						style={{
@@ -854,4 +939,4 @@ export function BoardCard({
 			}}
 		</Draggable>
 	);
-}
+});

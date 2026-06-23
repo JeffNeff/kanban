@@ -15,8 +15,11 @@ import { isMacPlatform } from "@/utils/platform";
 interface AgentTerminalSessionControls {
 	clearTerminal: () => void;
 	containerRef: MutableRefObject<HTMLDivElement | null>;
+	canReconnect: boolean;
 	isStopping: boolean;
 	lastError: string | null;
+	resumeRequired: boolean;
+	reconnectTerminal: () => void;
 	stopTerminal: () => Promise<void>;
 }
 
@@ -50,11 +53,17 @@ export interface AgentTerminalPanelProps {
 	onSendAgentCommand?: () => void;
 	isExpanded?: boolean;
 	onToggleExpand?: () => void;
+	// Resume a session whose live process was lost across a restart/crash (#411).
+	onResumePersistedReviewSession?: () => void;
+	isResuming?: boolean;
 }
 
 function describeState(summary: RuntimeTaskSessionSummary | null): string {
 	if (!summary) {
 		return "No session yet";
+	}
+	if (summary.state === "queued") {
+		return "Queued";
 	}
 	if (summary.state === "running") {
 		return "Running";
@@ -75,6 +84,9 @@ type StatusTagStyle = "neutral" | "success" | "warning" | "danger";
 
 function getStateTagStyle(summary: RuntimeTaskSessionSummary | null): StatusTagStyle {
 	if (!summary) {
+		return "neutral";
+	}
+	if (summary.state === "queued") {
 		return "neutral";
 	}
 	if (summary.state === "running") {
@@ -170,10 +182,21 @@ function AgentTerminalPanelLayout({
 	onSendAgentCommand,
 	isExpanded = false,
 	onToggleExpand,
+	onResumePersistedReviewSession,
+	isResuming = false,
 	sessionControls,
 }: AgentTerminalPanelProps & { sessionControls: AgentTerminalSessionControls }): ReactElement {
-	const { containerRef, lastError, isStopping, clearTerminal, stopTerminal } = sessionControls;
-	const canStop = summary?.state === "running" || summary?.state === "awaiting_review";
+	const {
+		containerRef,
+		canReconnect,
+		lastError,
+		resumeRequired,
+		isStopping,
+		clearTerminal,
+		reconnectTerminal,
+		stopTerminal,
+	} = sessionControls;
+	const canStop = summary?.state === "running" || summary?.state === "queued" || summary?.state === "awaiting_review";
 	const statusLabel = useMemo(() => describeState(summary), [summary]);
 	const statusTagStyle = useMemo(() => getStateTagStyle(summary), [summary]);
 	const agentLabel = useMemo(() => {
@@ -310,8 +333,26 @@ function AgentTerminalPanelLayout({
 				/>
 			</div>
 			{lastError ? (
-				<div className="flex gap-2 rounded-none border-t border-status-red/30 bg-status-red/10 p-3 text-[13px] text-status-red">
-					{lastError}
+				<div className="flex items-center justify-between gap-3 rounded-none border-t border-status-red/30 bg-status-red/10 p-3 text-[13px] text-status-red">
+					<span>{lastError}</span>
+					{canReconnect ? (
+						<Button variant="default" size="sm" onClick={reconnectTerminal}>
+							Retry
+						</Button>
+					) : null}
+				</div>
+			) : null}
+			{resumeRequired && onResumePersistedReviewSession ? (
+				<div className="flex items-center justify-between gap-3 border-t border-status-orange/30 bg-status-orange/10 px-3 py-2">
+					<p className="flex items-center gap-2 text-[12px] text-text-secondary">
+						{isResuming ? <Spinner size={12} /> : null}
+						{isResuming
+							? "Recovering session…"
+							: "This session was interrupted when Kanban restarted. Resume to reconnect the agent."}
+					</p>
+					<Button variant="primary" size="sm" disabled={isResuming} onClick={onResumePersistedReviewSession}>
+						Resume
+					</Button>
 				</div>
 			) : null}
 			{showMoveToTrash && onMoveToTrash ? (

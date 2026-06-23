@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeConfigState } from "../../../src/config/runtime-config";
 import type { RuntimeTaskSessionSummary } from "../../../src/core/api-contract";
+import { createTempDir } from "../../utilities/temp-dir";
 
 const agentRegistryMocks = vi.hoisted(() => ({
 	resolveAgentCommand: vi.fn(),
@@ -189,6 +190,13 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		openPrPromptTemplateDefault: "pr",
 		globalConfigPath: "/tmp/global-config.json",
 		projectConfigPath: "/tmp/project-config.json",
+		jarvisEnabled: false,
+		jarvisRealtimeProvider: "gemini-live",
+		jarvisRealtimeModel: "",
+		jarvisVertexRegion: "",
+		jarvisVoice: "",
+		jarvisProactiveEnabled: false,
+		jarvisAllowDestructiveActions: false,
 	};
 }
 
@@ -234,6 +242,7 @@ function createClineTaskSessionServiceMock() {
 		cancelTaskTurn: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
 		sendTaskSessionInput: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
 		clearTaskSession: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
+		disposeTaskSession: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 		reloadTaskSession: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(async () => null),
 		rebindPersistedTaskSession: vi.fn<(...args: unknown[]) => Promise<RuntimeTaskSessionSummary | null>>(
 			async () => null,
@@ -1527,6 +1536,101 @@ describe("createRuntimeApi startTaskSession", () => {
 		expect(response.ok).toBe(true);
 		expect(response.messages).toEqual([persistedMessage]);
 		expect(clineTaskSessionService.loadTaskSessionMessages).toHaveBeenCalledWith("task-1");
+	});
+
+	it("windows chat history to the requested recent limit and reports more remaining", async () => {
+		const messages = Array.from({ length: 10 }, (_, index) => ({
+			id: `message-${index}`,
+			role: "assistant" as const,
+			content: `Message ${index}`,
+			createdAt: index,
+		}));
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue(messages);
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => ({}) as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const scope = { workspaceId: "workspace-1", workspacePath: "/tmp/repo" };
+
+		const recent = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3 });
+		expect(recent.ok).toBe(true);
+		expect(recent.messages.map((message) => message.id)).toEqual(["message-7", "message-8", "message-9"]);
+		expect(recent.hasMore).toBe(true);
+
+		// Page backwards from the oldest message currently shown.
+		const earlier = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3, before: "message-7" });
+		expect(earlier.messages.map((message) => message.id)).toEqual(["message-4", "message-5", "message-6"]);
+		expect(earlier.hasMore).toBe(true);
+
+		// No limit returns the full transcript with nothing more to load.
+		const full = await api.getTaskChatMessages(scope, { taskId: "task-1" });
+		expect(full.messages).toHaveLength(10);
+		expect(full.hasMore).toBe(false);
+	});
+
+	it("handles chat history windowing edge cases for the before cursor and limit bounds", async () => {
+		const messages = Array.from({ length: 10 }, (_, index) => ({
+			id: `message-${index}`,
+			role: "assistant" as const,
+			content: `Message ${index}`,
+			createdAt: index,
+		}));
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue(messages);
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => ({}) as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const scope = { workspaceId: "workspace-1", workspacePath: "/tmp/repo" };
+
+		// An unknown `before` cursor falls back to the newest window (cursor ignored)
+		// rather than returning an empty page.
+		const unknownCursor = await api.getTaskChatMessages(scope, {
+			taskId: "task-1",
+			limit: 3,
+			before: "message-does-not-exist",
+		});
+		expect(unknownCursor.messages.map((message) => message.id)).toEqual(["message-7", "message-8", "message-9"]);
+		expect(unknownCursor.hasMore).toBe(true);
+
+		// A cursor at the very first message has nothing older to return.
+		const atStart = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3, before: "message-0" });
+		expect(atStart.messages).toEqual([]);
+		expect(atStart.hasMore).toBe(false);
+
+		// `before` without a limit returns everything strictly older than the cursor,
+		// from the very beginning, so nothing remains to page back to.
+		const beforeWithoutLimit = await api.getTaskChatMessages(scope, { taskId: "task-1", before: "message-3" });
+		expect(beforeWithoutLimit.messages.map((message) => message.id)).toEqual(["message-0", "message-1", "message-2"]);
+		expect(beforeWithoutLimit.hasMore).toBe(false);
+
+		// A limit larger than the transcript returns it all with nothing more.
+		const oversizedLimit = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 50 });
+		expect(oversizedLimit.messages).toHaveLength(10);
+		expect(oversizedLimit.hasMore).toBe(false);
+
+		// A limit + cursor page that lands exactly on the start reports no more pages
+		// even though the page itself is full.
+		const exactStartPage = await api.getTaskChatMessages(scope, { taskId: "task-1", limit: 3, before: "message-3" });
+		expect(exactStartPage.messages.map((message) => message.id)).toEqual(["message-0", "message-1", "message-2"]);
+		expect(exactStartPage.hasMore).toBe(false);
 	});
 
 	it("reloads a chat session through the Cline task session service", async () => {
@@ -2910,5 +3014,82 @@ describe("createRuntimeApi update handlers", () => {
 			message: "Updated Kanban to 0.2.0.",
 		});
 		expect(runUpdateNow).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("createRuntimeApi Jarvis config + realtime", () => {
+	const ENV_KEYS = ["HOME", "USERPROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "JARVIS_REALTIME_API_KEY"] as const;
+	const savedEnv: Record<(typeof ENV_KEYS)[number], string | undefined> = {} as never;
+	let tempHome: string;
+	let cleanupHome: () => void;
+
+	beforeEach(() => {
+		for (const key of ENV_KEYS) {
+			savedEnv[key] = process.env[key];
+		}
+		const created = createTempDir("kanban-runtime-api-jarvis-");
+		tempHome = created.path;
+		cleanupHome = created.cleanup;
+		process.env.HOME = tempHome;
+		process.env.USERPROFILE = tempHome;
+		// Point ADC at a non-existent key so vertex resolution is deterministic.
+		process.env.GOOGLE_APPLICATION_CREDENTIALS = join(tempHome, "no-such-key.json");
+		delete process.env.JARVIS_REALTIME_API_KEY;
+	});
+
+	afterEach(() => {
+		for (const key of ENV_KEYS) {
+			if (savedEnv[key] === undefined) {
+				delete process.env[key];
+			} else {
+				process.env[key] = savedEnv[key];
+			}
+		}
+		cleanupHome();
+	});
+
+	function createJarvisApi(configOverrides: Partial<RuntimeConfigState> = {}) {
+		const activeConfig: RuntimeConfigState = {
+			...createRuntimeConfigState(),
+			globalConfigPath: join(tempHome, ".cline", "kanban", "config.json"),
+			...configOverrides,
+		};
+		return createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => null),
+			getActiveRuntimeConfig: vi.fn(() => activeConfig),
+			loadScopedRuntimeConfig: vi.fn(async () => activeConfig),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(),
+			getScopedClineTaskSessionService: vi.fn(),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+	}
+
+	it("stores jarvisApiKey via the credential file and strips it from config.json", async () => {
+		const api = createJarvisApi();
+		await api.saveConfig(null, {
+			jarvisEnabled: true,
+			jarvisRealtimeProvider: "openai-realtime",
+			jarvisApiKey: "sk-realtime-secret",
+		});
+
+		const configRaw = readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8");
+		expect(configRaw).not.toContain("sk-realtime-secret");
+		expect(configRaw).not.toContain("jarvisApiKey");
+		const config = JSON.parse(configRaw) as Record<string, unknown>;
+		expect(config.jarvisEnabled).toBe(true);
+		expect(config.jarvisRealtimeProvider).toBe("openai-realtime");
+
+		const credsRaw = readFileSync(join(tempHome, ".cline", "kanban", "jarvis-credentials.json"), "utf8");
+		expect(credsRaw).toContain("sk-realtime-secret");
+	});
+
+	it("mintJarvisRealtimeToken refuses when Jarvis is disabled and returns no token", async () => {
+		const api = createJarvisApi({ jarvisEnabled: false });
+		const response = await api.mintJarvisRealtimeToken({ workspaceId: "ws-1", workspacePath: tempHome });
+		expect(response.ok).toBe(false);
+		expect("token" in response).toBe(false);
+		expect((response as { token?: unknown }).token).toBeUndefined();
 	});
 });

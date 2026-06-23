@@ -9,6 +9,7 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeTaskTurnCheckpoint,
 } from "../core/api-contract";
+import { buildInterruptedRecoveryPatch, resolveResumeColumn } from "../core/session-recovery";
 import {
 	type AgentAdapterLaunchInput,
 	type AgentOutputTransitionDetector,
@@ -32,7 +33,7 @@ import {
 	type TerminalProtocolFilterState,
 } from "./terminal-protocol-filter";
 import type { TerminalSessionListener, TerminalSessionService } from "./terminal-session-service";
-import { TerminalStateMirror } from "./terminal-state-mirror";
+import { type TerminalRestoreSnapshot, TerminalStateMirror } from "./terminal-state-mirror";
 
 const MAX_WORKSPACE_TRUST_BUFFER_CHARS = 16_384;
 const AUTO_RESTART_WINDOW_MS = 5_000;
@@ -123,12 +124,14 @@ function createDefaultSummary(taskId: string): RuntimeTaskSessionSummary {
 		warningMessage: null,
 		latestTurnCheckpoint: null,
 		previousTurnCheckpoint: null,
+		recovery: null,
 	};
 }
 
 function cloneSummary(summary: RuntimeTaskSessionSummary): RuntimeTaskSessionSummary {
 	return {
 		...summary,
+		recovery: summary.recovery ? { ...summary.recovery } : (summary.recovery ?? null),
 	};
 }
 
@@ -143,6 +146,35 @@ function updateSummary(entry: SessionEntry, patch: Partial<RuntimeTaskSessionSum
 
 function isActiveState(state: RuntimeTaskSessionState): boolean {
 	return state === "running" || state === "awaiting_review";
+}
+
+const RECOVERY_SNAPSHOT_COLS = 120;
+const RECOVERY_SNAPSHOT_ROWS = 40;
+
+// Placeholder terminal contents shown when a task's live PTY is gone after a
+// restart/crash but the session is resumable. Replaces the blinking cursor /
+// "No conversation found" dead end with a clear status (issue #411).
+function buildRecoveryRestoreSnapshot(summary: RuntimeTaskSessionSummary): TerminalRestoreSnapshot | null {
+	if (summary.state !== "interrupted" && summary.state !== "awaiting_review") {
+		return null;
+	}
+	const lines = ["[kanban] This session was interrupted when Kanban restarted."];
+	const finalMessage = summary.latestHookActivity?.finalMessage?.trim();
+	const activityText = summary.latestHookActivity?.activityText?.trim();
+	if (summary.state === "awaiting_review") {
+		lines.push("", finalMessage || activityText || "The agent finished and is awaiting review.");
+		lines.push("", "Resume to reconnect a live terminal and continue the conversation.");
+	} else {
+		if (finalMessage || activityText) {
+			lines.push("", finalMessage || (activityText ?? ""));
+		}
+		lines.push("", "Resume to reconnect the agent and continue where it left off.");
+	}
+	return {
+		snapshot: `${lines.join("\r\n")}\r\n`,
+		cols: RECOVERY_SNAPSHOT_COLS,
+		rows: RECOVERY_SNAPSHOT_ROWS,
+	};
 }
 
 function cloneStartTaskSessionRequest(request: StartTaskSessionRequest): StartTaskSessionRequest {
@@ -258,6 +290,41 @@ export class TerminalSessionManager implements TerminalSessionService {
 		}
 	}
 
+	// Run once right after hydration. Every just-loaded entry has `active: null`,
+	// so any session persisted as running/awaiting_review was live when the prior
+	// server process died (a crash that bypassed the shutdown coordinator). Mark
+	// it interrupted-but-resumable and attach a recovery binding so the card
+	// survives the restart in place instead of showing a blinking cursor (#411).
+	recoverInterruptedSessionsOnStartup(): RuntimeTaskSessionSummary[] {
+		const interruptedAt = now();
+		const recovered: RuntimeTaskSessionSummary[] = [];
+		for (const entry of this.entries.values()) {
+			if (entry.active) {
+				continue;
+			}
+			const { state } = entry.summary;
+			if (state !== "running" && state !== "awaiting_review" && state !== "interrupted") {
+				continue;
+			}
+			// Already recovered with a binding (e.g. persisted by the shutdown
+			// coordinator) — leave it untouched so we keep the original timestamp.
+			if (state === "interrupted" && entry.summary.recovery) {
+				continue;
+			}
+			const resumeColumn = resolveResumeColumn(entry.summary);
+			const summary = updateSummary(
+				entry,
+				buildInterruptedRecoveryPatch(entry.summary, resumeColumn, interruptedAt),
+			);
+			recovered.push(cloneSummary(summary));
+		}
+		return recovered;
+	}
+
+	hasActiveSession(taskId: string): boolean {
+		return this.entries.get(taskId)?.active != null;
+	}
+
 	getSummary(taskId: string): RuntimeTaskSessionSummary | null {
 		const entry = this.entries.get(taskId);
 		return entry ? cloneSummary(entry.summary) : null;
@@ -286,8 +353,14 @@ export class TerminalSessionManager implements TerminalSessionService {
 
 	async getRestoreSnapshot(taskId: string) {
 		const entry = this.entries.get(taskId);
-		if (!entry?.terminalStateMirror) {
+		if (!entry) {
 			return null;
+		}
+		if (!entry.terminalStateMirror) {
+			// No live PTY mirror. For a session whose process died across a restart,
+			// render a recovery placeholder instead of an empty (blinking-cursor)
+			// terminal so the user gets a clear, actionable status.
+			return buildRecoveryRestoreSnapshot(entry.summary);
 		}
 		return await entry.terminalStateMirror.getSnapshot();
 	}
@@ -544,6 +617,8 @@ export class TerminalSessionManager implements TerminalSessionService {
 			warningMessage: null,
 			latestTurnCheckpoint: null,
 			previousTurnCheckpoint: null,
+			// A live process is attached again, so the recovery binding is consumed.
+			recovery: null,
 		});
 		this.emitSummary(entry.summary);
 
@@ -708,6 +783,12 @@ export class TerminalSessionManager implements TerminalSessionService {
 			return null;
 		}
 		if (entry.active || !isActiveState(entry.summary.state)) {
+			return cloneSummary(entry.summary);
+		}
+		// A restored review session has no live PTY but must keep its review state
+		// and recovery binding so the card stays in Review and stays resumable
+		// (issue #411). Only a stale `running` session is reset for a fresh start.
+		if (entry.summary.state === "awaiting_review") {
 			return cloneSummary(entry.summary);
 		}
 

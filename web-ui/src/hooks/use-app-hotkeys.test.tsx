@@ -65,6 +65,7 @@ describe("useAppHotkeys", () => {
 					handleToggleGitHistory={handleToggleGitHistory}
 					handleCloseGitHistory={() => {}}
 					onStartAllTasks={() => {}}
+					onToggleJarvis={() => {}}
 				/>,
 			);
 		});
@@ -109,6 +110,7 @@ describe("useAppHotkeys", () => {
 					handleToggleGitHistory={() => {}}
 					handleCloseGitHistory={handleCloseGitHistory}
 					onStartAllTasks={() => {}}
+					onToggleJarvis={() => {}}
 				/>,
 			);
 		});
@@ -146,6 +148,7 @@ describe("useAppHotkeys", () => {
 					handleToggleGitHistory={() => {}}
 					handleCloseGitHistory={() => {}}
 					onStartAllTasks={onStartAllTasks}
+					onToggleJarvis={() => {}}
 				/>,
 			);
 		});
@@ -183,6 +186,7 @@ describe("useAppHotkeys", () => {
 					handleToggleGitHistory={() => {}}
 					handleCloseGitHistory={() => {}}
 					onStartAllTasks={() => {}}
+					onToggleJarvis={() => {}}
 				/>,
 			);
 		});

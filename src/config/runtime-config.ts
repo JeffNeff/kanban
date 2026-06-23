@@ -5,7 +5,7 @@ import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { getRuntimeAgentCatalogEntry, isRuntimeAgentLaunchSupported } from "../core/agent-catalog";
-import type { RuntimeAgentId, RuntimeProjectShortcut } from "../core/api-contract";
+import type { RuntimeAgentId, RuntimeJarvisRealtimeProvider, RuntimeProjectShortcut } from "../core/api-contract";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { detectInstalledCommands } from "../terminal/agent-registry";
 import { areRuntimeProjectShortcutsEqual } from "./shortcut-utils";
@@ -17,6 +17,13 @@ interface RuntimeGlobalConfigFileShape {
 	readyForReviewNotificationsEnabled?: boolean;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
+	jarvisEnabled?: boolean;
+	jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
+	jarvisRealtimeModel?: string;
+	jarvisVertexRegion?: string;
+	jarvisVoice?: string;
+	jarvisProactiveEnabled?: boolean;
+	jarvisAllowDestructiveActions?: boolean;
 }
 
 interface RuntimeProjectConfigFileShape {
@@ -35,6 +42,13 @@ export interface RuntimeConfigState {
 	openPrPromptTemplate: string;
 	commitPromptTemplateDefault: string;
 	openPrPromptTemplateDefault: string;
+	jarvisEnabled: boolean;
+	jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
+	jarvisRealtimeModel: string;
+	jarvisVertexRegion: string;
+	jarvisVoice: string;
+	jarvisProactiveEnabled: boolean;
+	jarvisAllowDestructiveActions: boolean;
 }
 
 export interface RuntimeConfigUpdateInput {
@@ -45,6 +59,13 @@ export interface RuntimeConfigUpdateInput {
 	shortcuts?: RuntimeProjectShortcut[];
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
+	jarvisEnabled?: boolean;
+	jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
+	jarvisRealtimeModel?: string;
+	jarvisVertexRegion?: string;
+	jarvisVoice?: string;
+	jarvisProactiveEnabled?: boolean;
+	jarvisAllowDestructiveActions?: boolean;
 }
 
 const RUNTIME_HOME_PARENT_DIR = ".cline";
@@ -57,6 +78,15 @@ const DEFAULT_AGENT_ID: RuntimeAgentId = "cline";
 const AUTO_SELECT_AGENT_PRIORITY: readonly RuntimeAgentId[] = ["claude", "codex", "droid", "kiro"];
 const DEFAULT_AGENT_AUTONOMOUS_MODE_ENABLED = true;
 const DEFAULT_READY_FOR_REVIEW_NOTIFICATIONS_ENABLED = true;
+const DEFAULT_JARVIS_ENABLED = false;
+const DEFAULT_JARVIS_REALTIME_PROVIDER: RuntimeJarvisRealtimeProvider = "gemini-live";
+const DEFAULT_JARVIS_REALTIME_MODEL = "";
+// Empty by default: resolution falls through to the JARVIS_VERTEX_REGION env var
+// and then the us-central1 default (see resolveVertexRegion in jarvis-vertex-live).
+const DEFAULT_JARVIS_VERTEX_REGION = "";
+const DEFAULT_JARVIS_VOICE = "";
+const DEFAULT_JARVIS_PROACTIVE_ENABLED = false;
+const DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS = false;
 const DEFAULT_COMMIT_PROMPT_TEMPLATE = `You are in a worktree on a detached HEAD. When you are finished with the task, commit the working changes onto {{base_ref}}.
 
 - Do not run destructive commands: git reset --hard, git clean -fdx, git worktree remove, rm/mv on repository paths.
@@ -185,6 +215,17 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
 	return fallback;
 }
 
+function normalizeJarvisProvider(value: unknown): RuntimeJarvisRealtimeProvider {
+	if (value === "gemini-live" || value === "openai-realtime") {
+		return value;
+	}
+	return DEFAULT_JARVIS_REALTIME_PROVIDER;
+}
+
+function normalizeJarvisText(value: unknown, fallback: string): string {
+	return typeof value === "string" ? value : fallback;
+}
+
 function normalizeShortcutLabel(value: unknown): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -291,6 +332,16 @@ function toRuntimeConfigState({
 		),
 		commitPromptTemplateDefault: DEFAULT_COMMIT_PROMPT_TEMPLATE,
 		openPrPromptTemplateDefault: DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
+		jarvisEnabled: normalizeBoolean(globalConfig?.jarvisEnabled, DEFAULT_JARVIS_ENABLED),
+		jarvisRealtimeProvider: normalizeJarvisProvider(globalConfig?.jarvisRealtimeProvider),
+		jarvisRealtimeModel: normalizeJarvisText(globalConfig?.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL),
+		jarvisVertexRegion: normalizeJarvisText(globalConfig?.jarvisVertexRegion, DEFAULT_JARVIS_VERTEX_REGION),
+		jarvisVoice: normalizeJarvisText(globalConfig?.jarvisVoice, DEFAULT_JARVIS_VOICE),
+		jarvisProactiveEnabled: normalizeBoolean(globalConfig?.jarvisProactiveEnabled, DEFAULT_JARVIS_PROACTIVE_ENABLED),
+		jarvisAllowDestructiveActions: normalizeBoolean(
+			globalConfig?.jarvisAllowDestructiveActions,
+			DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS,
+		),
 	};
 }
 
@@ -312,6 +363,13 @@ async function writeRuntimeGlobalConfigFile(
 		readyForReviewNotificationsEnabled?: boolean;
 		commitPromptTemplate?: string;
 		openPrPromptTemplate?: string;
+		jarvisEnabled?: boolean;
+		jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
+		jarvisRealtimeModel?: string;
+		jarvisVertexRegion?: string;
+		jarvisVoice?: string;
+		jarvisProactiveEnabled?: boolean;
+		jarvisAllowDestructiveActions?: boolean;
 	},
 ): Promise<void> {
 	const existing = await readRuntimeConfigFile<RuntimeGlobalConfigFileShape>(configPath);
@@ -340,6 +398,34 @@ async function writeRuntimeGlobalConfigFile(
 		config.openPrPromptTemplate === undefined
 			? DEFAULT_OPEN_PR_PROMPT_TEMPLATE
 			: normalizePromptTemplate(config.openPrPromptTemplate, DEFAULT_OPEN_PR_PROMPT_TEMPLATE);
+	const jarvisEnabled =
+		config.jarvisEnabled === undefined
+			? DEFAULT_JARVIS_ENABLED
+			: normalizeBoolean(config.jarvisEnabled, DEFAULT_JARVIS_ENABLED);
+	const jarvisRealtimeProvider =
+		config.jarvisRealtimeProvider === undefined
+			? DEFAULT_JARVIS_REALTIME_PROVIDER
+			: normalizeJarvisProvider(config.jarvisRealtimeProvider);
+	const jarvisRealtimeModel =
+		config.jarvisRealtimeModel === undefined
+			? DEFAULT_JARVIS_REALTIME_MODEL
+			: normalizeJarvisText(config.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL);
+	const jarvisVertexRegion =
+		config.jarvisVertexRegion === undefined
+			? DEFAULT_JARVIS_VERTEX_REGION
+			: normalizeJarvisText(config.jarvisVertexRegion, DEFAULT_JARVIS_VERTEX_REGION);
+	const jarvisVoice =
+		config.jarvisVoice === undefined
+			? DEFAULT_JARVIS_VOICE
+			: normalizeJarvisText(config.jarvisVoice, DEFAULT_JARVIS_VOICE);
+	const jarvisProactiveEnabled =
+		config.jarvisProactiveEnabled === undefined
+			? DEFAULT_JARVIS_PROACTIVE_ENABLED
+			: normalizeBoolean(config.jarvisProactiveEnabled, DEFAULT_JARVIS_PROACTIVE_ENABLED);
+	const jarvisAllowDestructiveActions =
+		config.jarvisAllowDestructiveActions === undefined
+			? DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS
+			: normalizeBoolean(config.jarvisAllowDestructiveActions, DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS);
 
 	const payload: RuntimeGlobalConfigFileShape = {};
 	if (selectedAgentId !== undefined) {
@@ -373,6 +459,30 @@ async function writeRuntimeGlobalConfigFile(
 	}
 	if (hasOwnKey(existing, "openPrPromptTemplate") || openPrPromptTemplate !== DEFAULT_OPEN_PR_PROMPT_TEMPLATE) {
 		payload.openPrPromptTemplate = openPrPromptTemplate;
+	}
+	if (hasOwnKey(existing, "jarvisEnabled") || jarvisEnabled !== DEFAULT_JARVIS_ENABLED) {
+		payload.jarvisEnabled = jarvisEnabled;
+	}
+	if (hasOwnKey(existing, "jarvisRealtimeProvider") || jarvisRealtimeProvider !== DEFAULT_JARVIS_REALTIME_PROVIDER) {
+		payload.jarvisRealtimeProvider = jarvisRealtimeProvider;
+	}
+	if (hasOwnKey(existing, "jarvisRealtimeModel") || jarvisRealtimeModel !== DEFAULT_JARVIS_REALTIME_MODEL) {
+		payload.jarvisRealtimeModel = jarvisRealtimeModel;
+	}
+	if (hasOwnKey(existing, "jarvisVertexRegion") || jarvisVertexRegion !== DEFAULT_JARVIS_VERTEX_REGION) {
+		payload.jarvisVertexRegion = jarvisVertexRegion;
+	}
+	if (hasOwnKey(existing, "jarvisVoice") || jarvisVoice !== DEFAULT_JARVIS_VOICE) {
+		payload.jarvisVoice = jarvisVoice;
+	}
+	if (hasOwnKey(existing, "jarvisProactiveEnabled") || jarvisProactiveEnabled !== DEFAULT_JARVIS_PROACTIVE_ENABLED) {
+		payload.jarvisProactiveEnabled = jarvisProactiveEnabled;
+	}
+	if (
+		hasOwnKey(existing, "jarvisAllowDestructiveActions") ||
+		jarvisAllowDestructiveActions !== DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS
+	) {
+		payload.jarvisAllowDestructiveActions = jarvisAllowDestructiveActions;
 	}
 
 	await lockedFileSystem.writeJsonFileAtomic(configPath, payload, {
@@ -456,6 +566,13 @@ function createRuntimeConfigStateFromValues(input: {
 	shortcuts: RuntimeProjectShortcut[];
 	commitPromptTemplate: string;
 	openPrPromptTemplate: string;
+	jarvisEnabled: boolean;
+	jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
+	jarvisRealtimeModel: string;
+	jarvisVertexRegion: string;
+	jarvisVoice: string;
+	jarvisProactiveEnabled: boolean;
+	jarvisAllowDestructiveActions: boolean;
 }): RuntimeConfigState {
 	return {
 		globalConfigPath: input.globalConfigPath,
@@ -475,6 +592,16 @@ function createRuntimeConfigStateFromValues(input: {
 		openPrPromptTemplate: normalizePromptTemplate(input.openPrPromptTemplate, DEFAULT_OPEN_PR_PROMPT_TEMPLATE),
 		commitPromptTemplateDefault: DEFAULT_COMMIT_PROMPT_TEMPLATE,
 		openPrPromptTemplateDefault: DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
+		jarvisEnabled: normalizeBoolean(input.jarvisEnabled, DEFAULT_JARVIS_ENABLED),
+		jarvisRealtimeProvider: normalizeJarvisProvider(input.jarvisRealtimeProvider),
+		jarvisRealtimeModel: normalizeJarvisText(input.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL),
+		jarvisVertexRegion: normalizeJarvisText(input.jarvisVertexRegion, DEFAULT_JARVIS_VERTEX_REGION),
+		jarvisVoice: normalizeJarvisText(input.jarvisVoice, DEFAULT_JARVIS_VOICE),
+		jarvisProactiveEnabled: normalizeBoolean(input.jarvisProactiveEnabled, DEFAULT_JARVIS_PROACTIVE_ENABLED),
+		jarvisAllowDestructiveActions: normalizeBoolean(
+			input.jarvisAllowDestructiveActions,
+			DEFAULT_JARVIS_ALLOW_DESTRUCTIVE_ACTIONS,
+		),
 	};
 }
 
@@ -489,6 +616,13 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		shortcuts: [],
 		commitPromptTemplate: current.commitPromptTemplate,
 		openPrPromptTemplate: current.openPrPromptTemplate,
+		jarvisEnabled: current.jarvisEnabled,
+		jarvisRealtimeProvider: current.jarvisRealtimeProvider,
+		jarvisRealtimeModel: current.jarvisRealtimeModel,
+		jarvisVertexRegion: current.jarvisVertexRegion,
+		jarvisVoice: current.jarvisVoice,
+		jarvisProactiveEnabled: current.jarvisProactiveEnabled,
+		jarvisAllowDestructiveActions: current.jarvisAllowDestructiveActions,
 	});
 }
 
@@ -524,6 +658,13 @@ export async function saveRuntimeConfig(
 		shortcuts: RuntimeProjectShortcut[];
 		commitPromptTemplate: string;
 		openPrPromptTemplate: string;
+		jarvisEnabled: boolean;
+		jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
+		jarvisRealtimeModel: string;
+		jarvisVertexRegion: string;
+		jarvisVoice: string;
+		jarvisProactiveEnabled: boolean;
+		jarvisAllowDestructiveActions: boolean;
 	},
 ): Promise<RuntimeConfigState> {
 	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
@@ -535,6 +676,13 @@ export async function saveRuntimeConfig(
 			readyForReviewNotificationsEnabled: config.readyForReviewNotificationsEnabled,
 			commitPromptTemplate: config.commitPromptTemplate,
 			openPrPromptTemplate: config.openPrPromptTemplate,
+			jarvisEnabled: config.jarvisEnabled,
+			jarvisRealtimeProvider: config.jarvisRealtimeProvider,
+			jarvisRealtimeModel: config.jarvisRealtimeModel,
+			jarvisVertexRegion: config.jarvisVertexRegion,
+			jarvisVoice: config.jarvisVoice,
+			jarvisProactiveEnabled: config.jarvisProactiveEnabled,
+			jarvisAllowDestructiveActions: config.jarvisAllowDestructiveActions,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, { shortcuts: config.shortcuts });
 		return createRuntimeConfigStateFromValues({
@@ -547,6 +695,13 @@ export async function saveRuntimeConfig(
 			shortcuts: config.shortcuts,
 			commitPromptTemplate: config.commitPromptTemplate,
 			openPrPromptTemplate: config.openPrPromptTemplate,
+			jarvisEnabled: config.jarvisEnabled,
+			jarvisRealtimeProvider: config.jarvisRealtimeProvider,
+			jarvisRealtimeModel: config.jarvisRealtimeModel,
+			jarvisVertexRegion: config.jarvisVertexRegion,
+			jarvisVoice: config.jarvisVoice,
+			jarvisProactiveEnabled: config.jarvisProactiveEnabled,
+			jarvisAllowDestructiveActions: config.jarvisAllowDestructiveActions,
 		});
 	});
 }
@@ -568,6 +723,13 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			shortcuts: projectConfigPath ? (updates.shortcuts ?? current.shortcuts) : current.shortcuts,
 			commitPromptTemplate: updates.commitPromptTemplate ?? current.commitPromptTemplate,
 			openPrPromptTemplate: updates.openPrPromptTemplate ?? current.openPrPromptTemplate,
+			jarvisEnabled: updates.jarvisEnabled ?? current.jarvisEnabled,
+			jarvisRealtimeProvider: updates.jarvisRealtimeProvider ?? current.jarvisRealtimeProvider,
+			jarvisRealtimeModel: updates.jarvisRealtimeModel ?? current.jarvisRealtimeModel,
+			jarvisVertexRegion: updates.jarvisVertexRegion ?? current.jarvisVertexRegion,
+			jarvisVoice: updates.jarvisVoice ?? current.jarvisVoice,
+			jarvisProactiveEnabled: updates.jarvisProactiveEnabled ?? current.jarvisProactiveEnabled,
+			jarvisAllowDestructiveActions: updates.jarvisAllowDestructiveActions ?? current.jarvisAllowDestructiveActions,
 		};
 
 		const hasChanges =
@@ -577,6 +739,13 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.readyForReviewNotificationsEnabled !== current.readyForReviewNotificationsEnabled ||
 			nextConfig.commitPromptTemplate !== current.commitPromptTemplate ||
 			nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate ||
+			nextConfig.jarvisEnabled !== current.jarvisEnabled ||
+			nextConfig.jarvisRealtimeProvider !== current.jarvisRealtimeProvider ||
+			nextConfig.jarvisRealtimeModel !== current.jarvisRealtimeModel ||
+			nextConfig.jarvisVertexRegion !== current.jarvisVertexRegion ||
+			nextConfig.jarvisVoice !== current.jarvisVoice ||
+			nextConfig.jarvisProactiveEnabled !== current.jarvisProactiveEnabled ||
+			nextConfig.jarvisAllowDestructiveActions !== current.jarvisAllowDestructiveActions ||
 			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts);
 
 		if (!hasChanges) {
@@ -590,6 +759,13 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			readyForReviewNotificationsEnabled: nextConfig.readyForReviewNotificationsEnabled,
 			commitPromptTemplate: nextConfig.commitPromptTemplate,
 			openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+			jarvisEnabled: nextConfig.jarvisEnabled,
+			jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
+			jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+			jarvisVertexRegion: nextConfig.jarvisVertexRegion,
+			jarvisVoice: nextConfig.jarvisVoice,
+			jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
+			jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: nextConfig.shortcuts,
@@ -604,6 +780,13 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			shortcuts: nextConfig.shortcuts,
 			commitPromptTemplate: nextConfig.commitPromptTemplate,
 			openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+			jarvisEnabled: nextConfig.jarvisEnabled,
+			jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
+			jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+			jarvisVertexRegion: nextConfig.jarvisVertexRegion,
+			jarvisVoice: nextConfig.jarvisVoice,
+			jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
+			jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
 		});
 	});
 }
@@ -633,6 +816,14 @@ export async function updateGlobalRuntimeConfig(
 				shortcuts: current.shortcuts,
 				commitPromptTemplate: updates.commitPromptTemplate ?? current.commitPromptTemplate,
 				openPrPromptTemplate: updates.openPrPromptTemplate ?? current.openPrPromptTemplate,
+				jarvisEnabled: updates.jarvisEnabled ?? current.jarvisEnabled,
+				jarvisRealtimeProvider: updates.jarvisRealtimeProvider ?? current.jarvisRealtimeProvider,
+				jarvisRealtimeModel: updates.jarvisRealtimeModel ?? current.jarvisRealtimeModel,
+				jarvisVertexRegion: updates.jarvisVertexRegion ?? current.jarvisVertexRegion,
+				jarvisVoice: updates.jarvisVoice ?? current.jarvisVoice,
+				jarvisProactiveEnabled: updates.jarvisProactiveEnabled ?? current.jarvisProactiveEnabled,
+				jarvisAllowDestructiveActions:
+					updates.jarvisAllowDestructiveActions ?? current.jarvisAllowDestructiveActions,
 			};
 
 			const hasChanges =
@@ -641,7 +832,14 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.agentAutonomousModeEnabled !== current.agentAutonomousModeEnabled ||
 				nextConfig.readyForReviewNotificationsEnabled !== current.readyForReviewNotificationsEnabled ||
 				nextConfig.commitPromptTemplate !== current.commitPromptTemplate ||
-				nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate;
+				nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate ||
+				nextConfig.jarvisEnabled !== current.jarvisEnabled ||
+				nextConfig.jarvisRealtimeProvider !== current.jarvisRealtimeProvider ||
+				nextConfig.jarvisRealtimeModel !== current.jarvisRealtimeModel ||
+				nextConfig.jarvisVertexRegion !== current.jarvisVertexRegion ||
+				nextConfig.jarvisVoice !== current.jarvisVoice ||
+				nextConfig.jarvisProactiveEnabled !== current.jarvisProactiveEnabled ||
+				nextConfig.jarvisAllowDestructiveActions !== current.jarvisAllowDestructiveActions;
 
 			if (!hasChanges) {
 				return current;
@@ -654,6 +852,13 @@ export async function updateGlobalRuntimeConfig(
 				readyForReviewNotificationsEnabled: nextConfig.readyForReviewNotificationsEnabled,
 				commitPromptTemplate: nextConfig.commitPromptTemplate,
 				openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+				jarvisEnabled: nextConfig.jarvisEnabled,
+				jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
+				jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+				jarvisVertexRegion: nextConfig.jarvisVertexRegion,
+				jarvisVoice: nextConfig.jarvisVoice,
+				jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
+				jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
 			});
 
 			return createRuntimeConfigStateFromValues({
@@ -666,6 +871,13 @@ export async function updateGlobalRuntimeConfig(
 				shortcuts: nextConfig.shortcuts,
 				commitPromptTemplate: nextConfig.commitPromptTemplate,
 				openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+				jarvisEnabled: nextConfig.jarvisEnabled,
+				jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
+				jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
+				jarvisVertexRegion: nextConfig.jarvisVertexRegion,
+				jarvisVoice: nextConfig.jarvisVoice,
+				jarvisProactiveEnabled: nextConfig.jarvisProactiveEnabled,
+				jarvisAllowDestructiveActions: nextConfig.jarvisAllowDestructiveActions,
 			});
 		},
 	);

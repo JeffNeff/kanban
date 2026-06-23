@@ -294,6 +294,13 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					jarvisEnabled: false,
+					jarvisRealtimeProvider: "gemini-live",
+					jarvisRealtimeModel: "",
+					jarvisVertexRegion: "",
+					jarvisVoice: "",
+					jarvisProactiveEnabled: false,
+					jarvisAllowDestructiveActions: false,
 				});
 
 				const globalPayload = JSON.parse(
@@ -339,6 +346,13 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					jarvisEnabled: false,
+					jarvisRealtimeProvider: "gemini-live",
+					jarvisRealtimeModel: "",
+					jarvisVertexRegion: "",
+					jarvisVoice: "",
+					jarvisProactiveEnabled: false,
+					jarvisAllowDestructiveActions: false,
 				});
 
 				expect(existsSync(join(tempProject, ".cline", "kanban", "config.json"))).toBe(false);
@@ -366,6 +380,13 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [{ label: "Ship", command: "npm run ship", icon: "rocket" }],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					jarvisEnabled: false,
+					jarvisRealtimeProvider: "gemini-live",
+					jarvisRealtimeModel: "",
+					jarvisVertexRegion: "",
+					jarvisVoice: "",
+					jarvisProactiveEnabled: false,
+					jarvisAllowDestructiveActions: false,
 				});
 				expect(existsSync(join(tempProject, ".cline", "kanban", "config.json"))).toBe(true);
 
@@ -465,6 +486,113 @@ describe.sequential("runtime-config auto agent selection", () => {
 				const reloaded = await loadRuntimeConfig(tempProject);
 				expect(reloaded.selectedAgentId).toBe("codex");
 				expect(reloaded.agentAutonomousModeEnabled).toBe(false);
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("round-trips the seven Jarvis fields and never persists an API key", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-jarvis-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-jarvis-");
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				const updated = await updateRuntimeConfig(tempProject, {
+					jarvisEnabled: true,
+					jarvisRealtimeProvider: "openai-realtime",
+					jarvisRealtimeModel: "gpt-realtime",
+					jarvisVertexRegion: "europe-west4",
+					jarvisVoice: "verse",
+					jarvisProactiveEnabled: true,
+					jarvisAllowDestructiveActions: true,
+				});
+				expect(updated.jarvisEnabled).toBe(true);
+				expect(updated.jarvisRealtimeProvider).toBe("openai-realtime");
+				expect(updated.jarvisRealtimeModel).toBe("gpt-realtime");
+				expect(updated.jarvisVertexRegion).toBe("europe-west4");
+				expect(updated.jarvisVoice).toBe("verse");
+				expect(updated.jarvisProactiveEnabled).toBe(true);
+				expect(updated.jarvisAllowDestructiveActions).toBe(true);
+
+				const persisted = JSON.parse(
+					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),
+				) as Record<string, unknown>;
+				expect(persisted.jarvisEnabled).toBe(true);
+				expect(persisted.jarvisRealtimeProvider).toBe("openai-realtime");
+				expect(persisted.jarvisRealtimeModel).toBe("gpt-realtime");
+				expect(persisted.jarvisVertexRegion).toBe("europe-west4");
+				expect(persisted.jarvisVoice).toBe("verse");
+				expect(persisted.jarvisProactiveEnabled).toBe(true);
+				expect(persisted.jarvisAllowDestructiveActions).toBe(true);
+				// The runtime config is non-secret: a realtime API key never belongs here.
+				expect(persisted.jarvisApiKey).toBeUndefined();
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.jarvisEnabled).toBe(true);
+				expect(reloaded.jarvisRealtimeProvider).toBe("openai-realtime");
+				expect(reloaded.jarvisRealtimeModel).toBe("gpt-realtime");
+				expect(reloaded.jarvisVertexRegion).toBe("europe-west4");
+				expect(reloaded.jarvisVoice).toBe("verse");
+				expect(reloaded.jarvisProactiveEnabled).toBe(true);
+				expect(reloaded.jarvisAllowDestructiveActions).toBe(true);
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("defaults the seven Jarvis fields to off/safe and omits them from a fresh config", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-jarvis-default-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-jarvis-default-",
+		);
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				const updated = await updateRuntimeConfig(tempProject, { selectedAgentId: "codex" });
+				expect(updated.jarvisEnabled).toBe(false);
+				expect(updated.jarvisRealtimeProvider).toBe("gemini-live");
+				expect(updated.jarvisRealtimeModel).toBe("");
+				expect(updated.jarvisVertexRegion).toBe("");
+				expect(updated.jarvisVoice).toBe("");
+				expect(updated.jarvisProactiveEnabled).toBe(false);
+				expect(updated.jarvisAllowDestructiveActions).toBe(false);
+
+				const persisted = JSON.parse(
+					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),
+				) as Record<string, unknown>;
+				expect(persisted.jarvisEnabled).toBeUndefined();
+				expect(persisted.jarvisRealtimeProvider).toBeUndefined();
+				expect(persisted.jarvisRealtimeModel).toBeUndefined();
+				expect(persisted.jarvisVertexRegion).toBeUndefined();
+				expect(persisted.jarvisVoice).toBeUndefined();
+				expect(persisted.jarvisProactiveEnabled).toBeUndefined();
+				expect(persisted.jarvisAllowDestructiveActions).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("preserves a saved Vertex region across an unrelated update", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-jarvis-region-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-jarvis-region-",
+		);
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				await updateRuntimeConfig(tempProject, { jarvisVertexRegion: "asia-northeast1" });
+				// An update that does not touch the region must leave it intact.
+				const afterUnrelated = await updateRuntimeConfig(tempProject, { selectedAgentId: "codex" });
+				expect(afterUnrelated.jarvisVertexRegion).toBe("asia-northeast1");
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.jarvisVertexRegion).toBe("asia-northeast1");
 			});
 		} finally {
 			cleanupProject();

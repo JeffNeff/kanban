@@ -25,6 +25,7 @@ import {
 export { CLINE_MODEL_CATALOG_DEFAULTS } from "./sdk-provider-boundary";
 
 const DEFAULT_CLINE_MAX_CONSECUTIVE_MISTAKES = 6;
+const MCP_ORPHAN_REAP_INTERVAL_MS = 60 * 1000;
 
 interface ClineSessionHostBoundary {
 	start(input: ClineSdkStartSessionInput): Promise<{ sessionId: string; result?: unknown }>;
@@ -114,6 +115,7 @@ export interface ClineSessionRuntime {
 	stopTaskSession(taskId: string): Promise<void>;
 	abortTaskSession(taskId: string): Promise<void>;
 	clearTaskSessions(taskId: string): Promise<void>;
+	disposeTaskSessions(taskId: string): Promise<void>;
 	getTaskSessionId(taskId: string): string | null;
 	getTaskProviderId(taskId: string): string | null;
 	canRestartTaskSession(taskId: string): boolean;
@@ -156,6 +158,10 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 	>();
 	private readonly mcpToolBundleByTaskId = new Map<string, ClineMcpToolBundle>();
 	private sessionHostPromise: Promise<ClineSessionHostBoundary> | null = null;
+	// Safety net for MCP tool bundles whose task no longer has a live session
+	// binding (e.g. a session that died without an `ended` event). Releasing the
+	// stale bundle lets the pooled MCP manager idle-dispose its subprocesses.
+	private mcpOrphanReaperTimer: ReturnType<typeof setInterval> | null = null;
 
 	constructor(options: CreateInMemoryClineSessionRuntimeOptions = {}) {
 		this.onTaskEvent = options.onTaskEvent ?? null;
@@ -398,7 +404,20 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 			this.taskIdBySessionId.delete(sessionId);
 		}
 		this.clearTaskSessionBinding(taskId);
+		// Keep the retained start config here. The /clear command flows through this
+		// helper and must be able to restart the task afterwards — restartTaskSession
+		// and retryAfterContextOverflow both depend on lastStartRequestByTaskId.
+		// Permanent disposal drops it via disposeTaskSessions instead.
 		await this.releaseTaskMcpToolBundle(taskId);
+	}
+
+	async disposeTaskSessions(taskId: string): Promise<void> {
+		await this.clearTaskSessions(taskId);
+		// Permanent disposal additionally frees the retained start config. Keeping it
+		// would leak the per-task systemPrompt (tens of KB each) forever, so dropping
+		// it here is the memory bound from #273. Safe only because the task is gone
+		// for good; never reached by /clear, which must preserve it to restart.
+		this.lastStartRequestByTaskId.delete(taskId);
 	}
 
 	getTaskSessionId(taskId: string): string | null {
@@ -427,6 +446,10 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 	}
 
 	async dispose(): Promise<void> {
+		if (this.mcpOrphanReaperTimer) {
+			clearInterval(this.mcpOrphanReaperTimer);
+			this.mcpOrphanReaperTimer = null;
+		}
 		const hostPromise = this.sessionHostPromise;
 		this.sessionHostPromise = null;
 		if (hostPromise) {
@@ -448,6 +471,8 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 				await bundle.dispose().catch(() => undefined);
 			}),
 		);
+		// Drop every pooled MCP manager and its subprocesses, not just our leases.
+		await this.clineMcpRuntimeService.dispose().catch(() => undefined);
 	}
 
 	private replaceTaskMcpToolBundle(taskId: string, bundle: ClineMcpToolBundle | null): void {
@@ -458,6 +483,30 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 		}
 		if (bundle) {
 			this.mcpToolBundleByTaskId.set(taskId, bundle);
+			this.ensureMcpOrphanReaper();
+		}
+	}
+
+	private ensureMcpOrphanReaper(): void {
+		if (this.mcpOrphanReaperTimer) {
+			return;
+		}
+		this.mcpOrphanReaperTimer = setInterval(() => {
+			this.reapOrphanedMcpToolBundles();
+		}, MCP_ORPHAN_REAP_INTERVAL_MS);
+		// Never let the reaper keep the process alive on its own.
+		this.mcpOrphanReaperTimer.unref?.();
+	}
+
+	private reapOrphanedMcpToolBundles(): void {
+		for (const taskId of [...this.mcpToolBundleByTaskId.keys()]) {
+			if (!this.sessionIdByTaskId.has(taskId)) {
+				void this.releaseTaskMcpToolBundle(taskId);
+			}
+		}
+		if (this.mcpToolBundleByTaskId.size === 0 && this.mcpOrphanReaperTimer) {
+			clearInterval(this.mcpOrphanReaperTimer);
+			this.mcpOrphanReaperTimer = null;
 		}
 	}
 

@@ -12,6 +12,9 @@ export const runtimeWorkspaceFileStatusSchema = z.enum([
 ]);
 export type RuntimeWorkspaceFileStatus = z.infer<typeof runtimeWorkspaceFileStatusSchema>;
 
+export const runtimeWorkspaceFileTextOmitReasonSchema = z.enum(["not-loaded", "too-large", "binary"]);
+export type RuntimeWorkspaceFileTextOmitReason = z.infer<typeof runtimeWorkspaceFileTextOmitReasonSchema>;
+
 export const runtimeWorkspaceFileChangeSchema = z.object({
 	path: z.string(),
 	previousPath: z.string().optional(),
@@ -20,6 +23,11 @@ export const runtimeWorkspaceFileChangeSchema = z.object({
 	deletions: z.number(),
 	oldText: z.string().nullable(),
 	newText: z.string().nullable(),
+	// When set, oldText/newText were intentionally not materialized: lazy
+	// responses only carry text for the requested file, and oversized or binary
+	// files never carry text.
+	textOmitted: z.boolean().optional(),
+	omitReason: runtimeWorkspaceFileTextOmitReasonSchema.optional(),
 });
 export type RuntimeWorkspaceFileChange = z.infer<typeof runtimeWorkspaceFileChangeSchema>;
 
@@ -27,6 +35,14 @@ export const runtimeWorkspaceChangesRequestSchema = z.object({
 	taskId: z.string(),
 	baseRef: z.string(),
 	mode: z.enum(["working_copy", "last_turn"]).optional(),
+	// Echo of the stateKey from the previous response. When it still matches,
+	// the server answers with an `unchanged` stub instead of rebuilding and
+	// re-shipping every file — the dominant case for the polling detail view.
+	knownStateKey: z.string().optional(),
+	// Opt-in: only materialize oldText/newText for `textPath` instead of every
+	// changed file. Non-polling consumers (git history) keep full text.
+	lazyText: z.boolean().optional(),
+	textPath: z.string().nullable().optional(),
 });
 export type RuntimeWorkspaceChangesRequest = z.infer<typeof runtimeWorkspaceChangesRequestSchema>;
 
@@ -37,6 +53,13 @@ export const runtimeWorkspaceChangesResponseSchema = z.object({
 	repoRoot: z.string(),
 	generatedAt: z.number(),
 	files: z.array(runtimeWorkspaceFileChangeSchema),
+	stateKey: z.string().optional(),
+	// True when knownStateKey matched: files is empty and the client should keep
+	// its previous data.
+	unchanged: z.boolean().optional(),
+	totalFileCount: z.number().int().nonnegative().optional(),
+	truncated: z.boolean().optional(),
+	warning: z.string().nullable().optional(),
 });
 export type RuntimeWorkspaceChangesResponse = z.infer<typeof runtimeWorkspaceChangesResponseSchema>;
 
@@ -249,7 +272,14 @@ export const runtimeGitDiscardResponseSchema = z.object({
 });
 export type RuntimeGitDiscardResponse = z.infer<typeof runtimeGitDiscardResponseSchema>;
 
-export const runtimeTaskSessionStateSchema = z.enum(["idle", "running", "awaiting_review", "failed", "interrupted"]);
+export const runtimeTaskSessionStateSchema = z.enum([
+	"idle",
+	"queued",
+	"running",
+	"awaiting_review",
+	"failed",
+	"interrupted",
+]);
 export type RuntimeTaskSessionState = z.infer<typeof runtimeTaskSessionStateSchema>;
 
 export const runtimeTaskSessionModeSchema = z.enum(["act", "plan"]);
@@ -279,6 +309,104 @@ export const runtimeTaskTurnCheckpointSchema = z.object({
 });
 export type RuntimeTaskTurnCheckpoint = z.infer<typeof runtimeTaskTurnCheckpointSchema>;
 
+// The board column a recovered session should be resumed back into. Persisted so
+// a restart can place the card (and its review/run affordances) correctly even
+// before the agent reconnects.
+export const runtimeTaskRestoreColumnSchema = z.enum(["in_progress", "review"]);
+export type RuntimeTaskRestoreColumn = z.infer<typeof runtimeTaskRestoreColumnSchema>;
+
+// Outcome of the most recent restore attempt for an interrupted task. Surfaced
+// to the UI so the user knows whether the prior conversation was reconnected or
+// whether Kanban had to fall back to a fresh session.
+export const runtimeTaskSessionRestoreResultSchema = z.enum([
+	"pending", // interrupted by a restart/crash, waiting for the user (or auto-resume) to reconnect
+	"recovering", // a resume attempt is in flight
+	"resumed", // the prior conversation was reconnected
+	"fell_back_to_new", // the prior conversation could not be rebound; a fresh session was started
+	"missing", // no resumable session/worktree could be found
+]);
+export type RuntimeTaskSessionRestoreResult = z.infer<typeof runtimeTaskSessionRestoreResultSchema>;
+
+// Explicit task-to-session binding persisted before a task enters In Progress or
+// Review, so an in-flight session can be rebound after the single server process
+// dies (issue #411). taskId/agentId(provider)/workspacePath(cwd) already live on
+// the summary; this captures the remaining recovery metadata.
+export const runtimeTaskSessionRecoverySchema = z.object({
+	interruptedAt: z.number(),
+	resumeColumn: runtimeTaskRestoreColumnSchema,
+	restoreResult: runtimeTaskSessionRestoreResultSchema.default("pending"),
+});
+export type RuntimeTaskSessionRecovery = z.infer<typeof runtimeTaskSessionRecoverySchema>;
+
+// Liveness of an in-progress agent session, computed by the periodic health
+// monitor (see src/core/session-health.ts). This is the contract the follow-on
+// recovery task consumes: it can read `summary.health` to decide whether to
+// continue/respawn a session without re-running detection.
+//   - "healthy"   : running normally, or no problem detected.
+//   - "api_error" : the agent/SDK surfaced an API/agent error (rate limit, auth,
+//                   overload, stream failure, run failure). Credit-limit errors
+//                   are intentionally excluded — they already have dedicated
+//                   surfacing + auto-abort handling.
+//   - "stuck"     : the session is supposedly running but has produced no
+//                   activity (tokens, tool calls, hooks) for longer than the
+//                   configured threshold.
+export const runtimeTaskSessionHealthStatusSchema = z.enum(["healthy", "api_error", "stuck"]);
+export type RuntimeTaskSessionHealthStatus = z.infer<typeof runtimeTaskSessionHealthStatusSchema>;
+
+export const runtimeTaskSessionHealthSchema = z.object({
+	status: runtimeTaskSessionHealthStatusSchema,
+	// Human-readable reason for an unhealthy status (surfaced in the card tooltip).
+	lastError: z.string().nullable().default(null),
+	// When the most recent API/agent error was observed.
+	lastErrorAt: z.number().nullable().default(null),
+	// Most recent agent activity (max of token output / hook activity / start).
+	lastActivityAt: z.number().nullable().default(null),
+	// When the health monitor last evaluated this session.
+	checkedAt: z.number(),
+});
+export type RuntimeTaskSessionHealth = z.infer<typeof runtimeTaskSessionHealthSchema>;
+
+// Phase of the automatic-recovery escalation for an unhealthy in-progress
+// session (see src/core/session-recovery-escalation.ts). The recovery monitor is
+// the single writer of `autoRecovery`; it reacts to `health` and never re-detects.
+//   - "idle"       : nothing in flight (no current/recent recovery episode).
+//   - "pending"    : unhealthy detected, holding through the initial grace before
+//                    the first action so transient blips self-resolve untouched.
+//   - "recovering" : a continue (resume) or replace (respawn) action was taken and
+//                    we are waiting to see whether health returns to healthy.
+//   - "recovered"  : health came back healthy after a recovery action.
+//   - "failed"     : the continue + replace budget is exhausted; the task needs
+//                    human attention and recovery has stopped (never loops).
+export const runtimeTaskSessionAutoRecoveryPhaseSchema = z.enum([
+	"idle",
+	"pending",
+	"recovering",
+	"recovered",
+	"failed",
+]);
+export type RuntimeTaskSessionAutoRecoveryPhase = z.infer<typeof runtimeTaskSessionAutoRecoveryPhaseSchema>;
+
+export const runtimeTaskSessionRecoveryActionSchema = z.enum(["continue", "replace"]);
+export type RuntimeTaskSessionRecoveryAction = z.infer<typeof runtimeTaskSessionRecoveryActionSchema>;
+
+export const runtimeTaskSessionAutoRecoverySchema = z.object({
+	phase: runtimeTaskSessionAutoRecoveryPhaseSchema,
+	// How many `continue` (resume) nudges have been spent this episode.
+	continueAttempts: z.number().int().nonnegative().default(0),
+	// How many `replace` (respawn) attempts have been spent this episode.
+	replaceAttempts: z.number().int().nonnegative().default(0),
+	// The most recent recovery action taken, if any.
+	lastAction: runtimeTaskSessionRecoveryActionSchema.nullable().default(null),
+	// When the most recent recovery action was taken (drives the backoff window).
+	lastActionAt: z.number().nullable().default(null),
+	// When the current unhealthy episode was first observed.
+	unhealthySince: z.number().nullable().default(null),
+	// Human-facing summary of the latest recovery step (surfaced on the card).
+	lastReason: z.string().nullable().default(null),
+	updatedAt: z.number(),
+});
+export type RuntimeTaskSessionAutoRecovery = z.infer<typeof runtimeTaskSessionAutoRecoverySchema>;
+
 export const runtimeTaskSessionSummarySchema = z.object({
 	taskId: z.string(),
 	state: runtimeTaskSessionStateSchema,
@@ -296,6 +424,9 @@ export const runtimeTaskSessionSummarySchema = z.object({
 	warningMessage: z.string().nullable().optional(),
 	latestTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
 	previousTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
+	recovery: runtimeTaskSessionRecoverySchema.nullable().optional(),
+	health: runtimeTaskSessionHealthSchema.nullable().optional(),
+	autoRecovery: runtimeTaskSessionAutoRecoverySchema.nullable().optional(),
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 
@@ -938,6 +1069,14 @@ export const runtimeAgentDefinitionSchema = z.object({
 });
 export type RuntimeAgentDefinition = z.infer<typeof runtimeAgentDefinitionSchema>;
 
+// Realtime speech-to-speech provider for Jarvis voice mode. "gemini-live"
+// (Gemini Live on Vertex AI) is the primary, backend-proxied path whose
+// credential is a Google service account resolved via ADC — there is no
+// user-entered API key. "openai-realtime" is the secondary provider behind the
+// same seam and is the only branch that uses the write-only jarvisApiKey field.
+export const runtimeJarvisRealtimeProviderSchema = z.enum(["gemini-live", "openai-realtime"]);
+export type RuntimeJarvisRealtimeProvider = z.infer<typeof runtimeJarvisRealtimeProviderSchema>;
+
 export const runtimeConfigResponseSchema = z.object({
 	selectedAgentId: runtimeAgentIdSchema,
 	selectedShortcutLabel: z.string().nullable(),
@@ -955,6 +1094,19 @@ export const runtimeConfigResponseSchema = z.object({
 	openPrPromptTemplate: z.string(),
 	commitPromptTemplateDefault: z.string(),
 	openPrPromptTemplateDefault: z.string(),
+	// Jarvis voice mode (non-secret settings). The realtime credential itself is
+	// never part of this response; only `jarvisCredentialConfigured` reflects
+	// whether the active provider's credential is available server-side.
+	jarvisEnabled: z.boolean(),
+	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema,
+	jarvisRealtimeModel: z.string(),
+	// Vertex region for the primary gemini-live provider. Empty means "use the
+	// server default" (JARVIS_VERTEX_REGION env, then us-central1).
+	jarvisVertexRegion: z.string(),
+	jarvisVoice: z.string(),
+	jarvisProactiveEnabled: z.boolean(),
+	jarvisAllowDestructiveActions: z.boolean(),
+	jarvisCredentialConfigured: z.boolean(),
 });
 export type RuntimeConfigResponse = z.infer<typeof runtimeConfigResponseSchema>;
 
@@ -966,8 +1118,40 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	commitPromptTemplate: z.string().optional(),
 	openPrPromptTemplate: z.string().optional(),
+	jarvisEnabled: z.boolean().optional(),
+	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema.optional(),
+	jarvisRealtimeModel: z.string().optional(),
+	jarvisVertexRegion: z.string().optional(),
+	jarvisVoice: z.string().optional(),
+	jarvisProactiveEnabled: z.boolean().optional(),
+	jarvisAllowDestructiveActions: z.boolean().optional(),
+	// Write-only. Stored server-side via the Jarvis credential service for the
+	// secondary openai-realtime provider and stripped before any config write;
+	// it is never echoed back in runtimeConfigResponseSchema.
+	jarvisApiKey: z.string().nullable().optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
+
+// Result of opening/authorizing a Jarvis realtime session.
+//
+// For the PRIMARY gemini-live provider the short-lived Vertex OAuth2 bearer is
+// intentionally absent — it is broadly scoped, consumed only by the backend Live
+// WebSocket proxy, and must never reach the browser (`clientSecret` is null).
+//
+// For the SECONDARY openai-realtime provider, `clientSecret` carries the OpenAI
+// ephemeral `client_secret`: a short-TTL token explicitly designed for a
+// browser-direct WebRTC handshake. It is NOT the account API key (which stays
+// server-side) and is safe to hand to the browser for one handshake.
+export const runtimeJarvisRealtimeSessionResponseSchema = z.object({
+	ok: z.boolean(),
+	provider: runtimeJarvisRealtimeProviderSchema,
+	model: z.string(),
+	voice: z.string(),
+	expiresAt: z.number().nullable().optional(),
+	clientSecret: z.string().nullable().optional(),
+	error: z.string().optional(),
+});
+export type RuntimeJarvisRealtimeSessionResponse = z.infer<typeof runtimeJarvisRealtimeSessionResponseSchema>;
 
 export const runtimeTaskSessionStartRequestSchema = z.object({
 	taskId: z.string(),
@@ -1004,6 +1188,17 @@ export const runtimeTaskSessionStopResponseSchema = z.object({
 	error: z.string().optional(),
 });
 export type RuntimeTaskSessionStopResponse = z.infer<typeof runtimeTaskSessionStopResponseSchema>;
+
+export const runtimeTaskSessionDisposeRequestSchema = z.object({
+	taskId: z.string(),
+});
+export type RuntimeTaskSessionDisposeRequest = z.infer<typeof runtimeTaskSessionDisposeRequestSchema>;
+
+export const runtimeTaskSessionDisposeResponseSchema = z.object({
+	ok: z.boolean(),
+	error: z.string().optional(),
+});
+export type RuntimeTaskSessionDisposeResponse = z.infer<typeof runtimeTaskSessionDisposeResponseSchema>;
 
 export const runtimeTaskSessionInputRequestSchema = z.object({
 	taskId: z.string(),
@@ -1042,12 +1237,20 @@ export type RuntimeTaskChatMessage = z.infer<typeof runtimeTaskChatMessageSchema
 
 export const runtimeTaskChatMessagesRequestSchema = z.object({
 	taskId: z.string(),
+	// Optional pagination. Omitting both returns the full transcript (legacy
+	// behavior). `limit` caps how many messages are returned; `before` is a
+	// message id cursor — only messages strictly older than it are considered,
+	// so the UI can load earlier pages without ever shipping the whole array.
+	limit: z.number().int().positive().max(2000).optional(),
+	before: z.string().optional(),
 });
 export type RuntimeTaskChatMessagesRequest = z.infer<typeof runtimeTaskChatMessagesRequestSchema>;
 
 export const runtimeTaskChatMessagesResponseSchema = z.object({
 	ok: z.boolean(),
 	messages: z.array(runtimeTaskChatMessageSchema),
+	// True when older messages exist before the returned window.
+	hasMore: z.boolean().optional(),
 	error: z.string().optional(),
 });
 export type RuntimeTaskChatMessagesResponse = z.infer<typeof runtimeTaskChatMessagesResponseSchema>;
@@ -1177,6 +1380,10 @@ export const runtimeTerminalWsRestoreMessageSchema = z.object({
 	snapshot: z.string(),
 	cols: z.number().int().positive().nullable().optional(),
 	rows: z.number().int().positive().nullable().optional(),
+	// True when the snapshot is a recovery placeholder for a session whose live
+	// process died (restart/crash). The client shows a Resume affordance and
+	// blocks input until the agent is reconnected.
+	requiresResume: z.boolean().optional(),
 });
 export type RuntimeTerminalWsRestoreMessage = z.infer<typeof runtimeTerminalWsRestoreMessageSchema>;
 

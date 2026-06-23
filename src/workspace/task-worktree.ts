@@ -8,6 +8,7 @@ import type {
 } from "../core/api-contract";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { getRuntimeHomePath, getTaskWorktreesHomePath, loadWorkspaceContext } from "../state/workspace-state";
+import { memoizeAsyncWithTtl } from "./async-ttl-cache";
 import { getGitCommandErrorMessage, getGitStdout, readGitHeadInfo, runGit } from "./git-utils";
 import { getWorkspaceFolderLabelForWorktreePath, normalizeTaskIdForWorktreePath } from "./task-worktree-path";
 import { listTurbopackNodeModulesSymlinkSkipPaths } from "./task-worktree-turbopack";
@@ -97,10 +98,21 @@ async function getGitCommonDir(repoPath: string): Promise<string> {
 }
 
 async function getTaskWorktreeSetupLock(repoPath: string): Promise<LockRequest> {
+	const lockPath = await getGitCommonDir(repoPath);
 	return {
-		path: await getGitCommonDir(repoPath),
+		path: lockPath,
 		type: "directory",
 		lockfileName: KANBAN_TASK_WORKTREE_SETUP_LOCKFILE_NAME,
+		// Every worktree creation for a repo funnels through this single lock. When
+		// many tasks start at once, queued callers used to exhaust the fixed retry
+		// budget and throw ELOCKED, failing the agent session start outright. Wait
+		// instead of failing — a queued task start should block, never hard-fail.
+		waitForever: true,
+		onWaiting: ({ elapsedMs, attempts }) => {
+			process.stderr.write(
+				`[kanban] Waiting for task worktree setup lock (${Math.round(elapsedMs / 1000)}s, attempt ${attempts}): ${lockPath}\n`,
+			);
+		},
 	};
 }
 
@@ -271,6 +283,14 @@ function getUniquePaths(relativePaths: string[]): string[] {
 	return roots;
 }
 
+// The two repo-level scans below (`git ls-files --others --ignored` over the whole
+// main repo, and the turbopack package.json walk) are identical for every worktree
+// of a repo and dominate worktree-setup cost. Caching them per repo for a short
+// window collapses a burst of simultaneous task starts into one scan each, while
+// staying fresh enough to pick up newly-ignored paths (e.g. a fresh node_modules)
+// soon after. In-flight calls share one promise; failures are not cached.
+const REPO_SCAN_CACHE_TTL_MS = 5_000;
+
 async function listIgnoredPaths(repoPath: string): Promise<string[]> {
 	const output = await getGitStdout(
 		["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--directory"],
@@ -281,6 +301,20 @@ async function listIgnoredPaths(repoPath: string): Promise<string[]> {
 		.map((line) => toPlatformRelativePath(line))
 		.filter((line) => line.length > 0);
 }
+
+const listIgnoredPathsCached = memoizeAsyncWithTtl(listIgnoredPaths, REPO_SCAN_CACHE_TTL_MS);
+const listTurbopackNodeModulesSymlinkSkipPathsCached = memoizeAsyncWithTtl(
+	listTurbopackNodeModulesSymlinkSkipPaths,
+	REPO_SCAN_CACHE_TTL_MS,
+);
+
+// Existing worktrees re-sync their ignored-path symlinks on every task start (to
+// pick up paths added since creation). The symlink loop is mostly a no-op for an
+// already-mirrored worktree, so rate-limit it per worktree to avoid repeating the
+// readFile of info/exclude and the existence checks on every start in a burst.
+// A freshly created worktree always syncs (and records its time here).
+const WORKTREE_SYNC_RATE_LIMIT_MS = 30_000;
+const lastWorktreeSyncAtByPath = new Map<string, number>();
 
 async function worktreeHasConfiguredSubmodules(worktreePath: string): Promise<boolean> {
 	const gitmodulesPath = join(worktreePath, ".gitmodules");
@@ -355,11 +389,22 @@ async function syncManagedIgnoredPathExcludes(repoPath: string, relativePaths: s
 	await lockedFileSystem.writeTextFileAtomic(excludePath, normalizedNextContent);
 }
 
+// Skip the per-worktree ignored-path sync if it ran recently for this worktree.
+// Used on the existing-worktree fast paths where re-syncing on every task start is
+// redundant; new worktrees always call syncIgnoredPathsIntoWorktree directly.
+async function syncIgnoredPathsIntoWorktreeIfDue(repoPath: string, worktreePath: string): Promise<void> {
+	const lastSyncedAt = lastWorktreeSyncAtByPath.get(worktreePath);
+	if (lastSyncedAt !== undefined && Date.now() - lastSyncedAt < WORKTREE_SYNC_RATE_LIMIT_MS) {
+		return;
+	}
+	await syncIgnoredPathsIntoWorktree(repoPath, worktreePath);
+}
+
 async function syncIgnoredPathsIntoWorktree(repoPath: string, worktreePath: string): Promise<void> {
-	const ignoredPaths = getUniquePaths(await listIgnoredPaths(repoPath)).filter(
+	const ignoredPaths = getUniquePaths(await listIgnoredPathsCached(repoPath)).filter(
 		(relativePath) => !shouldSkipSymlink(relativePath),
 	);
-	const turbopackNodeModulesSkipPaths = new Set(await listTurbopackNodeModulesSymlinkSkipPaths(repoPath));
+	const turbopackNodeModulesSkipPaths = new Set(await listTurbopackNodeModulesSymlinkSkipPathsCached(repoPath));
 	const mirroredIgnoredPaths = ignoredPaths.filter((relativePath) => !turbopackNodeModulesSkipPaths.has(relativePath));
 
 	await syncManagedIgnoredPathExcludes(repoPath, mirroredIgnoredPaths);
@@ -386,6 +431,7 @@ async function syncIgnoredPathsIntoWorktree(repoPath: string, worktreePath: stri
 			isDirectory: sourceStat.isDirectory(),
 		});
 	}
+	lastWorktreeSyncAtByPath.set(worktreePath, Date.now());
 }
 
 async function initializeSubmodulesIfNeeded(worktreePath: string): Promise<void> {
@@ -407,6 +453,7 @@ async function prepareNewTaskWorktree(repoPath: string, worktreePath: string): P
 }
 
 async function removeTaskWorktreeInternal(repoPath: string, worktreePath: string): Promise<boolean> {
+	lastWorktreeSyncAtByPath.delete(worktreePath);
 	const existed = await pathExists(worktreePath);
 	const removeResult = await runGit(repoPath, ["worktree", "remove", "--force", worktreePath]);
 	if (!removeResult.ok) {
@@ -449,7 +496,7 @@ export async function ensureTaskWorktreeIfDoesntExist(options: {
 		// worktrees are now treated as authoritative and only missing worktrees are created.
 		const existingResult = await runGit(worktreePath, ["rev-parse", "HEAD"]);
 		if (existingResult.ok && existingResult.stdout) {
-			await syncIgnoredPathsIntoWorktree(context.repoPath, worktreePath);
+			await syncIgnoredPathsIntoWorktreeIfDue(context.repoPath, worktreePath);
 			return {
 				ok: true,
 				path: worktreePath,
@@ -461,7 +508,7 @@ export async function ensureTaskWorktreeIfDoesntExist(options: {
 		return await withTaskWorktreeSetupLock(context.repoPath, async () => {
 			const lockedExistingCommit = await tryRunGit(worktreePath, ["rev-parse", "HEAD"]);
 			if (lockedExistingCommit) {
-				await syncIgnoredPathsIntoWorktree(context.repoPath, worktreePath);
+				await syncIgnoredPathsIntoWorktreeIfDue(context.repoPath, worktreePath);
 				return {
 					ok: true,
 					path: worktreePath,
@@ -612,8 +659,6 @@ export async function resolveTaskCwd(options: {
 	baseRef: string;
 	ensure?: boolean;
 }): Promise<string> {
-	const context = await loadWorkspaceContext(options.cwd);
-
 	const normalizedBaseRef = options.baseRef.trim();
 	if (!normalizedBaseRef) {
 		throw new Error("Task base branch is required for task workspace resolution.");
@@ -631,7 +676,9 @@ export async function resolveTaskCwd(options: {
 		return ensured.path;
 	}
 
-	const worktreePath = getTaskWorktreePath(context.repoPath, options.taskId);
+	// Callers pass the resolved workspace repo root (workspaceScope.workspacePath),
+	// so the worktree path can be derived without re-loading the workspace context.
+	const worktreePath = getTaskWorktreePath(options.cwd, options.taskId);
 	if (await pathExists(worktreePath)) {
 		return worktreePath;
 	}

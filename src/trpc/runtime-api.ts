@@ -37,12 +37,15 @@ import {
 	parseTaskChatMessagesRequest,
 	parseTaskChatReloadRequest,
 	parseTaskChatSendRequest,
+	parseTaskSessionDisposeRequest,
 	parseTaskSessionInputRequest,
 	parseTaskSessionStartRequest,
 	parseTaskSessionStopRequest,
 } from "../core/api-validation";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
+import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
+import { createJarvisRealtimeService } from "../jarvis/jarvis-realtime-service";
 import { openInBrowser } from "../server/browser";
 import { buildRuntimeConfigResponse, resolveAgentCommand } from "../terminal/agent-registry";
 import type { TerminalSessionManager } from "../terminal/session-manager";
@@ -93,6 +96,10 @@ async function resolveExistingTaskCwdOrEnsure(options: {
 
 export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrpcContext["runtimeApi"] {
 	const clineProviderService = createClineProviderService();
+	const jarvisCredentialService = createJarvisCredentialService();
+	const jarvisRealtimeService = createJarvisRealtimeService({
+		credentialService: jarvisCredentialService,
+	});
 	const clineMcpSettingsService = createClineMcpSettingsService();
 	const clineMcpRuntimeService = createClineMcpRuntimeService({
 		onAuthStatusesChanged: (statuses) => {
@@ -105,8 +112,16 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		join(homedir(), ".cline", "worktrees"),
 	] as const;
 
-	const buildConfigResponse = (runtimeConfig: RuntimeConfigState) =>
-		buildRuntimeConfigResponse(runtimeConfig, clineProviderService.getProviderSettingsSummary());
+	const buildConfigResponse = async (runtimeConfig: RuntimeConfigState) => {
+		const jarvisCredentialConfigured = await jarvisCredentialService.isConfigured(
+			runtimeConfig.jarvisRealtimeProvider,
+		);
+		return buildRuntimeConfigResponse(
+			runtimeConfig,
+			clineProviderService.getProviderSettingsSummary(),
+			jarvisCredentialConfigured,
+		);
+	};
 
 	return {
 		loadConfig: async (workspaceScope) => {
@@ -122,13 +137,20 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			} else {
 				throw new Error("No active runtime config provider is available.");
 			}
-			return buildConfigResponse(scopedRuntimeConfig);
+			return await buildConfigResponse(scopedRuntimeConfig);
 		},
 		saveConfig: async (workspaceScope, input) => {
 			const parsed = parseRuntimeConfigSaveRequest(input);
+			// The realtime API key (secondary openai-realtime provider) is write-only:
+			// store it via the credential service and STRIP it before it can reach
+			// writeRuntimeGlobalConfigFile / config.json. `null` clears it.
+			const { jarvisApiKey, ...configUpdates } = parsed;
+			if (jarvisApiKey !== undefined) {
+				await jarvisCredentialService.setOpenAiApiKey(jarvisApiKey);
+			}
 			let nextRuntimeConfig: RuntimeConfigState;
 			if (workspaceScope) {
-				nextRuntimeConfig = await updateRuntimeConfig(workspaceScope.workspacePath, parsed);
+				nextRuntimeConfig = await updateRuntimeConfig(workspaceScope.workspacePath, configUpdates);
 			} else {
 				const activeRuntimeConfig = deps.getActiveRuntimeConfig?.();
 				if (!activeRuntimeConfig) {
@@ -137,7 +159,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 						message: "No active runtime config is available.",
 					});
 				}
-				nextRuntimeConfig = await updateGlobalRuntimeConfig(activeRuntimeConfig, parsed);
+				nextRuntimeConfig = await updateGlobalRuntimeConfig(activeRuntimeConfig, configUpdates);
 			}
 			if (workspaceScope && workspaceScope.workspaceId === deps.getActiveWorkspaceId()) {
 				deps.setActiveRuntimeConfig(nextRuntimeConfig);
@@ -145,7 +167,43 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			if (!workspaceScope) {
 				deps.setActiveRuntimeConfig(nextRuntimeConfig);
 			}
-			return buildConfigResponse(nextRuntimeConfig);
+			return await buildConfigResponse(nextRuntimeConfig);
+		},
+		mintJarvisRealtimeToken: async (workspaceScope) => {
+			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
+			// describeRealtimeSession returns the browser-safe descriptor: for the
+			// primary gemini-live provider it does NOT mint a Vertex token (the Live
+			// proxy is the single minter, so the browser mint here would otherwise
+			// be a wasted OAuth round-trip and double the per-workspace rate-limit
+			// pressure). The secondary openai-realtime provider still mints and
+			// returns its short-lived ephemeral `client_secret` for the
+			// browser-direct WebRTC handshake.
+			const result = await jarvisRealtimeService.describeRealtimeSession({
+				workspaceId: workspaceScope.workspaceId,
+				config: {
+					jarvisEnabled: scopedRuntimeConfig.jarvisEnabled,
+					provider: scopedRuntimeConfig.jarvisRealtimeProvider,
+					model: scopedRuntimeConfig.jarvisRealtimeModel,
+					voice: scopedRuntimeConfig.jarvisVoice,
+				},
+			});
+			if (!result.ok) {
+				return {
+					ok: false,
+					provider: result.provider,
+					model: result.model,
+					voice: result.voice,
+					error: result.error,
+				};
+			}
+			return {
+				ok: true,
+				provider: result.provider,
+				model: result.model,
+				voice: result.voice,
+				expiresAt: result.expiresAt,
+				clientSecret: result.clientSecret,
+			};
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);
@@ -347,6 +405,22 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				};
 			}
 		},
+		disposeTaskChatSession: async (workspaceScope, input) => {
+			try {
+				const body = parseTaskSessionDisposeRequest(input);
+				const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
+				await clineTaskSessionService.disposeTaskSession(body.taskId);
+				return {
+					ok: true,
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return {
+					ok: false,
+					error: message,
+				};
+			}
+		},
 		sendTaskSessionInput: async (workspaceScope, input) => {
 			try {
 				const body = parseTaskSessionInputRequest(input);
@@ -386,17 +460,29 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				const body = parseTaskChatMessagesRequest(input);
 				const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
 				const summary = clineTaskSessionService.getSummary(body.taskId);
-				const messages = await clineTaskSessionService.loadTaskSessionMessages(body.taskId);
-				if (!summary && messages.length === 0) {
+				const allMessages = await clineTaskSessionService.loadTaskSessionMessages(body.taskId);
+				if (!summary && allMessages.length === 0) {
 					return {
 						ok: false,
 						messages: [],
 						error: "Task chat session is not available.",
 					};
 				}
+				// Window the transcript so a long session never ships its full
+				// history in one response. `before` selects everything older than a
+				// cursor message; `limit` keeps only the newest N of the selection.
+				// With neither set this returns the whole array (legacy behavior).
+				const cursorIndex = body.before ? allMessages.findIndex((message) => message.id === body.before) : -1;
+				const upperBound = cursorIndex >= 0 ? cursorIndex : allMessages.length;
+				const lowerBound = body.limit !== undefined ? Math.max(0, upperBound - body.limit) : 0;
+				const messages =
+					lowerBound > 0 || upperBound < allMessages.length
+						? allMessages.slice(lowerBound, upperBound)
+						: allMessages;
 				return {
 					ok: true,
 					messages,
+					hasMore: lowerBound > 0,
 				};
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

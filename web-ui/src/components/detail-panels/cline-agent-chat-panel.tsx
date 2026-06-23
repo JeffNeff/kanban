@@ -8,11 +8,11 @@ import React, {
 	useCallback,
 	useEffect,
 	useImperativeHandle,
-	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
 } from "react";
+import { type Components, Virtuoso } from "react-virtuoso";
 
 import { ClineChatComposer } from "@/components/detail-panels/cline-chat-composer";
 import { ClineChatMessageItem } from "@/components/detail-panels/cline-chat-message-item";
@@ -38,7 +38,7 @@ import type {
 } from "@/runtime/types";
 import type { TaskImage } from "@/types";
 
-const BOTTOM_LOCK_THRESHOLD_PX = 24;
+export const BOTTOM_LOCK_THRESHOLD_PX = 24;
 const CLINE_BUY_CREDITS_URL = "https://app.cline.bot/";
 
 const ClineCreditLimitNotice = React.memo(function ClineCreditLimitNotice() {
@@ -55,6 +55,41 @@ const ClineCreditLimitNotice = React.memo(function ClineCreditLimitNotice() {
 		</div>
 	);
 });
+
+interface ClineChatListContext {
+	showAgentProgressIndicator: boolean;
+	isCreditLimitNoticeVisible: boolean;
+}
+
+function ClineChatListHeader(): ReactElement {
+	return <div className="h-3" />;
+}
+
+function ClineChatListFooter({ context }: { context?: ClineChatListContext }): ReactElement {
+	return (
+		<div className="flex flex-col gap-2 px-2 pb-1">
+			{context?.showAgentProgressIndicator ? <ClineThinkingIndicator /> : null}
+			{context?.isCreditLimitNoticeVisible ? <ClineCreditLimitNotice /> : null}
+		</div>
+	);
+}
+
+const chatListComponents: Components<ClineChatMessage, ClineChatListContext> = {
+	Header: ClineChatListHeader,
+	Footer: ClineChatListFooter,
+};
+
+function computeChatListItemKey(_index: number, message: ClineChatMessage): string {
+	return message.id;
+}
+
+function renderChatListItem(_index: number, message: ClineChatMessage): ReactElement {
+	return (
+		<div className="px-2 pb-2">
+			<ClineChatMessageItem message={message} />
+		</div>
+	);
+}
 
 export interface ClineAgentChatPanelHandle {
 	appendToDraft: (text: string) => void;
@@ -85,8 +120,6 @@ export interface ClineAgentChatPanelProps {
 	) => Promise<ClineChatActionResult>;
 	onCancelTurn?: (taskId: string) => Promise<{ ok: boolean; message?: string }>;
 	onLoadMessages?: (taskId: string) => Promise<ClineChatMessage[] | null>;
-	incomingMessages?: ClineChatMessage[] | null;
-	incomingMessage?: ClineChatMessage | null;
 	onCommit?: () => void;
 	onOpenPr?: () => void;
 	isCommitLoading?: boolean;
@@ -116,8 +149,6 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			onSendMessage,
 			onCancelTurn,
 			onLoadMessages,
-			incomingMessages,
-			incomingMessage,
 			onCommit,
 			onOpenPr,
 			isCommitLoading = false,
@@ -141,7 +172,6 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			showReviewActions,
 			showAgentProgressIndicator,
 			showActionFooter,
-			showCancelAutomaticAction,
 			handleSendText,
 			handleSendDraft,
 			handleCancelTurn,
@@ -152,8 +182,6 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			onSendMessage,
 			onCancelTurn,
 			onLoadMessages,
-			incomingMessages,
-			incomingMessage,
 			onCommit,
 			onOpenPr,
 			onMoveToTrash,
@@ -161,11 +189,9 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			cancelAutomaticActionLabel,
 			showMoveToTrash,
 		});
-		const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 		// TODO: Persist per-task mode immediately when toggled so page refresh restores unsent mode changes.
 		const modeByTaskIdRef = useRef<Map<string, RuntimeTaskSessionMode>>(new Map());
 		const [composerError, setComposerError] = useState<string | null>(null);
-		const [isAutoScrollEnabled, setIsAutoScrollEnabled] = useState(true);
 		const [isSavingModel, setIsSavingModel] = useState(false);
 		const isCreditLimitNoticeVisible = summary?.latestHookActivity?.notificationType === "credit_limit";
 		const [mode, setMode] = useState<RuntimeTaskSessionMode>(() => {
@@ -222,43 +248,13 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 				? "The selected Cline model may not accept image input. Choose a vision-capable model to use these images."
 				: null;
 
-		const isPinnedToBottom = useCallback((container: HTMLDivElement): boolean => {
-			const remainingDistance = container.scrollHeight - container.scrollTop - container.clientHeight;
-			return remainingDistance <= BOTTOM_LOCK_THRESHOLD_PX;
-		}, []);
-
-		const handleMessageListScroll = useCallback(() => {
-			const container = scrollContainerRef.current;
-			if (!container) {
-				return;
-			}
-			const nextIsAutoScrollEnabled = isPinnedToBottom(container);
-			setIsAutoScrollEnabled((currentValue) =>
-				currentValue === nextIsAutoScrollEnabled ? currentValue : nextIsAutoScrollEnabled,
-			);
-		}, [isPinnedToBottom]);
-
-		useLayoutEffect(() => {
-			const container = scrollContainerRef.current;
-			if (!container || !isAutoScrollEnabled) {
-				return;
-			}
-			container.scrollTop = container.scrollHeight;
-		}, [
-			isAutoScrollEnabled,
-			messages,
-			showAgentProgressIndicator,
-			showActionFooter,
-			showReviewActions,
-			showCancelAutomaticAction,
-		]);
+		const chatListContext = useMemo(
+			() => ({ showAgentProgressIndicator, isCreditLimitNoticeVisible }),
+			[isCreditLimitNoticeVisible, showAgentProgressIndicator],
+		);
 
 		useEffect(() => {
 			setComposerError(null);
-		}, [taskId]);
-
-		useEffect(() => {
-			setIsAutoScrollEnabled(true);
 		}, [taskId]);
 
 		useEffect(() => {
@@ -412,16 +408,20 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 
 		return (
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-				<div
-					ref={scrollContainerRef}
-					className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto px-2 py-3"
-					onScroll={handleMessageListScroll}
-				>
-					{messages.map((message) => (
-						<ClineChatMessageItem key={message.id} message={message} />
-					))}
-					{showAgentProgressIndicator ? <ClineThinkingIndicator /> : null}
-					{isCreditLimitNoticeVisible ? <ClineCreditLimitNotice /> : null}
+				<div className="min-h-0 min-w-0 flex-1">
+					<Virtuoso<ClineChatMessage, ClineChatListContext>
+						key={taskId}
+						style={{ height: "100%" }}
+						className="overflow-x-hidden"
+						data={messages}
+						context={chatListContext}
+						computeItemKey={computeChatListItemKey}
+						itemContent={renderChatListItem}
+						followOutput="auto"
+						atBottomThreshold={BOTTOM_LOCK_THRESHOLD_PX}
+						initialTopMostItemIndex={messages.length > 0 ? messages.length - 1 : 0}
+						components={chatListComponents}
+					/>
 				</div>
 				{panelError ? (
 					<div className="border-t border-status-red/30 bg-status-red/10 px-2 py-2 text-xs text-status-red">

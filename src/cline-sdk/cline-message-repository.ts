@@ -1,7 +1,13 @@
 // Stores the Kanban-side view of native Cline chat state.
 // It combines live in-memory updates with hydration from persisted SDK
 // session artifacts so the rest of the backend can read one repository shape.
-import type { RuntimeTaskImage, RuntimeTaskSessionSummary, RuntimeTaskTurnCheckpoint } from "../core/api-contract";
+import type {
+	RuntimeTaskImage,
+	RuntimeTaskSessionAutoRecovery,
+	RuntimeTaskSessionHealth,
+	RuntimeTaskSessionSummary,
+	RuntimeTaskTurnCheckpoint,
+} from "../core/api-contract";
 import type { ClinePersistedTaskSessionSnapshot } from "./cline-session-runtime";
 import {
 	type ClineTaskMessage,
@@ -15,13 +21,21 @@ import {
 	startToolCallMessage,
 	updateSummary,
 } from "./cline-session-state";
+import { LruMap } from "./lru-map";
 import type { ClineSdkPersistedMessage } from "./sdk-runtime-boundary";
+
+// Bound how many finished tasks' fully hydrated transcripts stay resident at
+// once. Live tasks are served from `entries`; this cache only holds history for
+// tasks being browsed after they end, so a small window is plenty and keeps a
+// long-lived server from accumulating every task's transcript in the heap.
+const MAX_HYDRATED_TASK_TRANSCRIPTS = 24;
 
 export interface ClineMessageRepository {
 	onSummary(listener: (summary: RuntimeTaskSessionSummary) => void): () => void;
 	onMessage(listener: (taskId: string, message: ClineTaskMessage) => void): () => void;
 	setTaskEntry(taskId: string, entry: ClineTaskSessionEntry): void;
 	clearHydratedTaskMessages(taskId: string): void;
+	evictTask(taskId: string): void;
 	getTaskEntry(taskId: string): ClineTaskSessionEntry | null;
 	getSummary(taskId: string): RuntimeTaskSessionSummary | null;
 	listSummaries(): RuntimeTaskSessionSummary[];
@@ -33,13 +47,15 @@ export interface ClineMessageRepository {
 	emitSummary(summary: RuntimeTaskSessionSummary): void;
 	emitMessage(taskId: string, message: ClineTaskMessage): void;
 	applyTurnCheckpoint(taskId: string, checkpoint: RuntimeTaskTurnCheckpoint): RuntimeTaskSessionSummary | null;
+	applyHealth(taskId: string, health: RuntimeTaskSessionHealth): RuntimeTaskSessionSummary | null;
+	applyAutoRecovery(taskId: string, autoRecovery: RuntimeTaskSessionAutoRecovery): RuntimeTaskSessionSummary | null;
 	dispose(): void;
 }
 
 // Own the in-memory task entries plus summary and message fanout, so future SDK-backed hydration can slot in behind one boundary.
 export class InMemoryClineMessageRepository implements ClineMessageRepository {
 	private readonly entries = new Map<string, ClineTaskSessionEntry>();
-	private readonly hydratedMessagesByTaskId = new Map<string, ClineTaskMessage[]>();
+	private readonly hydratedMessagesByTaskId = new LruMap<string, ClineTaskMessage[]>(MAX_HYDRATED_TASK_TRANSCRIPTS);
 	private readonly summaryListeners = new Set<(summary: RuntimeTaskSessionSummary) => void>();
 	private readonly messageListeners = new Set<(taskId: string, message: ClineTaskMessage) => void>();
 
@@ -63,6 +79,14 @@ export class InMemoryClineMessageRepository implements ClineMessageRepository {
 	}
 
 	clearHydratedTaskMessages(taskId: string): void {
+		this.hydratedMessagesByTaskId.delete(taskId);
+	}
+
+	// Fully drop a task's heap footprint. Called when a task is permanently
+	// deleted, so its (potentially long) transcript stops living in the server
+	// heap for the lifetime of the process.
+	evictTask(taskId: string): void {
+		this.entries.delete(taskId);
 		this.hydratedMessagesByTaskId.delete(taskId);
 	}
 
@@ -132,6 +156,29 @@ export class InMemoryClineMessageRepository implements ClineMessageRepository {
 			latestTurnCheckpoint: checkpoint,
 			previousTurnCheckpoint: entry.summary.latestTurnCheckpoint ?? null,
 		});
+	}
+
+	// Persist a freshly-evaluated health state onto a live session. The health
+	// monitor is the only writer; every other summary mutation simply carries the
+	// existing `health` value forward via the `updateSummary` spread.
+	applyHealth(taskId: string, health: RuntimeTaskSessionHealth): RuntimeTaskSessionSummary | null {
+		const entry = this.entries.get(taskId);
+		if (!entry) {
+			return null;
+		}
+		return updateSummary(entry, { health });
+	}
+
+	// Persist the latest automatic-recovery escalation state onto a live session.
+	// The recovery monitor is the only writer of `autoRecovery`; like `health`,
+	// every other summary mutation simply carries the existing value forward via
+	// the `updateSummary` spread.
+	applyAutoRecovery(taskId: string, autoRecovery: RuntimeTaskSessionAutoRecovery): RuntimeTaskSessionSummary | null {
+		const entry = this.entries.get(taskId);
+		if (!entry) {
+			return null;
+		}
+		return updateSummary(entry, { autoRecovery });
 	}
 
 	dispose(): void {

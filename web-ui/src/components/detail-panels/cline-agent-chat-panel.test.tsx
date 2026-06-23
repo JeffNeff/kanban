@@ -1,12 +1,66 @@
-import { act, createRef, type ReactElement } from "react";
+import { act, type ComponentType, createRef, type Key, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ClineAgentChatPanel, type ClineAgentChatPanelHandle } from "@/components/detail-panels/cline-agent-chat-panel";
+import {
+	BOTTOM_LOCK_THRESHOLD_PX,
+	ClineAgentChatPanel,
+	type ClineAgentChatPanelHandle,
+} from "@/components/detail-panels/cline-agent-chat-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ClineChatMessage } from "@/hooks/use-cline-chat-session";
 import type { RuntimeTaskHookActivity, RuntimeTaskSessionSummary } from "@/runtime/types";
+import { applyTaskChatMessage, resetTaskChatStore } from "@/stores/task-chat-store";
 import { resetWorkspaceMetadataStore, setTaskWorkspaceSnapshot } from "@/stores/workspace-metadata-store";
+
+// The panel renders messages through react-virtuoso, which depends on real
+// layout measurements that jsdom cannot provide. Mock it at the library
+// boundary: render every item plus header and footer, and record the props so
+// tests can assert the follow-output contract.
+interface MockVirtuosoProps {
+	data?: readonly ClineChatMessage[];
+	context?: unknown;
+	computeItemKey?: (index: number, item: ClineChatMessage, context: unknown) => Key;
+	itemContent?: (index: number, item: ClineChatMessage, context: unknown) => ReactNode;
+	followOutput?: unknown;
+	atBottomThreshold?: number;
+	components?: {
+		Header?: ComponentType<{ context?: unknown }>;
+		Footer?: ComponentType<{ context?: unknown }>;
+	};
+}
+
+const virtuosoMockState = vi.hoisted(() => ({
+	lastProps: null as MockVirtuosoProps | null,
+}));
+
+vi.mock("react-virtuoso", () => ({
+	Virtuoso: (props: MockVirtuosoProps): ReactElement => {
+		virtuosoMockState.lastProps = props;
+		const items = props.data ?? [];
+		const HeaderComponent = props.components?.Header;
+		const FooterComponent = props.components?.Footer;
+		return (
+			<div data-testid="cline-chat-virtuoso">
+				{HeaderComponent ? <HeaderComponent context={props.context} /> : null}
+				{items.map((item, index) => (
+					<div key={String(props.computeItemKey?.(index, item, props.context) ?? index)}>
+						{props.itemContent?.(index, item, props.context)}
+					</div>
+				))}
+				{FooterComponent ? <FooterComponent context={props.context} /> : null}
+			</div>
+		);
+	},
+}));
+
+function requireVirtuosoProps(): MockVirtuosoProps {
+	const props = virtuosoMockState.lastProps;
+	if (!props) {
+		throw new Error("Expected the virtualized chat list to have rendered.");
+	}
+	return props;
+}
 
 function createSummary(
 	state: RuntimeTaskSessionSummary["state"],
@@ -36,54 +90,6 @@ function renderPanel(root: Root, panel: ReactElement): void {
 	root.render(<TooltipProvider>{panel}</TooltipProvider>);
 }
 
-function getMessageList(container: HTMLElement): HTMLDivElement {
-	const messageList = container.querySelector("div.overflow-y-auto");
-	expect(messageList).toBeInstanceOf(HTMLDivElement);
-	if (!(messageList instanceof HTMLDivElement)) {
-		throw new Error("Expected chat message list.");
-	}
-	return messageList;
-}
-
-function mockScrollMetrics(
-	element: HTMLDivElement,
-	initialValues: { scrollHeight: number; clientHeight: number; scrollTop: number },
-): {
-	getScrollTop: () => number;
-	setScrollHeight: (value: number) => void;
-	setScrollTop: (value: number) => void;
-} {
-	let currentScrollHeight = initialValues.scrollHeight;
-	const currentClientHeight = initialValues.clientHeight;
-	let currentScrollTop = initialValues.scrollTop;
-
-	Object.defineProperty(element, "scrollHeight", {
-		configurable: true,
-		get: () => currentScrollHeight,
-	});
-	Object.defineProperty(element, "clientHeight", {
-		configurable: true,
-		get: () => currentClientHeight,
-	});
-	Object.defineProperty(element, "scrollTop", {
-		configurable: true,
-		get: () => currentScrollTop,
-		set: (value: number) => {
-			currentScrollTop = value;
-		},
-	});
-
-	return {
-		getScrollTop: () => currentScrollTop,
-		setScrollHeight: (value: number) => {
-			currentScrollHeight = value;
-		},
-		setScrollTop: (value: number) => {
-			currentScrollTop = value;
-		},
-	};
-}
-
 describe("ClineAgentChatPanel", () => {
 	let container: HTMLDivElement;
 	let root: Root;
@@ -94,6 +100,8 @@ describe("ClineAgentChatPanel", () => {
 			.IS_REACT_ACT_ENVIRONMENT;
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		resetWorkspaceMetadataStore();
+		resetTaskChatStore();
+		virtuosoMockState.lastProps = null;
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -105,6 +113,7 @@ describe("ClineAgentChatPanel", () => {
 			root.unmount();
 		});
 		resetWorkspaceMetadataStore();
+		resetTaskChatStore();
 		container.remove();
 		if (previousActEnvironment === undefined) {
 			delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -210,28 +219,20 @@ describe("ClineAgentChatPanel", () => {
 		await act(async () => {
 			renderPanel(
 				root,
-				<ClineAgentChatPanel
-					taskId="task-1"
-					summary={createSummary("running")}
-					onLoadMessages={onLoadMessages}
-					incomingMessage={streamingReasoningMessage}
-				/>,
+				<ClineAgentChatPanel taskId="task-1" summary={createSummary("running")} onLoadMessages={onLoadMessages} />,
 			);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			applyTaskChatMessage("task-1", streamingReasoningMessage);
 			await Promise.resolve();
 		});
 
 		expect(container.textContent).toContain("Thinking through the next edit");
 
 		await act(async () => {
-			renderPanel(
-				root,
-				<ClineAgentChatPanel
-					taskId="task-1"
-					summary={createSummary("running")}
-					onLoadMessages={onLoadMessages}
-					incomingMessage={completedReasoningMessage}
-				/>,
-			);
+			applyTaskChatMessage("task-1", completedReasoningMessage);
 			await Promise.resolve();
 		});
 
@@ -385,7 +386,7 @@ describe("ClineAgentChatPanel", () => {
 		expect(image).toBeInstanceOf(HTMLImageElement);
 	});
 
-	it("keeps the message list pinned to the bottom while new content streams in", async () => {
+	it("virtualizes the message list with follow-output and the bottom lock threshold", async () => {
 		const initialMessages: ClineChatMessage[] = [
 			{
 				id: "assistant-1",
@@ -394,12 +395,6 @@ describe("ClineAgentChatPanel", () => {
 				createdAt: 1,
 			},
 		];
-		const incomingMessage: ClineChatMessage = {
-			id: "assistant-2",
-			role: "assistant",
-			content: "Second reply",
-			createdAt: 2,
-		};
 
 		await act(async () => {
 			renderPanel(
@@ -409,110 +404,47 @@ describe("ClineAgentChatPanel", () => {
 			await Promise.resolve();
 		});
 
-		const messageList = getMessageList(container);
-		const scroll = mockScrollMetrics(messageList, {
-			scrollHeight: 200,
-			clientHeight: 100,
-			scrollTop: 100,
-		});
-		scroll.setScrollHeight(260);
-
-		await act(async () => {
-			renderPanel(
-				root,
-				<ClineAgentChatPanel
-					taskId="task-1"
-					summary={null}
-					onLoadMessages={async () => initialMessages}
-					incomingMessage={incomingMessage}
-				/>,
-			);
-			await Promise.resolve();
-		});
-
-		expect(scroll.getScrollTop()).toBe(260);
+		const virtuosoProps = requireVirtuosoProps();
+		expect(virtuosoProps.followOutput).toBe("auto");
+		expect(virtuosoProps.atBottomThreshold).toBe(BOTTOM_LOCK_THRESHOLD_PX);
+		const firstMessage = virtuosoProps.data?.[0];
+		expect(firstMessage?.id).toBe("assistant-1");
+		if (!firstMessage) {
+			throw new Error("Expected the virtualized list to receive the loaded message.");
+		}
+		expect(virtuosoProps.computeItemKey?.(0, firstMessage, virtuosoProps.context)).toBe("assistant-1");
 	});
 
-	it("stops auto-scroll while the user is reading older messages and re-enables it at the bottom", async () => {
-		const initialMessages: ClineChatMessage[] = [
-			{
+	it("streams store updates into the virtualized list keyed by message id", async () => {
+		await act(async () => {
+			renderPanel(root, <ClineAgentChatPanel taskId="task-1" summary={null} onLoadMessages={async () => []} />);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			applyTaskChatMessage("task-1", {
 				id: "assistant-1",
 				role: "assistant",
-				content: "First reply",
-				createdAt: 1,
-			},
-		];
-		const secondMessage: ClineChatMessage = {
-			id: "assistant-2",
-			role: "assistant",
-			content: "Second reply",
-			createdAt: 2,
-		};
-		const thirdMessage: ClineChatMessage = {
-			id: "assistant-3",
-			role: "assistant",
-			content: "Third reply",
-			createdAt: 3,
-		};
-
-		await act(async () => {
-			renderPanel(
-				root,
-				<ClineAgentChatPanel taskId="task-1" summary={null} onLoadMessages={async () => initialMessages} />,
-			);
+				content: "Second reply",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
-		const messageList = getMessageList(container);
-		const scroll = mockScrollMetrics(messageList, {
-			scrollHeight: 200,
-			clientHeight: 100,
-			scrollTop: 100,
-		});
+		expect(container.textContent).toContain("Second reply");
 
-		scroll.setScrollTop(20);
 		await act(async () => {
-			messageList.dispatchEvent(new Event("scroll", { bubbles: true }));
+			applyTaskChatMessage("task-1", {
+				id: "assistant-1",
+				role: "assistant",
+				content: "Second reply (continued)",
+				createdAt: 2,
+			});
 			await Promise.resolve();
 		});
 
-		scroll.setScrollHeight(260);
-		await act(async () => {
-			renderPanel(
-				root,
-				<ClineAgentChatPanel
-					taskId="task-1"
-					summary={null}
-					onLoadMessages={async () => initialMessages}
-					incomingMessage={secondMessage}
-				/>,
-			);
-			await Promise.resolve();
-		});
-
-		expect(scroll.getScrollTop()).toBe(20);
-
-		scroll.setScrollTop(160);
-		await act(async () => {
-			messageList.dispatchEvent(new Event("scroll", { bubbles: true }));
-			await Promise.resolve();
-		});
-
-		scroll.setScrollHeight(320);
-		await act(async () => {
-			renderPanel(
-				root,
-				<ClineAgentChatPanel
-					taskId="task-1"
-					summary={null}
-					onLoadMessages={async () => initialMessages}
-					incomingMessage={thirdMessage}
-				/>,
-			);
-			await Promise.resolve();
-		});
-
-		expect(scroll.getScrollTop()).toBe(320);
+		expect(container.textContent).toContain("Second reply (continued)");
+		expect(requireVirtuosoProps().data?.map((message) => message.id)).toEqual(["assistant-1"]);
 	});
 
 	it("shows the thinking indicator while assistant text is streaming", async () => {
@@ -1069,65 +1001,54 @@ describe("ClineAgentChatPanel", () => {
 		expect(onSendMessage).toHaveBeenCalledWith("task-1", "Keep acting", { mode: "act" });
 	});
 
-	it("keeps chat pinned to bottom when action footer appears", async () => {
+	it("renders the thinking indicator and credit notice in the virtualized list footer", async () => {
 		const messages: ClineChatMessage[] = [
 			{
 				id: "assistant-1",
 				role: "assistant",
-				content: "Done and ready for review.",
+				content: "Working on it.",
 				createdAt: 1,
 			},
 		];
-		setTaskWorkspaceSnapshot({
-			taskId: "task-1",
-			path: "/tmp/worktree",
-			branch: "task-1",
-			isDetached: false,
-			headCommit: "abc1234",
-			changedFiles: 2,
-			additions: 3,
-			deletions: 1,
-		});
 
 		await act(async () => {
 			renderPanel(
 				root,
 				<ClineAgentChatPanel
 					taskId="task-1"
-					summary={createSummary("awaiting_review")}
+					summary={createSummary("running", {
+						activityText: "Agent error: 402 Insufficient balance",
+						toolName: null,
+						toolInputSummary: null,
+						finalMessage: null,
+						hookEventName: "agent_error",
+						notificationType: "credit_limit",
+						source: "cline-sdk",
+					})}
 					onLoadMessages={async () => messages}
-					showMoveToTrash={false}
 				/>,
 			);
 			await Promise.resolve();
 		});
 
-		const messageList = getMessageList(container);
-		const scroll = mockScrollMetrics(messageList, {
-			scrollHeight: 200,
-			clientHeight: 100,
-			scrollTop: 100,
-		});
-		scroll.setScrollHeight(240);
-
-		await act(async () => {
-			renderPanel(
-				root,
-				<ClineAgentChatPanel
-					taskId="task-1"
-					summary={createSummary("awaiting_review")}
-					onLoadMessages={async () => messages}
-					taskColumnId="review"
-					onCommit={() => {}}
-					onOpenPr={() => {}}
-					onMoveToTrash={() => {}}
-					showMoveToTrash
-				/>,
-			);
-			await Promise.resolve();
-		});
-
-		expect(scroll.getScrollTop()).toBe(240);
+		// Both indicators must live inside the list footer (after the last
+		// message) so Virtuoso's follow-output keeps them in view.
+		const list = container.querySelector('[data-testid="cline-chat-virtuoso"]');
+		expect(list).toBeInstanceOf(HTMLElement);
+		if (!(list instanceof HTMLElement)) {
+			throw new Error("Expected the virtualized chat list.");
+		}
+		const spinner = list.querySelector('[data-testid="cline-thinking-spinner"]');
+		expect(spinner).toBeInstanceOf(HTMLElement);
+		expect(list.textContent).toContain("Out of Cline credits.");
+		const messageNode = Array.from(list.querySelectorAll("div")).find((node) =>
+			node.textContent?.includes("Working on it."),
+		);
+		expect(messageNode).toBeInstanceOf(HTMLElement);
+		if (!(messageNode instanceof HTMLElement) || !(spinner instanceof HTMLElement)) {
+			throw new Error("Expected message and footer indicator nodes.");
+		}
+		expect(messageNode.compareDocumentPosition(spinner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("does not show commit actions when the review workspace is clean", async () => {

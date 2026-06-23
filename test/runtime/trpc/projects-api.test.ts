@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeProjectTaskCounts } from "../../../src/core/api-contract";
 import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
 import { type CreateProjectsApiDependencies, createProjectsApi } from "../../../src/trpc/projects-api";
+import type { GitRepositoryStatus } from "../../../src/workspace/repository-presence";
 
 function createTestCwd(): string {
 	const base = join(tmpdir(), `kanban-test-dir-list-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -22,7 +23,7 @@ function createDefaultDeps(serverCwd: string): CreateProjectsApiDependencies {
 		clearActiveWorkspace: vi.fn(),
 		resolveProjectInputPath: vi.fn((inputPath: string, cwd: string) => resolve(cwd, inputPath)),
 		assertPathIsDirectory: vi.fn(async () => {}),
-		hasGitRepository: vi.fn(() => false),
+		checkGitRepositoryStatus: vi.fn(async (): Promise<GitRepositoryStatus> => "not-repository"),
 		summarizeProjectTaskCounts: vi.fn(
 			async (): Promise<RuntimeProjectTaskCounts> => ({
 				backlog: 0,
@@ -278,13 +279,25 @@ describe("addProject", () => {
 
 	it("backward compat: accepts a path-only request", async () => {
 		const deps = createDefaultDeps(testCwd);
-		(deps.hasGitRepository as ReturnType<typeof vi.fn>).mockReturnValue(true);
+		(deps.checkGitRepositoryStatus as ReturnType<typeof vi.fn>).mockResolvedValue("repository");
 		const api = createProjectsApi(deps);
 		const result = await api.addProject(null, { path: testCwd });
 		// The existing flow runs; we're verifying it doesn't throw on path-only input.
 		// Since loadWorkspaceContext is a real call that needs a git repo, the catch
 		// block will handle it. The important thing is no schema-level crash.
 		expect(typeof result.ok).toBe("boolean");
+	});
+
+	it("fails without offering git init when the repository check is unknown", async () => {
+		const deps = createDefaultDeps(testCwd);
+		(deps.checkGitRepositoryStatus as ReturnType<typeof vi.fn>).mockResolvedValue("unknown");
+		const api = createProjectsApi(deps);
+
+		const result = await api.addProject(null, { path: testCwd, initializeGit: true });
+
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain("Could not verify");
+		expect(result).not.toHaveProperty("requiresGitInitialization", true);
 	});
 
 	it("rejects request with neither path nor gitUrl", async () => {

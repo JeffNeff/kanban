@@ -18,13 +18,36 @@ import type {
 	RuntimeStateStreamTaskSessionsMessage,
 	RuntimeStateStreamWorkspaceMetadataMessage,
 	RuntimeStateStreamWorkspaceStateMessage,
+	RuntimeTaskSessionState,
 	RuntimeTaskSessionSummary,
+	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { createWorkspaceMetadataMonitor } from "./workspace-metadata-monitor";
 import type { ResolvedWorkspaceStreamTarget, WorkspaceRegistry } from "./workspace-registry";
+import { createCoalescingWebSocketSender } from "./ws-coalescing-sender";
+import { startWebSocketHeartbeat } from "./ws-heartbeat";
 
 const TASK_SESSION_STREAM_BATCH_MS = 150;
+// The projects payload is rebuilt from every project's board on disk, so its
+// fan-out is the heaviest broadcast. Streaming-driven triggers are coalesced on
+// a trailing edge before the rebuild runs.
+const PROJECTS_BROADCAST_DEBOUNCE_MS = 3_000;
+// Workspace state broadcasts (hooks, checkpoints, saves) are coalesced per
+// workspace so a burst of events collapses into a single rebuild + fan-out.
+const WORKSPACE_STATE_BROADCAST_DEBOUNCE_MS = 250;
+
+function buildWorkspaceStateSupersedeKey(workspaceId: string): string {
+	return `workspace_state:${workspaceId}`;
+}
+
+function buildTaskChatSupersedeKeyPrefix(workspaceId: string, taskId: string): string {
+	return `task_chat:${workspaceId}:${taskId}:`;
+}
+
+function buildTaskChatSupersedeKey(workspaceId: string, taskId: string, messageId: string): string {
+	return `${buildTaskChatSupersedeKeyPrefix(workspaceId, taskId)}${messageId}`;
+}
 
 export interface DisposeRuntimeStateWorkspaceOptions {
 	disconnectClients?: boolean;
@@ -36,6 +59,10 @@ export interface CreateRuntimeStateHubDependencies {
 		WorkspaceRegistry,
 		"resolveWorkspaceForStream" | "buildProjectsPayload" | "buildWorkspaceStateSnapshot"
 	>;
+	// Trailing-edge debounce windows for the two coalesced broadcasts. Defaulted
+	// to the module constants; overridable so tests need not wait seconds.
+	projectsBroadcastDebounceMs?: number;
+	workspaceStateBroadcastDebounceMs?: number;
 }
 
 export interface RuntimeStateHub {
@@ -52,7 +79,11 @@ export interface RuntimeStateHub {
 		},
 	) => void;
 	disposeWorkspace: (workspaceId: string, options?: DisposeRuntimeStateWorkspaceOptions) => void;
-	broadcastRuntimeWorkspaceStateUpdated: (workspaceId: string, workspacePath: string) => Promise<void>;
+	broadcastRuntimeWorkspaceStateUpdated: (
+		workspaceId: string,
+		workspacePath: string,
+		options?: { workspaceState?: RuntimeWorkspaceStateResponse },
+	) => Promise<void>;
 	broadcastRuntimeProjectsUpdated: (preferredCurrentProjectId: string | null) => Promise<void>;
 	broadcastClineMcpAuthStatusesUpdated: (statuses: RuntimeClineMcpServerAuthStatus[]) => void;
 	bumpClineSessionContextVersion: () => void;
@@ -61,17 +92,47 @@ export interface RuntimeStateHub {
 }
 
 export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): RuntimeStateHub {
+	const projectsBroadcastDebounceMs = deps.projectsBroadcastDebounceMs ?? PROJECTS_BROADCAST_DEBOUNCE_MS;
+	const workspaceStateBroadcastDebounceMs =
+		deps.workspaceStateBroadcastDebounceMs ?? WORKSPACE_STATE_BROADCAST_DEBOUNCE_MS;
 	const terminalSummaryUnsubscribeByWorkspaceId = new Map<string, () => void>();
 	const clineSummaryUnsubscribeByWorkspaceId = new Map<string, () => void>();
 	const clineMessageUnsubscribeByWorkspaceId = new Map<string, () => void>();
 	const clinePreviousSummaryByWorkspaceId = new Map<string, Map<string, RuntimeTaskSessionSummary>>();
 	const pendingTaskSessionSummariesByWorkspaceId = new Map<string, Map<string, RuntimeTaskSessionSummary>>();
 	const taskSessionBroadcastTimersByWorkspaceId = new Map<string, NodeJS.Timeout>();
+	// Streaming deltas re-broadcast the full accumulated chat message, so pending
+	// frames are coalesced per (taskId, messageId) and flushed on the shared batch
+	// interval. Messages are full-replacement upserts client-side, which makes
+	// latest-wins per message id lossless while distinct messages all still flush.
+	const pendingTaskChatMessagesByWorkspaceId = new Map<string, Map<string, RuntimeStateStreamTaskChatMessage>>();
+	const taskChatBroadcastTimersByWorkspaceId = new Map<string, NodeJS.Timeout>();
+	// Projects payload coalescing. The serialized form of the last broadcast is
+	// kept so a debounced rebuild that produces identical data skips the fan-out
+	// entirely. lastBroadcastTaskStateByWorkspaceId records the task state already
+	// reflected in a projects broadcast: streaming summary flushes (same state,
+	// new activity/tokens) must not re-trigger the rebuild, since project task
+	// counts only move when a task's state changes.
+	let projectsBroadcastTimer: NodeJS.Timeout | null = null;
+	let pendingProjectsPreferredId: string | null = null;
+	let lastBroadcastProjectsSerialized: string | null = null;
+	const lastBroadcastTaskStateByWorkspaceId = new Map<string, Map<string, RuntimeTaskSessionState>>();
+	const pendingProjectsBroadcastWorkspaceIds = new Set<string>();
+	// Workspace state broadcast coalescing. A pending entry carries the latest
+	// known post-mutation state when a caller has it in hand (saveState), or null
+	// to force a fresh disk read at flush time.
+	const workspaceStateBroadcastTimersByWorkspaceId = new Map<string, NodeJS.Timeout>();
+	const pendingWorkspaceStateByWorkspaceId = new Map<
+		string,
+		{ workspacePath: string; workspaceState: RuntimeWorkspaceStateResponse | null }
+	>();
 	const runtimeStateClientsByWorkspaceId = new Map<string, Set<WebSocket>>();
 	const runtimeStateClients = new Set<WebSocket>();
 	const runtimeStateWorkspaceIdByClient = new Map<WebSocket, string>();
 	let clineSessionContextVersion = 0;
 	const runtimeStateWebSocketServer = new WebSocketServer({ noServer: true });
+	const stopHeartbeat = startWebSocketHeartbeat([runtimeStateWebSocketServer]);
+	const messageSender = createCoalescingWebSocketSender();
 	const workspaceMetadataMonitor = createWorkspaceMetadataMonitor({
 		onMetadataUpdated: (workspaceId, workspaceMetadata) => {
 			const clients = runtimeStateClientsByWorkspaceId.get(workspaceId);
@@ -83,21 +144,23 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				workspaceId,
 				workspaceMetadata,
 			};
+			const serializedPayload = JSON.stringify(payload);
 			for (const client of clients) {
-				sendRuntimeStateMessage(client, payload);
+				sendRuntimeStateMessage(client, payload, { serializedPayload });
 			}
 		},
 	});
 
-	const sendRuntimeStateMessage = (client: WebSocket, payload: RuntimeStateStreamMessage) => {
-		if (client.readyState !== WebSocket.OPEN) {
-			return;
-		}
-		try {
-			client.send(JSON.stringify(payload));
-		} catch {
-			// Ignore websocket write errors; close handlers clean up disconnected sockets.
-		}
+	// Broadcast loops serialize each payload once and pass it through so the
+	// JSON.stringify cost is paid per broadcast, not per connected client. A
+	// supersedeKey marks frames that are safe to coalesce latest-wins while a
+	// client's socket is backed up (see ws-coalescing-sender).
+	const sendRuntimeStateMessage = (
+		client: WebSocket,
+		payload: RuntimeStateStreamMessage,
+		options?: { serializedPayload?: string; supersedeKey?: string },
+	) => {
+		messageSender.send(client, options?.serializedPayload ?? JSON.stringify(payload), options?.supersedeKey);
 	};
 
 	const broadcastRuntimeProjectsUpdated = async (preferredCurrentProjectId: string | null): Promise<void> => {
@@ -105,17 +168,45 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			return;
 		}
 		try {
-			const payload = await deps.workspaceRegistry.buildProjectsPayload(preferredCurrentProjectId);
+			const projectsPayload = await deps.workspaceRegistry.buildProjectsPayload(preferredCurrentProjectId);
+			const payload: RuntimeStateStreamProjectsMessage = {
+				type: "projects_updated",
+				currentProjectId: projectsPayload.currentProjectId,
+				projects: projectsPayload.projects,
+			};
+			const serializedPayload = JSON.stringify(payload);
+			// Rebuilding the payload re-reads every board, but the result is often
+			// identical (streaming activity, idempotent saves). Skip the fan-out
+			// when nothing changed since the last send; new clients still receive
+			// the current data in their initial snapshot.
+			if (serializedPayload === lastBroadcastProjectsSerialized) {
+				return;
+			}
+			lastBroadcastProjectsSerialized = serializedPayload;
 			for (const client of runtimeStateClients) {
-				sendRuntimeStateMessage(client, {
-					type: "projects_updated",
-					currentProjectId: payload.currentProjectId,
-					projects: payload.projects,
-				} satisfies RuntimeStateStreamProjectsMessage);
+				sendRuntimeStateMessage(client, payload, { serializedPayload });
 			}
 		} catch {
 			// Ignore transient project summary failures; next update will resync.
 		}
+	};
+
+	// Coalesce streaming-driven projects rebuilds onto a trailing edge: a burst of
+	// task-state transitions across projects collapses into one rebuild + fan-out.
+	// Direct callers (saves, project add/remove, prune) still broadcast immediately.
+	const scheduleProjectsBroadcast = (preferredCurrentProjectId: string | null) => {
+		pendingProjectsPreferredId = preferredCurrentProjectId;
+		if (projectsBroadcastTimer) {
+			return;
+		}
+		const timer = setTimeout(() => {
+			projectsBroadcastTimer = null;
+			const preferred = pendingProjectsPreferredId;
+			pendingProjectsPreferredId = null;
+			void broadcastRuntimeProjectsUpdated(preferred);
+		}, projectsBroadcastDebounceMs);
+		timer.unref();
+		projectsBroadcastTimer = timer;
 	};
 
 	const broadcastClineMcpAuthStatusesUpdated = (statuses: RuntimeClineMcpServerAuthStatus[]) => {
@@ -126,8 +217,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			type: "mcp_auth_updated",
 			statuses,
 		};
+		const serializedPayload = JSON.stringify(payload);
 		for (const client of runtimeStateClients) {
-			sendRuntimeStateMessage(client, payload);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -140,8 +232,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			type: "cline_session_context_updated",
 			version: clineSessionContextVersion,
 		};
+		const serializedPayload = JSON.stringify(payload);
 		for (const client of runtimeStateClients) {
-			sendRuntimeStateMessage(client, payload);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -159,14 +252,27 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				workspaceId,
 				summaries,
 			};
+			const serializedPayload = JSON.stringify(payload);
 			for (const client of runtimeClients) {
-				sendRuntimeStateMessage(client, payload);
+				sendRuntimeStateMessage(client, payload, { serializedPayload });
 			}
 		}
-		void broadcastRuntimeProjectsUpdated(workspaceId);
+		// Only rebuild the global projects payload when a flushed summary actually
+		// changed state. Streaming activity keeps state === "running" and updates
+		// the per-workspace session frame above without moving project task counts.
+		if (pendingProjectsBroadcastWorkspaceIds.delete(workspaceId)) {
+			scheduleProjectsBroadcast(workspaceId);
+		}
 	};
 
 	const queueTaskSessionSummaryBroadcast = (workspaceId: string, summary: RuntimeTaskSessionSummary) => {
+		const lastStates =
+			lastBroadcastTaskStateByWorkspaceId.get(workspaceId) ?? new Map<string, RuntimeTaskSessionState>();
+		if (lastStates.get(summary.taskId) !== summary.state) {
+			pendingProjectsBroadcastWorkspaceIds.add(workspaceId);
+			lastStates.set(summary.taskId, summary.state);
+			lastBroadcastTaskStateByWorkspaceId.set(workspaceId, lastStates);
+		}
 		const pending =
 			pendingTaskSessionSummariesByWorkspaceId.get(workspaceId) ?? new Map<string, RuntimeTaskSessionSummary>();
 		pending.set(summary.taskId, summary);
@@ -182,23 +288,61 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		taskSessionBroadcastTimersByWorkspaceId.set(workspaceId, timer);
 	};
 
+	const flushTaskChatMessages = (workspaceId: string) => {
+		const pending = pendingTaskChatMessagesByWorkspaceId.get(workspaceId);
+		if (!pending || pending.size === 0) {
+			return;
+		}
+		pendingTaskChatMessagesByWorkspaceId.delete(workspaceId);
+		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
+		if (!runtimeClients || runtimeClients.size === 0) {
+			return;
+		}
+		for (const payload of pending.values()) {
+			const serializedPayload = JSON.stringify(payload);
+			const supersedeKey = buildTaskChatSupersedeKey(workspaceId, payload.taskId, payload.message.id);
+			for (const client of runtimeClients) {
+				sendRuntimeStateMessage(client, payload, { serializedPayload, supersedeKey });
+			}
+		}
+	};
+
 	const broadcastTaskChatMessage = (workspaceId: string, taskId: string, message: ClineTaskMessage) => {
 		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!runtimeClients || runtimeClients.size === 0) {
 			return;
 		}
-		const payload: RuntimeStateStreamTaskChatMessage = {
+		const pending =
+			pendingTaskChatMessagesByWorkspaceId.get(workspaceId) ?? new Map<string, RuntimeStateStreamTaskChatMessage>();
+		pending.set(`${taskId}:${message.id}`, {
 			type: "task_chat_message",
 			workspaceId,
 			taskId,
 			message,
-		};
-		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+		});
+		pendingTaskChatMessagesByWorkspaceId.set(workspaceId, pending);
+		if (taskChatBroadcastTimersByWorkspaceId.has(workspaceId)) {
+			return;
 		}
+		const timer = setTimeout(() => {
+			taskChatBroadcastTimersByWorkspaceId.delete(workspaceId);
+			flushTaskChatMessages(workspaceId);
+		}, TASK_SESSION_STREAM_BATCH_MS);
+		timer.unref();
+		taskChatBroadcastTimersByWorkspaceId.set(workspaceId, timer);
 	};
 
 	const broadcastTaskChatCleared = (workspaceId: string, taskId: string) => {
+		// Drop queued and parked chat frames for this task so a delayed flush
+		// cannot resurrect messages the client just cleared.
+		const pending = pendingTaskChatMessagesByWorkspaceId.get(workspaceId);
+		if (pending) {
+			for (const pendingKey of pending.keys()) {
+				if (pendingKey.startsWith(`${taskId}:`)) {
+					pending.delete(pendingKey);
+				}
+			}
+		}
 		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!runtimeClients || runtimeClients.size === 0) {
 			return;
@@ -208,8 +352,11 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			workspaceId,
 			taskId,
 		};
+		const serializedPayload = JSON.stringify(payload);
+		const deferredChatPrefix = buildTaskChatSupersedeKeyPrefix(workspaceId, taskId);
 		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+			messageSender.dropDeferredFrames(client, deferredChatPrefix);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -220,9 +367,24 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		}
 		taskSessionBroadcastTimersByWorkspaceId.delete(workspaceId);
 		pendingTaskSessionSummariesByWorkspaceId.delete(workspaceId);
+		const chatTimer = taskChatBroadcastTimersByWorkspaceId.get(workspaceId);
+		if (chatTimer) {
+			clearTimeout(chatTimer);
+		}
+		taskChatBroadcastTimersByWorkspaceId.delete(workspaceId);
+		pendingTaskChatMessagesByWorkspaceId.delete(workspaceId);
+		const workspaceStateTimer = workspaceStateBroadcastTimersByWorkspaceId.get(workspaceId);
+		if (workspaceStateTimer) {
+			clearTimeout(workspaceStateTimer);
+		}
+		workspaceStateBroadcastTimersByWorkspaceId.delete(workspaceId);
+		pendingWorkspaceStateByWorkspaceId.delete(workspaceId);
+		lastBroadcastTaskStateByWorkspaceId.delete(workspaceId);
+		pendingProjectsBroadcastWorkspaceIds.delete(workspaceId);
 	};
 
 	const cleanupRuntimeStateClient = (client: WebSocket) => {
+		messageSender.clearClient(client);
 		const workspaceId = runtimeStateWorkspaceIdByClient.get(client);
 		if (workspaceId) {
 			workspaceMetadataMonitor.disconnectWorkspace(workspaceId);
@@ -297,29 +459,67 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		runtimeStateClientsByWorkspaceId.delete(workspaceId);
 	};
 
-	const broadcastRuntimeWorkspaceStateUpdated = async (workspaceId: string, workspacePath: string): Promise<void> => {
+	const flushWorkspaceStateBroadcast = async (workspaceId: string): Promise<void> => {
+		const pending = pendingWorkspaceStateByWorkspaceId.get(workspaceId);
+		if (!pending) {
+			return;
+		}
+		pendingWorkspaceStateByWorkspaceId.delete(workspaceId);
 		const clients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!clients || clients.size === 0) {
 			return;
 		}
 		try {
-			const workspaceState = await deps.workspaceRegistry.buildWorkspaceStateSnapshot(workspaceId, workspacePath);
+			// Use the post-mutation state the caller passed in when available; only
+			// fall back to a disk rebuild when a trigger could not supply it (hooks,
+			// checkpoints, git actions, CLI-driven saves in another process).
+			const workspaceState =
+				pending.workspaceState ??
+				(await deps.workspaceRegistry.buildWorkspaceStateSnapshot(workspaceId, pending.workspacePath));
 			const payload: RuntimeStateStreamWorkspaceStateMessage = {
 				type: "workspace_state_updated",
 				workspaceId,
 				workspaceState,
 			};
+			const serializedPayload = JSON.stringify(payload);
+			const supersedeKey = buildWorkspaceStateSupersedeKey(workspaceId);
 			for (const client of clients) {
-				sendRuntimeStateMessage(client, payload);
+				sendRuntimeStateMessage(client, payload, { serializedPayload, supersedeKey });
 			}
 			await workspaceMetadataMonitor.updateWorkspaceState({
 				workspaceId,
-				workspacePath,
+				workspacePath: pending.workspacePath,
 				board: workspaceState.board,
 			});
 		} catch {
 			// Ignore transient state read failures; next update will resync.
 		}
+	};
+
+	const broadcastRuntimeWorkspaceStateUpdated = (
+		workspaceId: string,
+		workspacePath: string,
+		options?: { workspaceState?: RuntimeWorkspaceStateResponse },
+	): Promise<void> => {
+		// Last write wins: a caller carrying an explicit post-mutation snapshot
+		// records it; a caller without one resets to a disk rebuild, since it
+		// signals a change (live session overlay, checkout) that no earlier
+		// snapshot captures. saveState re-overlays live sessions at save time, so
+		// a later snapshot always supersedes an earlier rebuild request.
+		pendingWorkspaceStateByWorkspaceId.set(workspaceId, {
+			workspacePath,
+			workspaceState: options?.workspaceState ?? null,
+		});
+		if (workspaceStateBroadcastTimersByWorkspaceId.has(workspaceId)) {
+			return Promise.resolve();
+		}
+		const timer = setTimeout(() => {
+			workspaceStateBroadcastTimersByWorkspaceId.delete(workspaceId);
+			void flushWorkspaceStateBroadcast(workspaceId);
+		}, workspaceStateBroadcastDebounceMs);
+		timer.unref();
+		workspaceStateBroadcastTimersByWorkspaceId.set(workspaceId, timer);
+		return Promise.resolve();
 	};
 
 	const broadcastTaskReadyForReview = (workspaceId: string, taskId: string) => {
@@ -333,8 +533,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			taskId,
 			triggeredAt: Date.now(),
 		};
+		const serializedPayload = JSON.stringify(payload);
 		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
 		}
 	};
 
@@ -553,11 +754,31 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		bumpClineSessionContextVersion,
 		broadcastTaskReadyForReview,
 		close: async () => {
+			stopHeartbeat();
 			for (const timer of taskSessionBroadcastTimersByWorkspaceId.values()) {
 				clearTimeout(timer);
 			}
 			taskSessionBroadcastTimersByWorkspaceId.clear();
 			pendingTaskSessionSummariesByWorkspaceId.clear();
+			for (const timer of taskChatBroadcastTimersByWorkspaceId.values()) {
+				clearTimeout(timer);
+			}
+			taskChatBroadcastTimersByWorkspaceId.clear();
+			pendingTaskChatMessagesByWorkspaceId.clear();
+			if (projectsBroadcastTimer) {
+				clearTimeout(projectsBroadcastTimer);
+				projectsBroadcastTimer = null;
+			}
+			pendingProjectsPreferredId = null;
+			lastBroadcastProjectsSerialized = null;
+			lastBroadcastTaskStateByWorkspaceId.clear();
+			pendingProjectsBroadcastWorkspaceIds.clear();
+			for (const timer of workspaceStateBroadcastTimersByWorkspaceId.values()) {
+				clearTimeout(timer);
+			}
+			workspaceStateBroadcastTimersByWorkspaceId.clear();
+			pendingWorkspaceStateByWorkspaceId.clear();
+			messageSender.close();
 			for (const unsubscribe of terminalSummaryUnsubscribeByWorkspaceId.values()) {
 				try {
 					unsubscribe();

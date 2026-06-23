@@ -2,6 +2,10 @@ import type { ToolApprovalRequest, ToolApprovalResult } from "@clinebot/core";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { ClineRuntimeSetup } from "../../../src/cline-sdk/cline-runtime-setup";
 import type {
+	SessionRecoveryMonitor,
+	SessionRecoveryMonitorOptions,
+} from "../../../src/cline-sdk/cline-session-recovery-monitor";
+import type {
 	ClinePersistedTaskSessionSnapshot,
 	ClineSessionRuntime,
 	CreateInMemoryClineSessionRuntimeOptions,
@@ -13,6 +17,7 @@ import type { ClineTaskSessionService } from "../../../src/cline-sdk/cline-task-
 import { createInMemoryClineTaskSessionService } from "../../../src/cline-sdk/cline-task-session-service";
 import { createClineWatcherRegistry } from "../../../src/cline-sdk/cline-watcher-registry";
 import type { RuntimeTaskImage, RuntimeTaskSessionMode } from "../../../src/core/api-contract";
+import { createHomeAgentSessionId } from "../../../src/core/home-agent-session";
 
 const originalArgv = [...process.argv];
 const originalExecArgv = [...process.execArgv];
@@ -215,6 +220,13 @@ function createFakeClineSessionRuntime(): FakeClineSessionRuntimeController {
 				await clearTaskSessionsMock(taskId);
 				clearTaskSessionBinding(taskId);
 			},
+			async disposeTaskSessions(taskId: string): Promise<void> {
+				await clearTaskSessionsMock(taskId);
+				clearTaskSessionBinding(taskId);
+				// Permanent disposal also drops the retained start config, unlike
+				// clearTaskSessions which preserves it so /clear can restart.
+				lastStartRequestByTaskId.delete(taskId);
+			},
 			getTaskSessionId(taskId: string): string | null {
 				return sessionIdByTaskId.get(taskId) ?? null;
 			},
@@ -412,6 +424,84 @@ describe("InMemoryClineTaskSessionService", () => {
 		expect(summary.state).toBe("running");
 		expect(summary.workspacePath).toBe("/tmp/worktree");
 		expect(service.listMessages("task-1").map((message) => message.content)).toEqual(["Investigate startup"]);
+	});
+
+	it("queues task starts beyond the concurrency limit and promotes them as slots free", async () => {
+		const runtime = createFakeClineSessionRuntime();
+		const runtimeSetup = createFakeRuntimeSetup();
+		const service = createInMemoryClineTaskSessionService({
+			createSessionRuntime: (options) => runtime.createRuntime(options),
+			createRuntimeSetup: vi.fn(async (_workspacePath: string) => runtimeSetup.setup),
+			maxConcurrentSessionStarts: 1,
+		});
+		services.push(service);
+
+		// Hold the single start slot by blocking task-1's initial turn.
+		const firstTurn = createDeferred<void>();
+		runtime.startTaskSessionMock.mockImplementation(
+			async (request: StartClineSessionRuntimeRequest & { sessionId: string }) => {
+				if (request.taskId === "task-1") {
+					await firstTurn.promise;
+				}
+				return { sessionId: request.sessionId, result: {} };
+			},
+		);
+
+		const first = await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/wt1", prompt: "go" });
+		expect(first.state).toBe("running");
+
+		const second = await service.startTaskSession({ taskId: "task-2", cwd: "/tmp/wt2", prompt: "go" });
+		expect(second.state).toBe("queued");
+
+		// task-1 occupies the only slot, so only it reaches the runtime; task-2 waits.
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(1);
+		});
+		expect(service.getSummary("task-2")?.state).toBe("queued");
+
+		// Releasing task-1 frees the slot; task-2 promotes to running and starts.
+		firstTurn.resolve();
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(2);
+		});
+		await vi.waitFor(() => {
+			expect(service.getSummary("task-2")?.state).toBe("running");
+		});
+		expect(runtime.startTaskSessionMock.mock.calls[1]?.[0]?.taskId).toBe("task-2");
+	});
+
+	it("does not queue the interactive home agent session", async () => {
+		const runtime = createFakeClineSessionRuntime();
+		const runtimeSetup = createFakeRuntimeSetup();
+		const service = createInMemoryClineTaskSessionService({
+			createSessionRuntime: (options) => runtime.createRuntime(options),
+			createRuntimeSetup: vi.fn(async (_workspacePath: string) => runtimeSetup.setup),
+			maxConcurrentSessionStarts: 1,
+		});
+		services.push(service);
+
+		const blockedTurn = createDeferred<void>();
+		runtime.startTaskSessionMock.mockImplementation(
+			async (request: StartClineSessionRuntimeRequest & { sessionId: string }) => {
+				if (request.taskId === "task-1") {
+					await blockedTurn.promise;
+				}
+				return { sessionId: request.sessionId, result: {} };
+			},
+		);
+
+		const taskSummary = await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/wt1", prompt: "go" });
+		expect(taskSummary.state).toBe("running");
+
+		// The home agent bypasses the cap even though the only slot is held by task-1.
+		const homeAgentId = createHomeAgentSessionId("workspace-1", "cline");
+		const homeSummary = await service.startTaskSession({ taskId: homeAgentId, cwd: "/tmp/wt2", prompt: "go" });
+		expect(homeSummary.state).toBe("running");
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(2);
+		});
+
+		blockedTurn.resolve();
 	});
 
 	it("disposes cached runtime setups when the service shuts down", async () => {
@@ -1841,5 +1931,126 @@ describe("InMemoryClineTaskSessionService", () => {
 			.filter((message) => message.role === "assistant")
 			.map((message) => message.content);
 		expect(assistantMessages).toEqual(["Done."]);
+	});
+
+	// Drive the recovery monitor's `performAction` callback directly against the
+	// real service so the action wiring is exercised without the interval sweep:
+	// the injected monitor is inert, so nothing fires unless the test triggers it.
+	function createRecoveryControlledService(): {
+		service: ClineTaskSessionService;
+		runtime: FakeClineSessionRuntimeController;
+		performRecovery: SessionRecoveryMonitorOptions["performAction"];
+	} {
+		const runtime = createFakeClineSessionRuntime();
+		const runtimeSetup = createFakeRuntimeSetup();
+		// The factory runs synchronously inside the service constructor; default to a
+		// noop so the type stays concrete (it is always overwritten before return).
+		let performRecovery: SessionRecoveryMonitorOptions["performAction"] = async () => {};
+		const service = createInMemoryClineTaskSessionService({
+			createSessionRuntime: (options) => runtime.createRuntime(options),
+			createRuntimeSetup: vi.fn(async (_workspacePath: string) => runtimeSetup.setup),
+			createRecoveryMonitor: (options) => {
+				performRecovery = options.performAction;
+				return {
+					start() {},
+					stop() {},
+					runOnce() {},
+				} as unknown as SessionRecoveryMonitor;
+			},
+		});
+		services.push(service);
+		return { service, runtime, performRecovery };
+	}
+
+	function persistedSnapshot(
+		messages: ClinePersistedTaskSessionSnapshot["messages"],
+	): ClinePersistedTaskSessionSnapshot {
+		return {
+			record: {
+				sessionId: "task-1-persisted",
+				source: "core" as ClinePersistedTaskSessionSnapshot["record"]["source"],
+				status: "running",
+				startedAt: "2026-03-17T10:00:00.000Z",
+				updatedAt: "2026-03-17T10:05:00.000Z",
+				interactive: true,
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp/worktree",
+				workspaceRoot: "/tmp/worktree",
+				enableTools: true,
+				enableSpawn: false,
+				enableTeams: false,
+				isSubagent: false,
+			},
+			messages,
+		};
+	}
+
+	it("recovery continue injects a continue nudge into the live session", async () => {
+		const { service, runtime, performRecovery } = createRecoveryControlledService();
+		await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/worktree", prompt: "do work" });
+		await waitForTaskSessionId(runtime, "task-1");
+		runtime.sendTaskSessionInputMock.mockClear();
+
+		await performRecovery("task-1", "continue", "Auto-resumed after an API error (attempt 1)");
+
+		await vi.waitFor(() => {
+			expect(runtime.sendTaskSessionInputMock).toHaveBeenCalledTimes(1);
+		});
+		const prompt = runtime.sendTaskSessionInputMock.mock.calls[0]?.[1];
+		expect(prompt).toContain("Continue with the task");
+	});
+
+	it("recovery replace respawns a fresh agent seeded with the saved conversation in the same worktree", async () => {
+		const { service, runtime, performRecovery } = createRecoveryControlledService();
+		await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/worktree", prompt: "do work" });
+		await waitForTaskSessionId(runtime, "task-1");
+
+		const savedMessages: ClinePersistedTaskSessionSnapshot["messages"] = [
+			{ role: "user", content: "do work" },
+			{ role: "assistant", content: "made progress" },
+		];
+		runtime.readPersistedTaskSessionMock.mockResolvedValue(persistedSnapshot(savedMessages));
+		runtime.startTaskSessionMock.mockClear();
+
+		await performRecovery("task-1", "replace", "Replaced unhealthy agent (attempt 1)");
+
+		// Saves the broken conversation, tears the live session down, then respawns
+		// a fresh agent in the SAME worktree seeded with that conversation.
+		expect(runtime.readPersistedTaskSessionMock).toHaveBeenCalledWith("task-1");
+		expect(runtime.stopTaskSessionMock).toHaveBeenCalledWith("task-1");
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(1);
+		});
+		const restartRequest = runtime.startTaskSessionMock.mock.calls[0]?.[0];
+		expect(restartRequest?.cwd).toBe("/tmp/worktree");
+		expect(restartRequest?.initialMessages).toEqual(savedMessages);
+		expect(restartRequest?.prompt).toContain("automatically restarted");
+		expect(
+			service
+				.listMessages("task-1")
+				.some((message) => message.role === "system" && message.content.includes("replaced the unhealthy agent")),
+		).toBe(true);
+		expect(service.getSummary("task-1")?.state).toBe("running");
+	});
+
+	it("recovery mark_failed aborts the session and surfaces a needs-attention review state", async () => {
+		const { service, runtime, performRecovery } = createRecoveryControlledService();
+		await service.startTaskSession({ taskId: "task-1", cwd: "/tmp/worktree", prompt: "do work" });
+		await waitForTaskSessionId(runtime, "task-1");
+
+		const reason = "Automatic recovery failed after 2 resume + 1 replacement attempt — needs attention";
+		await performRecovery("task-1", "mark_failed", reason);
+
+		expect(runtime.abortTaskSessionMock).toHaveBeenCalledWith("task-1");
+		const summary = service.getSummary("task-1");
+		expect(summary?.state).toBe("awaiting_review");
+		expect(summary?.reviewReason).toBe("error");
+		expect(summary?.warningMessage).toBe(reason);
+		expect(
+			service
+				.listMessages("task-1")
+				.some((message) => message.role === "system" && message.content.includes("needs attention")),
+		).toBe(true);
 	});
 });

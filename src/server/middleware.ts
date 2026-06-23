@@ -93,6 +93,21 @@ function applyAllowedOriginHeaders(res: ServerResponse, origin: string): void {
 	res.setHeader("Access-Control-Allow-Credentials", "true");
 }
 
+// Surface origin/host-policy rejections in the server log so that, during
+// triage, a deliberate DNS-rebinding/origin block (e.g. a misconfigured tunnel
+// or remote Host header, issue #426) is distinguishable from a load-related
+// socket drop. Both otherwise look like a client that "couldn't connect".
+function logBlockedRequest(
+	channel: "http" | "websocket",
+	reason: "host" | "origin",
+	details: { host: string | undefined; origin: string | undefined },
+): void {
+	process.stderr.write(
+		`[kanban] Blocked ${channel} request: ${reason} not allowed ` +
+			`(host=${details.host ?? "<none>"}, origin=${details.origin ?? "<none>"})\n`,
+	);
+}
+
 function rejectRequest(res: ServerResponse, message: string): { end: boolean } {
 	res.writeHead(403, {
 		"Content-Type": "application/json; charset=utf-8",
@@ -114,6 +129,7 @@ export function handleHttpRequest(req: IncomingMessage, res: ServerResponse): { 
 		allowedHosts: getAllowedHostHeaders(),
 	});
 	if (hostDecision.kind === "reject") {
+		logBlockedRequest("http", "host", { host: req.headers.host, origin: req.headers.origin });
 		return rejectRequest(res, "Host not allowed.");
 	}
 
@@ -140,6 +156,7 @@ export function handleHttpRequest(req: IncomingMessage, res: ServerResponse): { 
 			return { end: true };
 		}
 		case "reject": {
+			logBlockedRequest("http", "origin", { host: req.headers.host, origin: corsDecision.origin });
 			return rejectRequest(res, "Origin not allowed.");
 		}
 	}
@@ -151,6 +168,7 @@ export function handleSocketUpgrade(request: IncomingMessage, socket: Duplex): {
 		allowedHosts: getAllowedHostHeaders(),
 	});
 	if (hostDecision.kind === "reject") {
+		logBlockedRequest("websocket", "host", { host: request.headers.host, origin: request.headers.origin });
 		return rejectSocket(socket);
 	}
 
@@ -160,6 +178,7 @@ export function handleSocketUpgrade(request: IncomingMessage, socket: Duplex): {
 		allowedOrigin: getKanbanRuntimeOrigin(),
 	});
 	if (corsDecision.kind === "reject") {
+		logBlockedRequest("websocket", "origin", { host: request.headers.host, origin: corsDecision.origin });
 		return rejectSocket(socket);
 	}
 

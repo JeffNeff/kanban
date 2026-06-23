@@ -17,11 +17,17 @@ import { z } from "zod";
 import type { RuntimeClineMcpServer } from "../core/api-contract";
 import { buildKanbanRuntimeUrl } from "../core/runtime-endpoint";
 import { lockedFileSystem } from "../fs/locked-file-system";
-import { createClineMcpSettingsService, resolveMcpSettingsPath } from "./cline-mcp-settings-service";
+import {
+	type ClineMcpSettingsService,
+	createClineMcpSettingsService,
+	resolveMcpSettingsPath,
+} from "./cline-mcp-settings-service";
 import {
 	createSdkInMemoryMcpManager,
 	createSdkMcpTools,
+	type SdkCreateMcpToolsOptions,
 	type SdkMcpManager,
+	type SdkMcpManagerOptions,
 	type SdkMcpServerClient,
 	type SdkMcpServerRegistration,
 	type SdkMcpTool,
@@ -29,6 +35,10 @@ import {
 
 const DEFAULT_AUTH_TIMEOUT_MS = 3 * 60 * 1000;
 const COMPLETED_CALLBACK_RETENTION_MS = 5 * 60 * 1000;
+// How long a pooled MCP manager (and its stdio subprocesses) is kept alive after
+// its last task releases it, so a rapid restart/follow-up turn reuses the same
+// connections instead of re-spawning every server.
+const MCP_POOL_IDLE_TTL_MS = 30 * 1000;
 const OAUTH_CALLBACK_PATH = "/kanban-mcp/mcp-oauth-callback";
 const OAUTH_CALLBACK_REQUEST_ID_PARAM = "requestId";
 
@@ -99,6 +109,13 @@ export interface ClineMcpToolBundle {
 	dispose: () => Promise<void>;
 }
 
+interface PooledMcpManagerEntry {
+	manager: SdkMcpManager;
+	bundlePromise: Promise<{ tools: SdkMcpTool[]; warnings: string[] }>;
+	refCount: number;
+	idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
 export interface ClineMcpRuntimeService {
 	createToolBundle(): Promise<ClineMcpToolBundle>;
 	getAuthStatuses(): Promise<ClineMcpServerAuthStatus[]>;
@@ -107,6 +124,8 @@ export interface ClineMcpRuntimeService {
 		timeoutMs?: number;
 		onAuthorizationUrl?: (url: string) => void;
 	}): Promise<ClineMcpServerAuthResult>;
+	/** Tear down every pooled MCP manager and its subprocesses. */
+	dispose(): Promise<void>;
 }
 
 export interface ClineMcpOauthCallbackResponse {
@@ -116,6 +135,14 @@ export interface ClineMcpOauthCallbackResponse {
 
 export interface CreateClineMcpRuntimeServiceOptions {
 	onAuthStatusesChanged?: (statuses: ClineMcpServerAuthStatus[]) => void | Promise<void>;
+	/** Override the settings source (defaults to the on-disk Cline MCP settings). */
+	settingsService?: ClineMcpSettingsService;
+	/** Override the pooled-manager factory (defaults to the SDK in-memory manager). */
+	createManager?: (options: SdkMcpManagerOptions) => SdkMcpManager;
+	/** Override the per-server tool builder (defaults to the SDK tool factory). */
+	createTools?: (options: SdkCreateMcpToolsOptions) => Promise<SdkMcpTool[]>;
+	/** Override the idle grace period before a released pool entry is disposed. */
+	poolIdleTtlMs?: number;
 }
 
 function toErrorMessage(error: unknown): string {
@@ -691,7 +718,10 @@ export async function startOauthCallbackListener(timeoutMs: number): Promise<{
 export function createClineMcpRuntimeService(
 	options: CreateClineMcpRuntimeServiceOptions = {},
 ): ClineMcpRuntimeService {
-	const settingsService = createClineMcpSettingsService();
+	const settingsService = options.settingsService ?? createClineMcpSettingsService();
+	const createManager = options.createManager ?? createSdkInMemoryMcpManager;
+	const createTools = options.createTools ?? createSdkMcpTools;
+	const poolIdleTtlMs = options.poolIdleTtlMs ?? MCP_POOL_IDLE_TTL_MS;
 	const oauthSettingsPath = resolveMcpOauthSettingsPath();
 
 	const createMcpClient = (registration: SdkMcpServerRegistration): SdkMcpServerClient => {
@@ -725,6 +755,107 @@ export function createClineMcpRuntimeService(
 		await options.onAuthStatusesChanged?.(collectAuthStatuses());
 	};
 
+	// Pool MCP managers by their server-config identity. Every task turn used to
+	// build its own manager and connect every server (one stdio subprocess set
+	// per task per turn), so 10 tasks × N servers meant 10×N child processes and
+	// orphaned subprocesses whenever a session died mid-turn. Sharing one
+	// refcounted manager per identical config collapses that to N subprocesses
+	// total, reused across tasks and turns, disposed only after an idle grace
+	// period once every task has released it.
+	const poolByConfigKey = new Map<string, PooledMcpManagerEntry>();
+
+	const computeConfigKey = (servers: RuntimeClineMcpServer[]): string =>
+		JSON.stringify(
+			[...servers]
+				.sort((left, right) => left.name.localeCompare(right.name))
+				.map((server) => toMcpRegistration(server)),
+		);
+
+	const acquirePoolEntry = (key: string, servers: RuntimeClineMcpServer[]): PooledMcpManagerEntry => {
+		let entry = poolByConfigKey.get(key);
+		if (!entry) {
+			const manager: SdkMcpManager = createManager({
+				clientFactory: createMcpClient,
+			});
+			const createdEntry: PooledMcpManagerEntry = {
+				manager,
+				refCount: 0,
+				idleTimer: null,
+				bundlePromise: Promise.resolve({ tools: [], warnings: [] }),
+			};
+			createdEntry.bundlePromise = (async () => {
+				for (const server of servers) {
+					await manager.registerServer(toMcpRegistration(server));
+				}
+				const tools: SdkMcpTool[] = [];
+				const warnings: string[] = [];
+				for (const server of servers) {
+					if (server.disabled) {
+						continue;
+					}
+					try {
+						const serverTools = await createTools({
+							serverName: server.name,
+							provider: manager,
+						});
+						tools.push(...serverTools);
+					} catch (error) {
+						warnings.push(`Failed to load MCP server "${server.name}": ${toErrorMessage(error)}`);
+					}
+				}
+				return { tools, warnings };
+			})().catch(async (error) => {
+				// A total build failure must not leave a poisoned entry behind.
+				if (poolByConfigKey.get(key) === createdEntry) {
+					poolByConfigKey.delete(key);
+				}
+				await manager.dispose().catch(() => undefined);
+				throw error;
+			});
+			entry = createdEntry;
+			poolByConfigKey.set(key, entry);
+		}
+		if (entry.idleTimer) {
+			clearTimeout(entry.idleTimer);
+			entry.idleTimer = null;
+		}
+		entry.refCount += 1;
+		return entry;
+	};
+
+	const releasePoolEntry = (key: string, entry: PooledMcpManagerEntry): void => {
+		// Release the *specific* entry this lease was acquired against, never just
+		// "whatever currently lives at this key". A bundle that fails its build
+		// deletes (and disposes) its own entry inside the bundlePromise catch
+		// handler while concurrent leaseholders are still holding refs; a fresh
+		// acquire can then install a different entry under the same key. Without
+		// this identity guard a stale leaseholder releasing its (never-fulfilled)
+		// lease would decrement the *replacement* entry's refCount and schedule
+		// disposal of a manager it never held — orphaning the live clients of an
+		// in-use pool entry. This mirrors the setupPromise-identity discipline in
+		// cline-watcher-registry.ts.
+		if (poolByConfigKey.get(key) !== entry) {
+			return;
+		}
+		entry.refCount = Math.max(0, entry.refCount - 1);
+		if (entry.refCount > 0) {
+			return;
+		}
+		if (entry.idleTimer) {
+			clearTimeout(entry.idleTimer);
+		}
+		entry.idleTimer = setTimeout(() => {
+			const current = poolByConfigKey.get(key);
+			if (!current || current.refCount > 0) {
+				return;
+			}
+			poolByConfigKey.delete(key);
+			void current.manager.dispose().catch(() => undefined);
+		}, poolIdleTtlMs);
+		// Never let an idle-eviction timer keep the process alive.
+		entry.idleTimer.unref?.();
+	};
+
 	return {
 		async createToolBundle(): Promise<ClineMcpToolBundle> {
 			const loadedSettings = settingsService.loadSettings();
@@ -736,39 +867,29 @@ export function createClineMcpRuntimeService(
 				};
 			}
 
-			const manager: SdkMcpManager = createSdkInMemoryMcpManager({
-				clientFactory: createMcpClient,
-			});
-
-			for (const server of loadedSettings.servers) {
-				await manager.registerServer(toMcpRegistration(server));
-			}
-
-			const tools: SdkMcpTool[] = [];
-			const warnings: string[] = [];
-
-			for (const server of loadedSettings.servers) {
-				if (server.disabled) {
-					continue;
+			const key = computeConfigKey(loadedSettings.servers);
+			const entry = acquirePoolEntry(key, loadedSettings.servers);
+			let released = false;
+			const releaseOnce = () => {
+				if (released) {
+					return;
 				}
-				try {
-					const serverTools = await createSdkMcpTools({
-						serverName: server.name,
-						provider: manager,
-					});
-					tools.push(...serverTools);
-				} catch (error) {
-					warnings.push(`Failed to load MCP server "${server.name}": ${toErrorMessage(error)}`);
-				}
-			}
-
-			return {
-				tools,
-				warnings,
-				dispose: async () => {
-					await manager.dispose();
-				},
+				released = true;
+				releasePoolEntry(key, entry);
 			};
+			try {
+				const { tools, warnings } = await entry.bundlePromise;
+				return {
+					tools,
+					warnings,
+					dispose: async () => {
+						releaseOnce();
+					},
+				};
+			} catch (error) {
+				releaseOnce();
+				throw error;
+			}
 		},
 
 		async getAuthStatuses(): Promise<ClineMcpServerAuthStatus[]> {
@@ -874,6 +995,20 @@ export function createClineMcpRuntimeService(
 				await retryClient?.close().catch(() => undefined);
 				await callbackListener.close();
 			}
+		},
+
+		async dispose(): Promise<void> {
+			const entries = [...poolByConfigKey.values()];
+			poolByConfigKey.clear();
+			await Promise.all(
+				entries.map(async (entry) => {
+					if (entry.idleTimer) {
+						clearTimeout(entry.idleTimer);
+						entry.idleTimer = null;
+					}
+					await entry.manager.dispose().catch(() => undefined);
+				}),
+			);
 		},
 	};
 }

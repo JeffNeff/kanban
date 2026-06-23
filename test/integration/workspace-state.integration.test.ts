@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import type { RuntimeBoardData, RuntimeTaskSessionSummary } from "../../src/core/api-contract";
 import type { WorkspaceStateConflictError } from "../../src/state/workspace-state";
 import {
+	clearWorkspaceContextCaches,
+	findWorkspaceIndexEntryById,
 	getWorkspacesRootPath,
 	listWorkspaceIndexEntries,
 	loadWorkspaceContext,
@@ -67,9 +69,11 @@ async function withTemporaryHome<T>(run: () => Promise<T>): Promise<T> {
 	const previousUserProfile = process.env.USERPROFILE;
 	process.env.HOME = tempHome;
 	process.env.USERPROFILE = tempHome;
+	clearWorkspaceContextCaches();
 	try {
 		return await run();
 	} finally {
+		clearWorkspaceContextCaches();
 		if (previousHome === undefined) {
 			delete process.env.HOME;
 		} else {
@@ -256,6 +260,84 @@ describe.sequential("workspace-state integration", () => {
 					autoCreateIfMissing: false,
 				});
 				expect(existing.workspaceId).toBe(created.workspaceId);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it("finds workspace index entries by id without requiring a live git repository", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-workspace-index-by-id-");
+			try {
+				const workspacePath = join(sandboxRoot, "delta");
+				mkdirSync(workspacePath, { recursive: true });
+				initGitRepository(workspacePath);
+
+				const context = await loadWorkspaceContext(workspacePath);
+
+				expect(await findWorkspaceIndexEntryById("missing-workspace")).toBeNull();
+				expect(await findWorkspaceIndexEntryById(context.workspaceId)).toEqual({
+					workspaceId: context.workspaceId,
+					repoPath: context.repoPath,
+				});
+
+				// The lookup reads only the workspace index, so it keeps working
+				// when the repository is gone from disk.
+				rmSync(workspacePath, { recursive: true, force: true });
+				expect(await findWorkspaceIndexEntryById(context.workspaceId)).toEqual({
+					workspaceId: context.workspaceId,
+					repoPath: context.repoPath,
+				});
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it("serves repeated workspace context loads from the in-memory cache", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-workspace-context-cache-");
+			try {
+				const workspacePath = join(sandboxRoot, "epsilon");
+				mkdirSync(workspacePath, { recursive: true });
+				initGitRepository(workspacePath);
+
+				const first = await loadWorkspaceContext(workspacePath);
+
+				// Static context parts are cached for a running server, so a
+				// repeated load succeeds without re-resolving via git.
+				rmSync(join(workspacePath, ".git"), { recursive: true, force: true });
+				const second = await loadWorkspaceContext(workspacePath);
+				expect(second.workspaceId).toBe(first.workspaceId);
+				expect(second.repoPath).toBe(first.repoPath);
+				expect(second.statePath).toBe(first.statePath);
+
+				clearWorkspaceContextCaches();
+				await expect(loadWorkspaceContext(workspacePath)).rejects.toThrow("No git repository detected");
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it("re-creates index entries after removal instead of serving stale cached contexts", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-workspace-cache-invalidation-");
+			try {
+				const workspacePath = join(sandboxRoot, "zeta");
+				mkdirSync(workspacePath, { recursive: true });
+				initGitRepository(workspacePath);
+
+				const context = await loadWorkspaceContext(workspacePath);
+				expect(await removeWorkspaceIndexEntry(context.workspaceId)).toBe(true);
+				expect(await listWorkspaceIndexEntries()).toHaveLength(0);
+
+				const recreated = await loadWorkspaceContext(workspacePath);
+				expect(recreated.workspaceId).toBe(context.workspaceId);
+				const entries = await listWorkspaceIndexEntries();
+				expect(entries).toHaveLength(1);
+				expect(entries[0]?.workspaceId).toBe(recreated.workspaceId);
 			} finally {
 				cleanup();
 			}

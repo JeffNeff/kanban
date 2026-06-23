@@ -1,6 +1,7 @@
 import { Droppable } from "@hello-pangea/dnd";
 import { Play, Plus, Trash2 } from "lucide-react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import React, { useCallback } from "react";
 
 import { BoardCard } from "@/components/board-card";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,9 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { isCardDropDisabled, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { BoardCard as BoardCardModel, BoardColumnId, BoardColumn as BoardColumnModel } from "@/types";
 
-export function BoardColumn({
+// Memoized so a session update for one task does not re-render every column;
+// BoardCard memoization below it keeps unaffected cards untouched.
+export const BoardColumn = React.memo(function BoardColumn({
 	column,
 	taskSessions,
 	onCreateTask,
@@ -73,6 +76,17 @@ export function BoardColumn({
 	const canCreate = column.id === "backlog" && onCreateTask;
 	const canStartAllTasks = column.id === "backlog" && onStartAllTasks;
 	const canClearTrash = column.id === "trash" && onClearTrash;
+	const columnId = column.id;
+	const handleCardActivate = useCallback(
+		(card: BoardCardModel) => {
+			if (columnId === "backlog") {
+				onEditTask?.(card);
+				return;
+			}
+			onCardClick?.(card);
+		},
+		[columnId, onCardClick, onEditTask],
+	);
 	const cardDropType = "CARD";
 	const isDropDisabled = isCardDropDisabled(column.id, activeDragSourceColumnId ?? null, {
 		activeDragTaskId,
@@ -189,13 +203,7 @@ export function BoardColumn({
 											workspacePath={workspacePath}
 											defaultClineModelId={defaultClineModelId}
 											onSaveTitle={onSaveTitle}
-											onClick={() => {
-												if (column.id === "backlog") {
-													onEditTask?.(card);
-													return;
-												}
-												onCardClick?.(card);
-											}}
+											onCardClick={handleCardActivate}
 										/>,
 									);
 									draggableIndex += 1;
@@ -209,4 +217,4 @@ export function BoardColumn({
 			</div>
 		</section>
 	);
-}
+});

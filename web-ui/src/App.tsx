@@ -14,6 +14,7 @@ import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-pa
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { ProjectNavigationPanel } from "@/components/project-navigation-panel";
+import { RuntimeReconnectingBanner } from "@/components/runtime-reconnecting-banner";
 import { RuntimeSettingsDialog, type RuntimeSettingsSection } from "@/components/runtime-settings-dialog";
 import { StartupOnboardingDialog } from "@/components/startup-onboarding-dialog";
 import { TaskCreateDialog } from "@/components/task-create-dialog";
@@ -42,6 +43,7 @@ import { useDocumentVisibility } from "@/hooks/use-document-visibility";
 import { useFeaturebaseFeedbackWidget } from "@/hooks/use-featurebase-feedback-widget";
 import { useGitActions } from "@/hooks/use-git-actions";
 import { useHomeSidebarAgentPanel } from "@/hooks/use-home-sidebar-agent-panel";
+import { useJarvisPanel } from "@/hooks/use-jarvis-panel";
 import { useKanbanAccessGate } from "@/hooks/use-kanban-access-gate";
 import { useOpenWorkspace } from "@/hooks/use-open-workspace";
 import { parseRemovedProjectPathFromStreamError, useProjectNavigation } from "@/hooks/use-project-navigation";
@@ -58,18 +60,14 @@ import { useWorkspaceSync } from "@/hooks/use-workspace-sync";
 import { LayoutCustomizationsProvider } from "@/resize/layout-customizations";
 import { ResizableBottomPane } from "@/resize/resizable-bottom-pane";
 import { useProjectNavigationLayout } from "@/resize/use-project-navigation-layout";
-import {
-	getTaskAgentNavbarHint,
-	isTaskAgentSetupSatisfied,
-	selectLatestTaskChatMessageForTask,
-	selectTaskChatMessagesForTask,
-} from "@/runtime/native-agent";
+import { getTaskAgentNavbarHint, isTaskAgentSetupSatisfied } from "@/runtime/native-agent";
 import type { RuntimeClineReasoningEffort, RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useRuntimeProjectConfig } from "@/runtime/use-runtime-project-config";
 import { useTerminalConnectionReady } from "@/runtime/use-terminal-connection-ready";
 import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
 import { saveWorkspaceState } from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
+import { LocalStorageKey } from "@/storage/local-storage-store";
 import {
 	getTaskWorkspaceInfo,
 	getTaskWorkspaceSnapshot,
@@ -78,6 +76,13 @@ import {
 } from "@/stores/workspace-metadata-store";
 import { useTerminalThemeColors } from "@/terminal/theme-colors";
 import type { BoardData } from "@/types";
+import { useBooleanLocalStorageValue } from "@/utils/react-use";
+
+// How many failed reconnect attempts to ride out behind the non-blocking
+// "Reconnecting" banner before falling back to the full-screen dead end. The
+// stream hook caps its backoff at 5s, so this is ~22s of silent retries — long
+// enough to survive sleep/tunnel blips, short enough to surface a real outage.
+const STREAM_HARD_FALLBACK_ATTEMPTS = 8;
 
 export default function App(): ReactElement {
 	const terminalThemeColors = useTerminalThemeColors();
@@ -89,6 +94,7 @@ export default function App(): ReactElement {
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
+	const [isJarvisEnabled, setIsJarvisEnabled] = useBooleanLocalStorageValue(LocalStorageKey.JarvisEnabled, false);
 	const [pendingTaskStartAfterEditId, setPendingTaskStartAfterEditId] = useState<string | null>(null);
 	const taskEditorResetRef = useRef<() => void>(() => {});
 	const lastStreamErrorRef = useRef<string | null>(null);
@@ -103,13 +109,12 @@ export default function App(): ReactElement {
 		projects,
 		workspaceState: streamedWorkspaceState,
 		workspaceMetadata,
-		latestTaskChatMessage,
-		taskChatMessagesByTaskId,
 		latestTaskReadyForReview,
 		latestMcpAuthStatuses,
 		clineSessionContextVersion,
 		streamError,
 		isRuntimeDisconnected,
+		reconnectAttempts,
 		hasReceivedSnapshot,
 		navigationCurrentProjectId,
 		removingProjectId,
@@ -195,6 +200,7 @@ export default function App(): ReactElement {
 		ensureTaskWorkspace,
 		startTaskSession,
 		stopTaskSession,
+		disposeTaskChatSession,
 		sendTaskSessionInput,
 		sendTaskChatMessage,
 		cancelTaskChatTurn,
@@ -436,8 +442,6 @@ export default function App(): ReactElement {
 		clineSessionContextVersion,
 		taskSessions: sessions,
 		workspaceGit,
-		latestTaskChatMessage,
-		taskChatMessagesByTaskId,
 	});
 	const { runningShortcutLabel, handleSelectShortcutLabel, handleRunShortcut, handleCreateShortcut } =
 		useShortcutActions({
@@ -548,6 +552,15 @@ export default function App(): ReactElement {
 		setSettingsInitialSection(section ?? null);
 		setIsSettingsOpen(true);
 	}, []);
+	const handleToggleJarvis = useCallback(() => {
+		setIsJarvisEnabled((current) => !current);
+	}, [setIsJarvisEnabled]);
+	const handleDisableJarvis = useCallback(() => {
+		setIsJarvisEnabled(false);
+	}, [setIsJarvisEnabled]);
+	const handleOpenJarvisSettings = useCallback(() => {
+		handleOpenSettings("voice");
+	}, [handleOpenSettings]);
 	const handleToggleGitHistory = useCallback(() => {
 		if (hasNoProjects) {
 			return;
@@ -569,7 +582,9 @@ export default function App(): ReactElement {
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveReviewCardToTrash,
+		handleDeleteTask,
 		handleRestoreTaskFromTrash,
+		handleResumeTask,
 		handleCancelAutomaticTaskAction,
 		handleOpenClearTrash,
 		handleConfirmClearTrash,
@@ -589,6 +604,7 @@ export default function App(): ReactElement {
 		setIsClearTrashDialogOpen,
 		setIsGitHistoryOpen,
 		stopTaskSession,
+		disposeTaskChatSession,
 		cleanupTaskWorkspace,
 		ensureTaskWorkspace,
 		startTaskSession,
@@ -614,6 +630,26 @@ export default function App(): ReactElement {
 		setSelectedTaskId,
 	});
 
+	const jarvisPanel = useJarvisPanel({
+		enabled: isJarvisEnabled,
+		onDisable: handleDisableJarvis,
+		onOpenSettings: handleOpenJarvisSettings,
+		runtimeConfig: runtimeProjectConfig,
+		workspaceId: currentProjectId,
+		board,
+		setBoard,
+		sessions,
+		latestTaskReadyForReview,
+		defaultTaskBranchRef,
+		onStartTask: handleStartTaskFromBoard,
+		onMarkTaskDone: handleMoveReviewCardToTrash,
+		onStopTask: stopTaskSession,
+		onDeleteTask: handleDeleteTask,
+		onLinkTasks: handleCreateDependency,
+		onUnlinkTasks: handleDeleteDependency,
+		onSendAgentMessage: sendTaskChatMessage,
+	});
+
 	useAppHotkeys({
 		selectedCard,
 		isDetailTerminalOpen,
@@ -629,6 +665,7 @@ export default function App(): ReactElement {
 		handleToggleGitHistory,
 		handleCloseGitHistory,
 		onStartAllTasks: handleStartAllBacklogTasksFromBoard,
+		onToggleJarvis: handleToggleJarvis,
 	});
 
 	useEffect(() => {
@@ -709,11 +746,6 @@ export default function App(): ReactElement {
 		currentProjectId,
 		workspacePath: activeWorkspacePath,
 	});
-	const selectedTaskChatMessages = selectTaskChatMessagesForTask(selectedCard?.card.id, taskChatMessagesByTaskId);
-	const latestSelectedTaskChatMessage = selectLatestTaskChatMessageForTask(
-		selectedCard?.card.id,
-		latestTaskChatMessage,
-	);
 	const defaultTaskClineProviderId =
 		runtimeProjectConfig?.clineProviderSettings?.providerId ??
 		runtimeProjectConfig?.clineProviderSettings?.oauthProvider ??
@@ -794,7 +826,10 @@ export default function App(): ReactElement {
 		/>
 	) : undefined;
 
-	if (isRuntimeDisconnected) {
+	// Only fall back to the full-screen dead end after the stream hook has spent
+	// its backoff budget failing to reconnect. Transient drops keep the board
+	// mounted behind a non-blocking banner while auto-reconnect runs.
+	if (isRuntimeDisconnected && reconnectAttempts >= STREAM_HARD_FALLBACK_ATTEMPTS) {
 		return <RuntimeDisconnectedFallback />;
 	}
 	if (isKanbanAccessBlocked) {
@@ -803,6 +838,7 @@ export default function App(): ReactElement {
 
 	return (
 		<LayoutCustomizationsProvider onResetBottomTerminalLayoutCustomizations={resetBottomTerminalLayoutCustomizations}>
+			{isRuntimeDisconnected ? <RuntimeReconnectingBanner /> : null}
 			<div className="flex h-[100svh] min-w-0 overflow-hidden">
 				{!selectedCard ? (
 					<ProjectNavigationPanel
@@ -868,6 +904,8 @@ export default function App(): ReactElement {
 						}
 						isTerminalOpen={selectedCard ? isDetailTerminalOpen : showHomeBottomTerminal}
 						isTerminalLoading={selectedCard ? isDetailTerminalStarting : isHomeTerminalStarting}
+						onToggleJarvis={handleToggleJarvis}
+						isJarvisEnabled={isJarvisEnabled}
 						onOpenSettings={handleOpenSettings}
 						showDebugButton={debugModeEnabled}
 						onOpenDebugDialog={debugModeEnabled ? handleOpenDebugDialog : undefined}
@@ -1040,6 +1078,7 @@ export default function App(): ReactElement {
 									moveToTrashLoadingById={moveToTrashLoadingById}
 									onMoveReviewCardToTrash={handleMoveReviewCardToTrash}
 									onRestoreTaskFromTrash={handleRestoreTaskFromTrash}
+									onResumeTask={handleResumeTask}
 									onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
 									onAddReviewComments={(taskId: string, text: string) => {
 										void handleAddReviewComments(taskId, text);
@@ -1050,8 +1089,6 @@ export default function App(): ReactElement {
 									onSendClineChatMessage={sendTaskChatMessage}
 									onCancelClineChatTurn={cancelTaskChatTurn}
 									onLoadClineChatMessages={fetchTaskChatMessages}
-									latestClineChatMessage={latestSelectedTaskChatMessage}
-									streamedClineChatMessages={selectedTaskChatMessages}
 									onMoveToTrash={handleMoveToTrash}
 									isMoveToTrashLoading={moveToTrashLoadingById[selectedCard.card.id] ?? false}
 									gitHistoryPanel={
@@ -1165,6 +1202,8 @@ export default function App(): ReactElement {
 				/>
 
 				<UpdateNotificationController />
+
+				{jarvisPanel}
 
 				<AlertDialog
 					open={gitActionError !== null}
