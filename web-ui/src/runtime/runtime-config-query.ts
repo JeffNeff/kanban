@@ -28,6 +28,7 @@ import type {
 	RuntimeConfigResponse,
 	RuntimeDebugResetAllStateResponse,
 	RuntimeFeaturebaseTokenResponse,
+	RuntimeJarvisHomeAgentAskResponse,
 	RuntimeJarvisRealtimeProvider,
 	RuntimeJarvisRealtimeSessionResponse,
 	RuntimeProjectShortcut,
@@ -74,6 +75,18 @@ export async function mintJarvisRealtimeToken(
 ): Promise<RuntimeJarvisRealtimeSessionResponse> {
 	const trpcClient = getRuntimeTrpcClient(workspaceId);
 	return await trpcClient.runtime.mintJarvisRealtimeToken.mutate();
+}
+
+// Solicited ask -> reply round-trip with the Kanban sidebar (home) agent when it
+// runs as a headless terminal agent (Claude Code, etc.) and has no in-browser
+// chat seam. The backend runs a one-shot headless Claude Code query and returns
+// its final reply.
+export async function askJarvisHomeAgent(
+	workspaceId: string | null,
+	message: string,
+): Promise<RuntimeJarvisHomeAgentAskResponse> {
+	const trpcClient = getRuntimeTrpcClient(workspaceId);
+	return await trpcClient.runtime.askJarvisHomeAgent.mutate({ message });
 }
 
 export async function saveClineProviderSettings(

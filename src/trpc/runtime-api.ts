@@ -30,6 +30,7 @@ import {
 	parseClineProviderSettingsSaveRequest,
 	parseClineUpdateProviderRequest,
 	parseCommandRunRequest,
+	parseJarvisHomeAgentAskRequest,
 	parseRuntimeConfigSaveRequest,
 	parseShellSessionStartRequest,
 	parseTaskChatAbortRequest,
@@ -45,6 +46,7 @@ import {
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
 import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
+import { createJarvisHomeAgentQueryService } from "../jarvis/jarvis-home-agent-query-service";
 import { createJarvisRealtimeService } from "../jarvis/jarvis-realtime-service";
 import { openInBrowser } from "../server/browser";
 import { buildRuntimeConfigResponse, resolveAgentCommand } from "../terminal/agent-registry";
@@ -100,6 +102,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 	const jarvisRealtimeService = createJarvisRealtimeService({
 		credentialService: jarvisCredentialService,
 	});
+	const jarvisHomeAgentQueryService = createJarvisHomeAgentQueryService();
 	const clineMcpSettingsService = createClineMcpSettingsService();
 	const clineMcpRuntimeService = createClineMcpRuntimeService({
 		onAuthStatusesChanged: (statuses) => {
@@ -204,6 +207,16 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				expiresAt: result.expiresAt,
 				clientSecret: result.clientSecret,
 			};
+		},
+		askJarvisHomeAgent: async (workspaceScope, input) => {
+			const body = parseJarvisHomeAgentAskRequest(input);
+			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
+			return await jarvisHomeAgentQueryService.ask({
+				workspaceId: workspaceScope.workspaceId,
+				workspacePath: workspaceScope.workspacePath,
+				message: body.message,
+				runtimeConfig: scopedRuntimeConfig,
+			});
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);

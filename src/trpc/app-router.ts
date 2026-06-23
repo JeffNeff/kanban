@@ -53,6 +53,8 @@ import type {
 	RuntimeGitSyncResponse,
 	RuntimeHookIngestRequest,
 	RuntimeHookIngestResponse,
+	RuntimeJarvisHomeAgentAskRequest,
+	RuntimeJarvisHomeAgentAskResponse,
 	RuntimeJarvisRealtimeSessionResponse,
 	RuntimeOpenFileRequest,
 	RuntimeOpenFileResponse,
@@ -147,6 +149,8 @@ import {
 	runtimeGitSyncResponseSchema,
 	runtimeHookIngestRequestSchema,
 	runtimeHookIngestResponseSchema,
+	runtimeJarvisHomeAgentAskRequestSchema,
+	runtimeJarvisHomeAgentAskResponseSchema,
 	runtimeJarvisRealtimeSessionResponseSchema,
 	runtimeOpenFileRequestSchema,
 	runtimeOpenFileResponseSchema,
@@ -304,6 +308,10 @@ export interface RuntimeTrpcContext {
 		) => Promise<RuntimeCommandRunResponse>;
 		resetAllState: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeDebugResetAllStateResponse>;
 		mintJarvisRealtimeToken: (scope: RuntimeTrpcWorkspaceScope) => Promise<RuntimeJarvisRealtimeSessionResponse>;
+		askJarvisHomeAgent: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeJarvisHomeAgentAskRequest,
+		) => Promise<RuntimeJarvisHomeAgentAskResponse>;
 		openFile: (input: RuntimeOpenFileRequest) => Promise<RuntimeOpenFileResponse>;
 		getUpdateStatus: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeUpdateStatusResponse>;
 		runUpdateNow: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeRunUpdateResponse>;
@@ -607,6 +615,12 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeJarvisRealtimeSessionResponseSchema)
 			.mutation(async ({ ctx }) => {
 				return await ctx.runtimeApi.mintJarvisRealtimeToken(ctx.workspaceScope);
+			}),
+		askJarvisHomeAgent: workspaceProcedure
+			.input(runtimeJarvisHomeAgentAskRequestSchema)
+			.output(runtimeJarvisHomeAgentAskResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.runtimeApi.askJarvisHomeAgent(ctx.workspaceScope, input);
 			}),
 		openFile: t.procedure
 			.input(runtimeOpenFileRequestSchema)

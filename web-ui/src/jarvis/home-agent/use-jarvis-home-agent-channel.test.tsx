@@ -5,12 +5,16 @@ import {
 	type JarvisHomeAgentChannel,
 	useJarvisHomeAgentChannel,
 } from "@/jarvis/home-agent/use-jarvis-home-agent-channel";
-import type { RuntimeTaskChatMessage } from "@/runtime/types";
+import type { RuntimeAgentId, RuntimeJarvisHomeAgentAskResponse, RuntimeTaskChatMessage } from "@/runtime/types";
 import { applyTaskChatMessage, resetTaskChatStore } from "@/stores/task-chat-store";
 
 const mocks = vi.hoisted(() => ({
 	sendTaskChatMessage: vi.fn(
 		async (_taskId: string, _text: string) => ({ ok: true }) as { ok: boolean; message?: string },
+	),
+	askJarvisHomeAgent: vi.fn(
+		async (_workspaceId: string | null, _message: string) =>
+			({ ok: true, reply: null }) as RuntimeJarvisHomeAgentAskResponse,
 	),
 }));
 
@@ -21,6 +25,10 @@ vi.mock("@/hooks/use-cline-chat-runtime-actions", () => ({
 		abortTaskChatTurn: vi.fn(async () => ({ ok: true })),
 		cancelTaskChatTurn: vi.fn(async () => ({ ok: true })),
 	}),
+}));
+
+vi.mock("@/runtime/runtime-config-query", () => ({
+	askJarvisHomeAgent: mocks.askJarvisHomeAgent,
 }));
 
 const HOME_AGENT_TASK_ID = "__home_agent__:ws-1:cline";
@@ -34,12 +42,12 @@ interface Harness {
 	unmount: () => void;
 }
 
-function renderChannel(active = true): Harness {
+function renderChannel(active = true, selectedAgentId: RuntimeAgentId = "cline"): Harness {
 	const container = document.createElement("div");
 	const root: Root = createRoot(container);
 	let channel: JarvisHomeAgentChannel | null = null;
 	function HarnessComponent() {
-		channel = useJarvisHomeAgentChannel({ workspaceId: "ws-1", selectedAgentId: "cline", active });
+		channel = useJarvisHomeAgentChannel({ workspaceId: "ws-1", selectedAgentId, active });
 		return null;
 	}
 	act(() => {
@@ -62,6 +70,8 @@ describe("useJarvisHomeAgentChannel", () => {
 		resetTaskChatStore();
 		mocks.sendTaskChatMessage.mockClear();
 		mocks.sendTaskChatMessage.mockResolvedValue({ ok: true });
+		mocks.askJarvisHomeAgent.mockClear();
+		mocks.askJarvisHomeAgent.mockResolvedValue({ ok: true, reply: null });
 	});
 	afterEach(() => {
 		vi.useRealTimers();
@@ -84,6 +94,8 @@ describe("useJarvisHomeAgentChannel", () => {
 		});
 
 		expect(mocks.sendTaskChatMessage).toHaveBeenCalledWith(HOME_AGENT_TASK_ID, "How many tasks are running?");
+		// Native Cline never touches the headless endpoint.
+		expect(mocks.askJarvisHomeAgent).not.toHaveBeenCalled();
 
 		// The home agent streams its reply, which then settles.
 		act(() => {
@@ -96,6 +108,53 @@ describe("useJarvisHomeAgentChannel", () => {
 		await expect(askPromise).resolves.toEqual({ reply: "Three are running.", timedOut: false });
 		// Loop guard: the solicited reply is NOT surfaced as an unsolicited peer message.
 		expect(harness.getChannel().latestPeerMessage).toBeNull();
+
+		harness.unmount();
+	});
+
+	it("routes Claude Code asks to the headless endpoint and relays its reply", async () => {
+		mocks.askJarvisHomeAgent.mockResolvedValue({ ok: true, reply: "Two are running." });
+		const harness = renderChannel(true, "claude");
+
+		let askPromise: Promise<{ reply: string | null; timedOut: boolean }> = Promise.resolve({
+			reply: null,
+			timedOut: false,
+		});
+		act(() => {
+			askPromise = harness.getChannel().ask("How many tasks are running?");
+		});
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		expect(mocks.askJarvisHomeAgent).toHaveBeenCalledWith("ws-1", "How many tasks are running?");
+		// Claude Code has no chat seam, so the chat-seam transport is never used.
+		expect(mocks.sendTaskChatMessage).not.toHaveBeenCalled();
+		await expect(askPromise).resolves.toEqual({ reply: "Two are running.", timedOut: false });
+		// No chat-seam session means no home-agent task id and no peer-message path.
+		expect(harness.getChannel().homeAgentTaskId).toBeNull();
+
+		harness.unmount();
+	});
+
+	it("surfaces a headless timeout as a timedOut reply without throwing", async () => {
+		mocks.askJarvisHomeAgent.mockResolvedValue({ ok: false, reply: null, timedOut: true });
+		const harness = renderChannel(true, "claude");
+
+		let askPromise: Promise<{ reply: string | null; timedOut: boolean }> = Promise.resolve({
+			reply: null,
+			timedOut: false,
+		});
+		act(() => {
+			askPromise = harness.getChannel().ask("Summarize the board.");
+		});
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		await expect(askPromise).resolves.toEqual({ reply: null, timedOut: true });
 
 		harness.unmount();
 	});

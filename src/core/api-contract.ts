@@ -1153,6 +1153,24 @@ export const runtimeJarvisRealtimeSessionResponseSchema = z.object({
 });
 export type RuntimeJarvisRealtimeSessionResponse = z.infer<typeof runtimeJarvisRealtimeSessionResponseSchema>;
 
+// Solicited round-trip between Jarvis and the Kanban sidebar (home) agent when
+// that agent is Claude Code (or another non-Cline terminal agent). The request
+// carries the spoken question; the response carries the agent's final reply (or
+// `timedOut`/`error` when it could not answer). Gated server-side by jarvisEnabled
+// and the workspace scope.
+export const runtimeJarvisHomeAgentAskRequestSchema = z.object({
+	message: z.string(),
+});
+export type RuntimeJarvisHomeAgentAskRequest = z.infer<typeof runtimeJarvisHomeAgentAskRequestSchema>;
+
+export const runtimeJarvisHomeAgentAskResponseSchema = z.object({
+	ok: z.boolean(),
+	reply: z.string().nullable(),
+	timedOut: z.boolean().optional(),
+	error: z.string().optional(),
+});
+export type RuntimeJarvisHomeAgentAskResponse = z.infer<typeof runtimeJarvisHomeAgentAskResponseSchema>;
+
 export const runtimeTaskSessionStartRequestSchema = z.object({
 	taskId: z.string(),
 	prompt: z.string(),

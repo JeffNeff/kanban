@@ -15,6 +15,7 @@ import {
 	type RuntimeDirectoryListRequest,
 	type RuntimeGitCheckoutRequest,
 	type RuntimeHookIngestRequest,
+	type RuntimeJarvisHomeAgentAskRequest,
 	type RuntimeProjectAddRequest,
 	type RuntimeProjectRemoveRequest,
 	type RuntimeShellSessionStartRequest,
@@ -48,6 +49,7 @@ import {
 	runtimeDirectoryListRequestSchema,
 	runtimeGitCheckoutRequestSchema,
 	runtimeHookIngestRequestSchema,
+	runtimeJarvisHomeAgentAskRequestSchema,
 	runtimeProjectAddRequestSchema,
 	runtimeProjectRemoveRequestSchema,
 	runtimeShellSessionStartRequestSchema,
@@ -301,6 +303,15 @@ export function parseTaskChatSendRequest(value: unknown): RuntimeTaskChatSendReq
 		taskId,
 		text,
 	};
+}
+
+export function parseJarvisHomeAgentAskRequest(value: unknown): RuntimeJarvisHomeAgentAskRequest {
+	const parsed = parseWithSchema(runtimeJarvisHomeAgentAskRequestSchema, value);
+	const message = parsed.message.trim();
+	if (!message) {
+		throw new Error("Kanban agent message cannot be empty.");
+	}
+	return { message };
 }
 
 export function parseTaskChatAbortRequest(value: unknown): RuntimeTaskChatAbortRequest {

@@ -1,20 +1,27 @@
 // Two-way conversational bridge between Jarvis (the voice agent) and the Kanban
-// sidebar / home agent (a text-based Cline/Claude session that manages the board).
+// sidebar / home agent (a text-based session that manages the board).
 //
-//   - ask(message): Jarvis sends a message to the home-agent chat session and
-//     awaits its reply (reusing the same chat seam as board agents, but targeting
-//     the synthetic home-agent session id). Returns the settled reply so the
-//     `ask_kanban_agent` tool can hand it back for Jarvis to speak.
+//   - ask(message): Jarvis sends a message to the home agent and awaits its
+//     reply, then hands it back for the `ask_kanban_agent` tool to speak. The
+//     transport depends on the workspace's selected agent:
+//       * Native Cline runs as an in-browser chat session, so ask() reuses the
+//         same chat seam as board agents (targeting the synthetic home-agent
+//         session id) and waits for the settled reply.
+//       * Claude Code (and any other non-Cline terminal agent) has no chat
+//         session, so ask() calls the backend headless endpoint, which runs a
+//         one-shot Claude Code query and returns its final reply.
 //   - latestPeerMessage: an UNSOLICITED message the home agent posts on its own.
 //     It is surfaced to the proactive-narration hook so Jarvis can relay it to the
-//     user conversationally (NOT as a "task ready for review" board event).
+//     user conversationally (NOT as a "task ready for review" board event). This
+//     only applies to the native-Cline chat seam; the headless request/response
+//     channel has no unsolicited path.
 //
-// LOOP PREVENTION: replies that Jarvis itself solicited via ask() are never also
-// surfaced as peer messages (every assistant message seen while an ask is
-// in-flight is marked solicited), peer messages are deduped by message id, and
-// the persona tells Jarvis to relay peer messages to the user rather than
-// re-messaging the sidebar agent — so a board mutation by the sidebar agent can
-// never bounce back into another message to it.
+// LOOP PREVENTION (native Cline path): replies that Jarvis itself solicited via
+// ask() are never also surfaced as peer messages (every assistant message seen
+// while an ask is in-flight is marked solicited), peer messages are deduped by
+// message id, and the persona tells Jarvis to relay peer messages to the user
+// rather than re-messaging the sidebar agent — so a board mutation by the sidebar
+// agent can never bounce back into another message to it.
 import { createHomeAgentSessionId, isHomeAgentSessionId } from "@runtime-home-agent-session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -22,6 +29,7 @@ import { useClineChatRuntimeActions } from "@/hooks/use-cline-chat-runtime-actio
 import { waitForHomeAgentReply } from "@/jarvis/home-agent/wait-for-home-agent-reply";
 import type { JarvisHomeAgentReply } from "@/jarvis/tools/jarvis-tool-context";
 import { isNativeClineAgentSelected } from "@/runtime/native-agent";
+import { askJarvisHomeAgent } from "@/runtime/runtime-config-query";
 import type { RuntimeAgentId } from "@/runtime/types";
 import { getLatestTaskChatMessage, getTaskChatMessages, subscribeTaskChat } from "@/stores/task-chat-store";
 
@@ -40,9 +48,10 @@ export interface UseJarvisHomeAgentChannelOptions {
 }
 
 export interface JarvisHomeAgentChannel {
+	/** The native-Cline chat-seam session id; null for non-Cline terminal agents. */
 	homeAgentTaskId: string | null;
 	ask: (message: string) => Promise<JarvisHomeAgentReply>;
-	/** Latest unsolicited home-agent message (null until one settles). */
+	/** Latest unsolicited home-agent message (null until one settles, Cline-only). */
 	latestPeerMessage: JarvisPeerMessage | null;
 }
 
@@ -87,36 +96,52 @@ export function useJarvisHomeAgentChannel(options: UseJarvisHomeAgentChannelOpti
 
 	const ask = useCallback(
 		async (message: string): Promise<JarvisHomeAgentReply> => {
-			const taskId = homeAgentTaskId;
-			if (!taskId) {
-				throw new Error("The Kanban sidebar agent isn't available in this workspace.");
-			}
 			const trimmed = message.trim();
 			if (!trimmed) {
 				throw new Error("Cannot send an empty message to the Kanban agent.");
 			}
 
-			const baselineAssistantId = lastAssistantMessageId(taskId);
-			pendingAskRef.current = true;
-			const replyPromise = waitForHomeAgentReply(
-				{
-					subscribe: (listener) => subscribeTaskChat(taskId, listener),
-					getLatest: () => getLatestTaskChatMessage(taskId),
-				},
-				{ baselineAssistantId, settleMs: REPLY_SETTLE_MS, timeoutMs: REPLY_TIMEOUT_MS },
-			);
+			// Native Cline: the home agent runs as an in-browser chat session, so
+			// reuse the chat seam and wait for the settled reply.
+			const taskId = homeAgentTaskId;
+			if (taskId) {
+				const baselineAssistantId = lastAssistantMessageId(taskId);
+				pendingAskRef.current = true;
+				const replyPromise = waitForHomeAgentReply(
+					{
+						subscribe: (listener) => subscribeTaskChat(taskId, listener),
+						getLatest: () => getLatestTaskChatMessage(taskId),
+					},
+					{ baselineAssistantId, settleMs: REPLY_SETTLE_MS, timeoutMs: REPLY_TIMEOUT_MS },
+				);
 
-			try {
-				const result = await sendTaskChatMessage(taskId, trimmed);
-				if (!result.ok) {
-					throw new Error(result.message ?? "Could not reach the Kanban sidebar agent.");
+				try {
+					const result = await sendTaskChatMessage(taskId, trimmed);
+					if (!result.ok) {
+						throw new Error(result.message ?? "Could not reach the Kanban sidebar agent.");
+					}
+					return await replyPromise;
+				} finally {
+					pendingAskRef.current = false;
 				}
-				return await replyPromise;
-			} finally {
-				pendingAskRef.current = false;
 			}
+
+			// Claude Code (and any other non-Cline terminal agent): there is no chat
+			// session, so run a headless query on the backend and relay its reply.
+			if (workspaceId && selectedAgentId) {
+				const response = await askJarvisHomeAgent(workspaceId, trimmed);
+				if (response.ok) {
+					return { reply: response.reply, timedOut: response.timedOut ?? false };
+				}
+				if (response.timedOut) {
+					return { reply: null, timedOut: true };
+				}
+				throw new Error(response.error ?? "The Kanban sidebar agent could not answer.");
+			}
+
+			throw new Error("The Kanban sidebar agent isn't available in this workspace.");
 		},
-		[homeAgentTaskId, sendTaskChatMessage],
+		[homeAgentTaskId, sendTaskChatMessage, workspaceId, selectedAgentId],
 	);
 
 	// Watch the home-agent chat for UNSOLICITED messages and surface settled ones.
