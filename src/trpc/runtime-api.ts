@@ -15,6 +15,7 @@ import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-se
 import type { RuntimeConfigState } from "../config/runtime-config";
 import { updateGlobalRuntimeConfig, updateRuntimeConfig } from "../config/runtime-config";
 import type {
+	RuntimeBoardData,
 	RuntimeCommandRunResponse,
 	RuntimeRunUpdateResponse,
 	RuntimeUpdateStatusResponse,
@@ -43,12 +44,14 @@ import {
 	parseTaskSessionStartRequest,
 	parseTaskSessionStopRequest,
 } from "../core/api-validation";
+import { type HomeAgentScope, resolveHomeAgentScope } from "../core/home-agent-scope";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
 import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
 import { createJarvisHomeAgentQueryService } from "../jarvis/jarvis-home-agent-query-service";
 import { createJarvisRealtimeService } from "../jarvis/jarvis-realtime-service";
 import { openInBrowser } from "../server/browser";
+import { loadWorkspaceBoardByIdCached } from "../state/workspace-state";
 import { buildRuntimeConfigResponse, resolveAgentCommand } from "../terminal/agent-registry";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { resolveTaskCwd } from "../workspace/task-worktree";
@@ -59,6 +62,9 @@ export interface CreateRuntimeApiDependencies {
 	getActiveWorkspaceId: () => string | null;
 	getActiveRuntimeConfig?: () => RuntimeConfigState;
 	loadScopedRuntimeConfig: (scope: RuntimeTrpcWorkspaceScope) => Promise<RuntimeConfigState>;
+	// Reads the (thread-normalized) board for a workspace; used to resolve the
+	// home sidebar agent's lane scope. Defaults to the cached on-disk loader.
+	loadWorkspaceBoard?: (workspaceId: string) => Promise<RuntimeBoardData>;
 	setActiveRuntimeConfig: (config: RuntimeConfigState) => void;
 	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
 	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
@@ -114,6 +120,25 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		join(homedir(), ".cline", "kanban"),
 		join(homedir(), ".cline", "worktrees"),
 	] as const;
+
+	// Resolve the lane scope for a home sidebar agent session so its launch
+	// carries the scope prompt + KANBAN_THREAD_* env. Non-home sessions and
+	// board-read failures resolve to null (no scoping applied).
+	const loadWorkspaceBoard = deps.loadWorkspaceBoard ?? loadWorkspaceBoardByIdCached;
+	const resolveHomeAgentScopeForSession = async (
+		scope: RuntimeTrpcWorkspaceScope,
+		taskId: string,
+	): Promise<HomeAgentScope | null> => {
+		if (!isHomeAgentSessionId(taskId)) {
+			return null;
+		}
+		try {
+			const board = await loadWorkspaceBoard(scope.workspaceId);
+			return resolveHomeAgentScope(taskId, board);
+		} catch {
+			return null;
+		}
+	};
 
 	const buildConfigResponse = async (runtimeConfig: RuntimeConfigState) => {
 		const jarvisCredentialConfigured = await jarvisCredentialService.isConfigured(
@@ -251,6 +276,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 							taskId: body.taskId,
 							baseRef: body.baseRef,
 						});
+				const homeAgentScope = await resolveHomeAgentScopeForSession(workspaceScope, body.taskId);
 				const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
 
 				// Per-task config source-of-truth precedence:
@@ -314,6 +340,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 						apiKey: clineLaunchConfig.apiKey,
 						baseUrl: clineLaunchConfig.baseUrl,
 						reasoningEffort: clineLaunchConfig.reasoningEffort,
+						homeAgentScope,
 					});
 
 					let nextSummary = summary;
@@ -363,6 +390,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 					cols: body.cols,
 					rows: body.rows,
 					workspaceId: workspaceScope.workspaceId,
+					homeAgentScope,
 				});
 
 				let nextSummary = summary;
@@ -534,6 +562,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 						apiKey: clineLaunchConfig.apiKey,
 						baseUrl: clineLaunchConfig.baseUrl,
 						reasoningEffort: clineLaunchConfig.reasoningEffort,
+						homeAgentScope: await resolveHomeAgentScopeForSession(workspaceScope, body.taskId),
 					});
 				}
 				if (!summary) {
@@ -737,6 +766,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 							apiKey: clineLaunchConfig.apiKey,
 							baseUrl: clineLaunchConfig.baseUrl,
 							reasoningEffort: clineLaunchConfig.reasoningEffort,
+							homeAgentScope: await resolveHomeAgentScopeForSession(workspaceScope, body.taskId),
 						});
 					}
 				}

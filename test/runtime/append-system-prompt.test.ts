@@ -84,6 +84,57 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).not.toContain("claude mcp add --transport http --scope user linear https://mcp.linear.app/mcp");
 		expect(rendered).not.toContain("droid mcp add linear https://mcp.linear.app/mcp --type http");
 	});
+
+	it("renders no lane scope section by default", () => {
+		const rendered = renderAppendSystemPrompt("kanban");
+		expect(rendered).not.toContain("Sprint Lane Scope");
+		expect(rendered).not.toContain("Global Review / Merge Scope");
+	});
+
+	it("appends a sprint lane hard-scope section with lane name and task ids", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: {
+				role: "sprint",
+				threadId: "sprint-alpha",
+				name: "Alpha Sprint",
+				taskIds: ["task-1", "task-2"],
+			},
+		});
+		expect(rendered).toContain("Sprint Lane Scope (hard boundary)");
+		expect(rendered).toContain('sprint lane "Alpha Sprint"');
+		expect(rendered).toContain("--thread-id sprint-alpha");
+		expect(rendered).toContain("KANBAN_THREAD_SCOPE");
+		expect(rendered).toContain("`task-1`, `task-2`");
+		expect(rendered).not.toContain("Global Review / Merge Scope");
+	});
+
+	it("renders 'none yet' when a sprint lane has no tasks", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			scope: {
+				role: "sprint",
+				threadId: "sprint-empty",
+				name: "Empty Sprint",
+				taskIds: [],
+			},
+		});
+		expect(rendered).toContain("Tasks currently in your lane: none yet.");
+	});
+
+	it("appends the global review/merge scope variant", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "review_merge",
+			scope: {
+				role: "review_merge",
+				threadId: "review-merge",
+				name: "Review / Merge",
+				taskIds: ["task-9"],
+			},
+		});
+		expect(rendered).toContain("Global Review / Merge Scope");
+		expect(rendered).toContain("across ALL sprint lanes");
+		expect(rendered).not.toContain("Sprint Lane Scope (hard boundary)");
+	});
 });
 
 describe("resolveHomeAgentAppendSystemPrompt", () => {
@@ -118,6 +169,39 @@ describe("resolveHomeAgentAppendSystemPrompt", () => {
 		});
 		expect(prompt).toContain("Current home agent: `droid`");
 		expect(prompt).toContain("droid mcp add linear https://mcp.linear.app/mcp --type http");
+	});
+
+	it("threads a sprint lane scope into the home sidebar prompt", () => {
+		const prompt = resolveHomeAgentAppendSystemPrompt("__home_agent__:workspace-1:sprint-alpha:codex", {
+			currentVersion: "0.1.10",
+			cwd: "/Users/example/repo",
+			execPath: "/usr/local/bin/node",
+			execArgv: [],
+			argv: ["node", "/Users/example/repo/dist/cli.js"],
+			resolveRealPath: (path) => path,
+			scope: {
+				role: "sprint",
+				threadId: "sprint-alpha",
+				name: "Alpha Sprint",
+				taskIds: ["task-1"],
+			},
+		});
+		expect(prompt).toContain("Sprint Lane Scope (hard boundary)");
+		expect(prompt).toContain('sprint lane "Alpha Sprint"');
+		expect(prompt).toContain("--thread-id sprint-alpha");
+	});
+
+	it("renders today's prompt for a default-thread home session without scope", () => {
+		const prompt = resolveHomeAgentAppendSystemPrompt("__home_agent__:workspace-1:sprint-default:codex", {
+			currentVersion: "0.1.10",
+			cwd: "/Users/example/repo",
+			execPath: "/usr/local/bin/node",
+			execArgv: [],
+			argv: ["node", "/Users/example/repo/dist/cli.js"],
+			resolveRealPath: (path) => path,
+		});
+		expect(prompt).toContain("Kanban sidebar agent");
+		expect(prompt).not.toContain("Sprint Lane Scope");
 	});
 
 	it("returns active-agent guidance for kiro home sidebar sessions", () => {

@@ -2,7 +2,8 @@ import { realpathSync } from "node:fs";
 
 import packageJson from "../../package.json" with { type: "json" };
 
-import type { RuntimeAgentId } from "../core/api-contract";
+import type { RuntimeAgentId, RuntimeBoardThreadRole } from "../core/api-contract";
+import type { HomeAgentScope } from "../core/home-agent-scope";
 import { isHomeAgentSessionId, parseHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveKanbanCommandParts } from "../core/kanban-command";
 import { buildShellCommandLine } from "../core/shell";
@@ -22,6 +23,8 @@ export interface ResolveAppendSystemPromptCommandPrefixOptions {
 
 export interface RenderAppendSystemPromptOptions {
 	agentId?: RuntimeAgentId | null;
+	role?: RuntimeBoardThreadRole | null;
+	scope?: HomeAgentScope | null;
 }
 
 function resolveHomeAgentId(taskId: string): RuntimeAgentId | null {
@@ -102,10 +105,47 @@ export function resolveAppendSystemPromptCommandPrefix(
 	return fallbackCommandPrefix;
 }
 
+// Hard scope wall for a sprint lane agent: it may only touch its own lane.
+function renderSprintScopeSection(scope: HomeAgentScope): string {
+	const laneTasks = scope.taskIds.length > 0 ? scope.taskIds.map((id) => `\`${id}\``).join(", ") : "none yet";
+	return `
+
+# Sprint Lane Scope (hard boundary)
+
+You orchestrate ONLY the sprint lane "${scope.name}" (thread id \`${scope.threadId}\`).
+
+- Every task you create stays in this lane. Always pass \`--thread-id ${scope.threadId}\` to Kanban task commands (this is also defaulted from your \`KANBAN_THREAD_SCOPE\` environment variable, but pass it explicitly).
+- You may not list, start, move, link, or modify tasks that belong to other lanes. Cross-lane commands are rejected by the CLI.
+- Tasks currently in your lane: ${laneTasks}.`;
+}
+
+// Named seam for the global review/merge agent. Phase A keeps this to the
+// global-scope framing (no sprint hard wall); the full review/merge judgment +
+// merge contract is layered on in a later phase.
+function renderReviewMergeScopeSection(_scope: HomeAgentScope | null): string {
+	return `
+
+# Global Review / Merge Scope
+
+You are the global review/merge agent for this board. You operate across ALL sprint lanes, not a single lane, and you are not restricted to one lane's tasks.`;
+}
+
+function renderHomeAgentScopeSection(role: RuntimeBoardThreadRole | null, scope: HomeAgentScope | null): string {
+	if (role === "review_merge") {
+		return renderReviewMergeScopeSection(scope);
+	}
+	if (role === "sprint" && scope) {
+		return renderSprintScopeSection(scope);
+	}
+	return "";
+}
+
 export function renderAppendSystemPrompt(commandPrefix: string, options: RenderAppendSystemPromptOptions = {}): string {
 	const kanbanCommand = commandPrefix.trim() || DEFAULT_COMMAND_PREFIX;
 	const selectedAgentId = options.agentId ?? null;
-	return `# Kanban Sidebar
+	const role = options.role ?? options.scope?.role ?? null;
+	const scopeSection = renderHomeAgentScopeSection(role, options.scope ?? null);
+	const body = `# Kanban Sidebar
 
 You are the Kanban sidebar agent for this workspace. Help the user interact with their Kanban board directly from this side panel. When the user asks to add tasks, create tasks, break work down, link tasks, or start tasks, prefer using the Kanban CLI yourself instead of describing manual steps.
 
@@ -279,16 +319,24 @@ Parameters:
 - Prefer \`task list\` first when task IDs or dependency IDs are needed.
 - To create multiple linked tasks, create tasks first, then call \`task link\` for each dependency edge.
 `;
+	return `${body}${scopeSection}`;
+}
+
+export interface ResolveHomeAgentAppendSystemPromptOptions extends ResolveAppendSystemPromptCommandPrefixOptions {
+	role?: RuntimeBoardThreadRole | null;
+	scope?: HomeAgentScope | null;
 }
 
 export function resolveHomeAgentAppendSystemPrompt(
 	taskId: string,
-	options: ResolveAppendSystemPromptCommandPrefixOptions = {},
+	options: ResolveHomeAgentAppendSystemPromptOptions = {},
 ): string | null {
 	if (!isHomeAgentSessionId(taskId)) {
 		return null;
 	}
 	return renderAppendSystemPrompt(resolveAppendSystemPromptCommandPrefix(options), {
 		agentId: resolveHomeAgentId(taskId),
+		role: options.role ?? options.scope?.role ?? null,
+		scope: options.scope ?? null,
 	});
 }

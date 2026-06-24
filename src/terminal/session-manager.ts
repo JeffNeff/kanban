@@ -91,6 +91,7 @@ export interface StartTaskSessionRequest {
 	rows?: number;
 	env?: Record<string, string | undefined>;
 	workspaceId?: string;
+	homeAgentScope?: AgentAdapterLaunchInput["homeAgentScope"];
 }
 
 export interface StartShellSessionRequest {
@@ -407,6 +408,7 @@ export class TerminalSessionManager implements TerminalSessionService {
 			resumeFromTrash: request.resumeFromTrash,
 			env: request.env,
 			workspaceId: request.workspaceId,
+			homeAgentScope: request.homeAgentScope,
 		});
 
 		const env = buildTerminalEnvironment(request.env, launch.env);

@@ -9,6 +9,7 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeTaskTurnCheckpoint,
 } from "../core/api-contract";
+import { type HomeAgentScope, resolveHomeAgentScopeEnv } from "../core/home-agent-scope";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveHomeAgentAppendSystemPrompt } from "../prompts/append-system-prompt";
 import { captureTaskTurnCheckpoint, deleteTaskTurnCheckpointRef } from "../workspace/turn-checkpoints";
@@ -77,6 +78,9 @@ export interface StartClineTaskSessionRequest {
 	baseUrl?: string | null;
 	reasoningEffort?: RuntimeClineReasoningEffort | null;
 	systemPrompt?: string | null;
+	// Lane scope for home sidebar agent sessions; drives the appended scope
+	// prompt section and the KANBAN_THREAD_* env defaults. Null for task cards.
+	homeAgentScope?: HomeAgentScope | null;
 }
 
 export interface ClineTaskSessionService {
@@ -665,9 +669,21 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 						providerId,
 						rules: runtimeSetup.loadRules(),
 					}));
-				const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(request.taskId);
+				const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(request.taskId, {
+					scope: request.homeAgentScope ?? null,
+				});
 				if (appendedSystemPrompt) {
 					systemPrompt = `${systemPrompt}\n\n${appendedSystemPrompt}`;
+				}
+				// The Cline SDK runs in-process and its command tool inherits the host
+				// process.env; there is no per-session env hook, so set the lane scope
+				// defaults on the host env as a best-effort backstop. The appended
+				// prompt's explicit `--thread-id` instruction is the authoritative
+				// scoping for the in-process Cline agent.
+				if (isHomeAgentSessionId(request.taskId)) {
+					for (const [key, value] of Object.entries(resolveHomeAgentScopeEnv(request.homeAgentScope))) {
+						process.env[key] = value;
+					}
 				}
 
 				const startResult = await this.sessionRuntime.startTaskSession({

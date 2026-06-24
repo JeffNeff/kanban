@@ -137,6 +137,8 @@ function createTestRuntimeApi(
 ): RuntimeTrpcContext["runtimeApi"] {
 	return createRuntimeApi({
 		...deps,
+		loadWorkspaceBoard:
+			deps.loadWorkspaceBoard ?? vi.fn(async () => ({ columns: [], dependencies: [], threads: [] })),
 		getUpdateStatus:
 			deps.getUpdateStatus ??
 			vi.fn(() => ({
@@ -1702,6 +1704,12 @@ describe("createRuntimeApi startTaskSession", () => {
 			apiKey: "sk-or-test",
 			baseUrl: "https://openrouter.ai/api/v1",
 			reasoningEffort: undefined,
+			homeAgentScope: {
+				role: "sprint",
+				threadId: "sprint-default",
+				name: "sprint-default",
+				taskIds: [],
+			},
 		});
 	});
 

@@ -9,6 +9,7 @@ import type {
 	RuntimeTaskImage,
 	RuntimeTaskSessionSummary,
 } from "../core/api-contract";
+import { type HomeAgentScope, resolveHomeAgentScopeEnv } from "../core/home-agent-scope";
 import { buildKanbanCommandParts } from "../core/kanban-command";
 import { quoteShellArg } from "../core/shell";
 import { lockedFileSystem } from "../fs/locked-file-system";
@@ -38,6 +39,9 @@ export interface AgentAdapterLaunchInput {
 	resumeFromTrash?: boolean;
 	env?: Record<string, string | undefined>;
 	workspaceId?: string;
+	// Lane scope for home sidebar agent sessions; drives the appended scope
+	// prompt section and the KANBAN_THREAD_* env defaults. Null for task cards.
+	homeAgentScope?: HomeAgentScope | null;
 }
 
 export type AgentOutputTransitionDetector = (
@@ -609,7 +613,9 @@ const claudeAdapter: AgentSessionAdapter = {
 		const env: Record<string, string | undefined> = {
 			FORCE_HYPERLINK: "1",
 		};
-		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId);
+		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId, {
+			scope: input.homeAgentScope ?? null,
+		});
 		if (
 			input.autonomousModeEnabled &&
 			!input.startInPlanMode &&
@@ -737,7 +743,9 @@ const codexAdapter: AgentSessionAdapter = {
 		const env: Record<string, string | undefined> = {};
 		const binary = input.binary;
 		let deferredStartupInput: string | undefined;
-		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId);
+		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId, {
+			scope: input.homeAgentScope ?? null,
+		});
 
 		if (!hasCodexConfigOverride(codexArgs, "check_for_update_on_startup")) {
 			codexArgs.push("-c", "check_for_update_on_startup=false");
@@ -1236,7 +1244,9 @@ const droidAdapter: AgentSessionAdapter = {
 			}
 		}
 
-		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId);
+		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId, {
+			scope: input.homeAgentScope ?? null,
+		});
 		if (
 			appendedSystemPrompt &&
 			!hasCliOption(args, "--append-system-prompt") &&
@@ -1270,7 +1280,9 @@ const kiroAdapter: AgentSessionAdapter = {
 		}
 
 		const hooks = resolveHookContext(input);
-		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId);
+		const appendedSystemPrompt = resolveHomeAgentAppendSystemPrompt(input.taskId, {
+			scope: input.homeAgentScope ?? null,
+		});
 		if (hooks || appendedSystemPrompt) {
 			const configPath = getKiroAgentConfigPath();
 			const config: Record<string, unknown> = {
@@ -1442,8 +1454,21 @@ export async function prepareAgentLaunch(input: AgentAdapterLaunchInput): Promis
 		prompt: input.prompt,
 		images: input.images,
 	});
-	return await ADAPTERS[input.agentId].prepare({
+	const prepared = await ADAPTERS[input.agentId].prepare({
 		...input,
 		prompt: preparedPrompt,
 	});
+	// Inject the lane scope env onto every home-agent launch so the Kanban CLI
+	// commands the sidebar agent spawns default `--thread-id` to its lane.
+	const scopeEnv = resolveHomeAgentScopeEnv(input.homeAgentScope);
+	if (Object.keys(scopeEnv).length === 0) {
+		return prepared;
+	}
+	return {
+		...prepared,
+		env: {
+			...prepared.env,
+			...scopeEnv,
+		},
+	};
 }

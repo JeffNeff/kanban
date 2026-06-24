@@ -140,6 +140,48 @@ describe("prepareAgentLaunch hook strategies", () => {
 		);
 	});
 
+	it("carries the lane scope env and prompt section for scoped home sessions", async () => {
+		setupTempHome();
+		setKanbanProcessContext();
+		const launch = await prepareAgentLaunch({
+			taskId: "__home_agent__:workspace-1:sprint-alpha:claude",
+			agentId: "claude",
+			binary: "claude",
+			args: [],
+			cwd: "/tmp",
+			prompt: "",
+			homeAgentScope: {
+				role: "sprint",
+				threadId: "sprint-alpha",
+				name: "Alpha Sprint",
+				taskIds: ["task-1"],
+			},
+		});
+
+		expect(launch.env.KANBAN_THREAD_SCOPE).toBe("sprint-alpha");
+		expect(launch.env.KANBAN_THREAD_ROLE).toBe("sprint");
+		const appendPromptIndex = launch.args.indexOf("--append-system-prompt");
+		expect(appendPromptIndex).toBeGreaterThanOrEqual(0);
+		expect(launch.args[appendPromptIndex + 1]).toContain("Sprint Lane Scope (hard boundary)");
+		expect(launch.args[appendPromptIndex + 1]).toContain('sprint lane "Alpha Sprint"');
+	});
+
+	it("does not set lane scope env for unscoped home sessions", async () => {
+		setupTempHome();
+		setKanbanProcessContext();
+		const launch = await prepareAgentLaunch({
+			taskId: "__home_agent__:workspace-1:claude",
+			agentId: "claude",
+			binary: "claude",
+			args: [],
+			cwd: "/tmp",
+			prompt: "",
+		});
+
+		expect(launch.env.KANBAN_THREAD_SCOPE).toBeUndefined();
+		expect(launch.env.KANBAN_THREAD_ROLE).toBeUndefined();
+	});
+
 	it("appends Kanban sidebar instructions for home Codex sessions", async () => {
 		setupTempHome();
 		setKanbanProcessContext();
