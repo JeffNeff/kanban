@@ -421,6 +421,66 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 			return { ok: true, reply };
 		},
 	),
+	defineTool(
+		"list_threads",
+		"List the board's agent threads: each sprint lane and the global review/merge lane.",
+		NO_PARAMETERS,
+		async (_args, context) => {
+			return { ok: true, threads: context.actions.listThreads() };
+		},
+	),
+	defineTool(
+		"ask_thread_agent",
+		"Ask a specific board agent thread (a sprint lane by name/id, or the global review/merge agent) a question or instruction, and get its reply. Use list_threads first if unsure of the lane.",
+		{
+			type: "object",
+			properties: {
+				thread: {
+					type: "string",
+					description:
+						'Which thread to ask: a sprint lane name, a thread id, or "review_merge" for the global review/merge agent.',
+				},
+				message: { type: "string", description: "The question or instruction to send." },
+			},
+			required: ["thread", "message"],
+		},
+		async (args, context) => {
+			const thread = requireString(args, "thread");
+			const message = requireString(args, "message");
+			const selector =
+				thread === "review_merge"
+					? ({ role: "review_merge" } as const)
+					: context.actions.listThreads().some((candidate) => candidate.threadId === thread)
+						? ({ threadId: thread } as const)
+						: ({ sprintName: thread } as const);
+			const { reply, timedOut } = await context.actions.askThreadAgent(selector, message);
+			if (timedOut) {
+				return {
+					ok: true,
+					timedOut: true,
+					reply,
+					note: "The thread agent didn't reply in time. Tell the user it's still working.",
+				};
+			}
+			return { ok: true, reply };
+		},
+	),
+	defineTool(
+		"approve_merge",
+		"Approve a review/merge escalation: tell the review/merge agent to integrate the flagged task anyway. Destructive — only call after the user has clearly approved by voice.",
+		{
+			type: "object",
+			properties: {
+				taskId: { type: "string", description: "The flagged task the user approved to merge." },
+			},
+			required: ["taskId"],
+		},
+		async (args, context) => {
+			const taskId = requireString(args, "taskId");
+			await context.actions.approveMerge(taskId);
+			return { ok: true, taskId };
+		},
+	),
 ];
 
 const DEFINITION_BY_NAME = new Map<string, JarvisToolDefinition>(

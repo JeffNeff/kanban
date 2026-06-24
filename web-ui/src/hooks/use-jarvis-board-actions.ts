@@ -7,7 +7,13 @@
 import { deriveTaskTitleFromPrompt } from "@runtime-task-title";
 import { useCallback, useMemo, useRef } from "react";
 import type { ClineChatActionResult } from "@/hooks/use-cline-chat-runtime-actions";
-import type { JarvisBoardActions, JarvisCreatedTask, JarvisHomeAgentReply } from "@/jarvis/tools/jarvis-tool-context";
+import type {
+	JarvisBoardActions,
+	JarvisCreatedTask,
+	JarvisHomeAgentReply,
+	JarvisThreadSelector,
+	JarvisThreadSummary,
+} from "@/jarvis/tools/jarvis-tool-context";
 import { addTaskToColumnWithResult, moveTaskToColumn } from "@/state/board-state";
 import type { BoardColumnId, BoardData } from "@/types/board";
 
@@ -30,8 +36,10 @@ export interface UseJarvisBoardActionsOptions {
 	onUnlinkTasks: (dependencyId: string) => void;
 	/** Send a chat message to a running task's agent (App's chat handler). */
 	onSendAgentMessage: (taskId: string, message: string) => Promise<ClineChatActionResult>;
-	/** Ask the Kanban sidebar (home) agent and await its reply (home-agent channel). */
-	onAskKanbanAgent: (message: string) => Promise<JarvisHomeAgentReply>;
+	/** Ask a board agent thread and await its reply (home-agent channel ask). */
+	onAskThreadAgent: (message: string, selector?: JarvisThreadSelector) => Promise<JarvisHomeAgentReply>;
+	/** Clear a resolved review/merge escalation (review-escalation store). */
+	onClearReviewEscalation: (taskId: string) => void;
 }
 
 export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): JarvisBoardActions {
@@ -45,7 +53,8 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
-		onAskKanbanAgent,
+		onAskThreadAgent,
+		onClearReviewEscalation,
 	} = options;
 
 	// Read the freshest board synchronously inside async actions.
@@ -135,8 +144,35 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 	);
 
 	const askKanbanAgent = useCallback(
-		async (message: string): Promise<JarvisHomeAgentReply> => await onAskKanbanAgent(message),
-		[onAskKanbanAgent],
+		async (message: string): Promise<JarvisHomeAgentReply> => await onAskThreadAgent(message),
+		[onAskThreadAgent],
+	);
+
+	const listThreads = useCallback(
+		(): JarvisThreadSummary[] =>
+			boardRef.current.threads.map((thread) => ({
+				threadId: thread.id,
+				name: thread.name,
+				role: thread.role,
+			})),
+		[],
+	);
+
+	const askThreadAgent = useCallback(
+		async (selector: JarvisThreadSelector, message: string): Promise<JarvisHomeAgentReply> =>
+			await onAskThreadAgent(message, selector),
+		[onAskThreadAgent],
+	);
+
+	const approveMerge = useCallback(
+		async (taskId: string): Promise<void> => {
+			await onAskThreadAgent(
+				`The user approved merging task ${taskId} despite the flagged points. Integrate it onto its base branch now using the documented git-safety steps.`,
+				{ role: "review_merge" },
+			);
+			onClearReviewEscalation(taskId);
+		},
+		[onAskThreadAgent, onClearReviewEscalation],
 	);
 
 	return useMemo(
@@ -151,6 +187,9 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 			unlinkTasks,
 			sendAgentMessage,
 			askKanbanAgent,
+			listThreads,
+			askThreadAgent,
+			approveMerge,
 		}),
 		[
 			createTask,
@@ -163,6 +202,9 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 			unlinkTasks,
 			sendAgentMessage,
 			askKanbanAgent,
+			listThreads,
+			askThreadAgent,
+			approveMerge,
 		],
 	);
 }

@@ -24,9 +24,12 @@ export const JARVIS_TOOL_NAMES = [
 	"unlink_tasks",
 	"send_agent_message",
 	"ask_kanban_agent",
+	"list_threads",
+	"ask_thread_agent",
 	"mark_task_done",
 	"stop_task",
 	"delete_task",
+	"approve_merge",
 ] as const;
 
 export type JarvisToolName = (typeof JARVIS_TOOL_NAMES)[number];
@@ -41,6 +44,7 @@ const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<JarvisToolName> = new Set<JarvisToolNa
 	"mark_task_done",
 	"stop_task",
 	"delete_task",
+	"approve_merge",
 ]);
 
 export function isJarvisToolName(value: string): value is JarvisToolName {

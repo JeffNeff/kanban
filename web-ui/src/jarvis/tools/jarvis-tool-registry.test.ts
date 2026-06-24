@@ -77,6 +77,9 @@ function context(actions: Partial<JarvisBoardActions> = {}): JarvisToolContext {
 			unlinkTasks: vi.fn(async () => undefined),
 			sendAgentMessage: vi.fn(async () => undefined),
 			askKanbanAgent: vi.fn(async () => ({ reply: "On it.", timedOut: false })),
+			listThreads: vi.fn(() => []),
+			askThreadAgent: vi.fn(async () => ({ reply: "On it.", timedOut: false })),
+			approveMerge: vi.fn(async () => undefined),
 			...actions,
 		},
 	};
@@ -87,7 +90,7 @@ describe("jarvis-tool-registry", () => {
 		const destructive = JARVIS_TOOL_DEFINITIONS.filter((tool) => tool.classification === "destructive").map(
 			(tool) => tool.name,
 		);
-		expect(new Set(destructive)).toEqual(new Set(["mark_task_done", "stop_task", "delete_task"]));
+		expect(new Set(destructive)).toEqual(new Set(["mark_task_done", "stop_task", "delete_task", "approve_merge"]));
 	});
 
 	it("advertises one declaration per tool", () => {
@@ -189,5 +192,80 @@ describe("jarvis-tool-registry", () => {
 		// A review task surfaces "awaiting_review" from its column; healthy/no session → no health field.
 		expect(review?.tasks[0]).toEqual({ id: "b", title: "Task B", status: "awaiting_review" });
 		expect(context.dependencies).toEqual([{ blocker: "a", blocked: "b" }]);
+	});
+
+	it("ask_thread_agent routes to the review/merge agent", async () => {
+		const ctx = context({ askThreadAgent: vi.fn(async () => ({ reply: "merged", timedOut: false })) });
+		const definition = getJarvisToolDefinition("ask_thread_agent");
+		const result = await definition?.handler({ thread: "review_merge", message: "status?" }, ctx);
+		expect(ctx.actions.askThreadAgent).toHaveBeenCalledWith({ role: "review_merge" }, "status?");
+		expect(result).toEqual({ ok: true, reply: "merged" });
+	});
+
+	it("ask_thread_agent routes to a sprint lane by id when known, else by name", async () => {
+		const askThreadAgent = vi.fn(async () => ({ reply: "ok", timedOut: false }));
+		const listThreads = vi.fn(() => [{ threadId: "sprint-b", name: "Sprint B", role: "sprint" as const }]);
+		const ctx = context({ askThreadAgent, listThreads });
+		const definition = getJarvisToolDefinition("ask_thread_agent");
+		await definition?.handler({ thread: "sprint-b", message: "go" }, ctx);
+		expect(askThreadAgent).toHaveBeenCalledWith({ threadId: "sprint-b" }, "go");
+		await definition?.handler({ thread: "Alpha", message: "go" }, ctx);
+		expect(askThreadAgent).toHaveBeenCalledWith({ sprintName: "Alpha" }, "go");
+	});
+
+	it("approve_merge calls the injected approve action", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("approve_merge");
+		const result = await definition?.handler({ taskId: "b" }, ctx);
+		expect(ctx.actions.approveMerge).toHaveBeenCalledWith("b");
+		expect(result).toMatchObject({ ok: true, taskId: "b" });
+	});
+
+	it("builds lanes, the review queue, and escalations in the board context", () => {
+		const buildCard = (id: string, threadId: string) => ({
+			id,
+			title: `Task ${id}`,
+			prompt: id,
+			startInPlanMode: false,
+			baseRef: "main",
+			threadId,
+			createdAt: 0,
+			updatedAt: 0,
+		});
+		const result = buildBoardContext({
+			board: {
+				columns: [
+					{ id: "backlog", title: "Backlog", cards: [buildCard("t1", "sprint-default")] },
+					{ id: "in_progress", title: "In Progress", cards: [] },
+					{ id: "review", title: "Review", cards: [buildCard("t2", "sprint-default")] },
+					{ id: "trash", title: "Done", cards: [] },
+				],
+				dependencies: [],
+				threads: [
+					{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+					{ id: "sprint-default", name: "Default Sprint", role: "sprint", color: "#4C9AFF", order: 1 },
+				],
+			},
+			sessions: {},
+			escalations: {
+				t2: {
+					taskId: "t2",
+					severity: "blocker",
+					summary: "Breaks the build.",
+					points: [],
+					suggestedAction: "rework",
+					threadId: "review-merge",
+					workspaceId: "ws-1",
+					raisedAt: 0,
+				},
+			},
+		});
+		expect(result.lanes).toEqual([
+			{ threadId: "sprint-default", name: "Default Sprint", role: "sprint", backlog: 1, inProgress: 0, review: 1 },
+		]);
+		expect(result.reviewQueue).toEqual([{ id: "t2", title: "Task t2", lane: "Default Sprint", escalated: true }]);
+		expect(result.escalations).toEqual([
+			{ taskId: "t2", severity: "blocker", summary: "Breaks the build.", suggestedAction: "rework" },
+		]);
 	});
 });

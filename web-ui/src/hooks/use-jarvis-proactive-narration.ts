@@ -17,7 +17,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { JarvisPeerMessage } from "@/jarvis/home-agent/use-jarvis-home-agent-channel";
 import type { JarvisRealtimeTransport } from "@/jarvis/realtime/jarvis-realtime-transport";
-import type { RuntimeStateStreamTaskReadyForReviewMessage, RuntimeTaskSessionSummary } from "@/runtime/types";
+import type {
+	RuntimeReviewEscalation,
+	RuntimeStateStreamTaskReadyForReviewMessage,
+	RuntimeTaskSessionSummary,
+} from "@/runtime/types";
 import { findCardSelection } from "@/state/board-state";
 import type { BoardData } from "@/types";
 import { useUnmount } from "@/utils/react-use";
@@ -42,6 +46,8 @@ export interface UseJarvisProactiveNarrationOptions {
 	board: BoardData;
 	sessions: Record<string, RuntimeTaskSessionSummary>;
 	latestTaskReadyForReview: RuntimeStateStreamTaskReadyForReviewMessage | null;
+	/** The most recent review/merge escalation, voiced as "the agent flagged X". */
+	latestReviewEscalation: RuntimeReviewEscalation | null;
 	workspaceId: string | null;
 	/**
 	 * An UNSOLICITED message from the Kanban sidebar (home) agent, surfaced so
@@ -91,6 +97,7 @@ export function useJarvisProactiveNarration(
 		board,
 		sessions,
 		latestTaskReadyForReview,
+		latestReviewEscalation,
 		workspaceId,
 		peerMessage,
 	} = options;
@@ -258,6 +265,26 @@ export function useJarvisProactiveNarration(
 			fact: `Task "${resolveTaskTitle(boardRef.current, taskId)}" is ready for review.`,
 		});
 	}, [active, enabled, muted, latestTaskReadyForReview, transport, workspaceId, enqueue]);
+
+	// The review/merge agent flagged a task. Voiced via the SAME pipeline, keyed by
+	// task + raisedAt so each distinct escalation announces once. The escalation
+	// arrives structurally (not via the peer path), so there is no double-relay.
+	useEffect(() => {
+		if (!active || !primedRef.current || !latestReviewEscalation) {
+			return;
+		}
+		if (!workspaceId || latestReviewEscalation.workspaceId !== workspaceId) {
+			return;
+		}
+		if (!enabled || muted || transport === null) {
+			return;
+		}
+		const { taskId, summary, raisedAt } = latestReviewEscalation;
+		enqueue({
+			key: `escalation:${taskId}:${raisedAt}`,
+			fact: `The review agent flagged task "${resolveTaskTitle(boardRef.current, taskId)}": ${summary} It won't merge until you decide.`,
+		});
+	}, [active, enabled, muted, latestReviewEscalation, transport, workspaceId, enqueue]);
 
 	// The Kanban sidebar agent spoke up on its own. Relay it through the SAME
 	// coalesce/suppress/dedupe pipeline as board narration, but framed as a peer

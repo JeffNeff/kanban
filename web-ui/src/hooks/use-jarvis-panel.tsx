@@ -27,6 +27,11 @@ import type {
 	RuntimeTaskSessionSummary,
 } from "@/runtime/types";
 import { LocalStorageKey } from "@/storage/local-storage-store";
+import {
+	clearReviewEscalation,
+	useLatestReviewEscalation,
+	useReviewEscalationByTaskId,
+} from "@/stores/review-escalation-store";
 import type { BoardData } from "@/types";
 import { useBooleanLocalStorageValue } from "@/utils/react-use";
 
@@ -93,6 +98,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		workspaceId,
 		selectedAgentId: runtimeConfig?.selectedAgentId ?? null,
 		active,
+		threads: board.threads,
 	});
 
 	const boardActions = useJarvisBoardActions({
@@ -106,12 +112,19 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
-		onAskKanbanAgent: homeAgentChannel.ask,
+		onAskThreadAgent: homeAgentChannel.ask,
+		onClearReviewEscalation: clearReviewEscalation,
 	});
+
+	const reviewEscalations = useReviewEscalationByTaskId();
+	const latestReviewEscalation = useLatestReviewEscalation();
 
 	// Memoize the snapshot so the per-frame session renders never invalidate the
 	// debounced board-sync timer (which keys on snapshot identity).
-	const snapshot = useMemo(() => ({ board, sessions }), [board, sessions]);
+	const snapshot = useMemo(
+		() => ({ board, sessions, escalations: reviewEscalations }),
+		[board, sessions, reviewEscalations],
+	);
 	const snapshotRef = useRef(snapshot);
 	snapshotRef.current = snapshot;
 
@@ -157,6 +170,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		board,
 		sessions,
 		latestTaskReadyForReview,
+		latestReviewEscalation,
 		workspaceId,
 		peerMessage: homeAgentChannel.latestPeerMessage,
 	});

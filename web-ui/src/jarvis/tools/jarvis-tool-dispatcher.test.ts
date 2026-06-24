@@ -66,6 +66,9 @@ function buildActions(): JarvisBoardActions {
 		unlinkTasks: vi.fn(async () => undefined),
 		sendAgentMessage: vi.fn(async () => undefined),
 		askKanbanAgent: vi.fn(async () => ({ reply: "ok", timedOut: false })),
+		listThreads: vi.fn(() => []),
+		askThreadAgent: vi.fn(async () => ({ reply: "ok", timedOut: false })),
+		approveMerge: vi.fn(async () => undefined),
 	};
 }
 
@@ -132,6 +135,44 @@ describe("jarvis-tool-dispatcher", () => {
 		expect(row.status).toBe("proposed");
 		expect(actions.markTaskDone).not.toHaveBeenCalled();
 		expect(sendToolResult.mock.calls[0]?.[0]?.response).toMatchObject({ awaitingConfirmation: true });
+	});
+
+	it("refuses approve_merge when the kill switch is off, and blocks it without a spoken confirmation", async () => {
+		const offTransport = buildTransport();
+		const offActions = buildActions();
+		const offDispatcher = createJarvisToolDispatcher({
+			transport: offTransport.transport,
+			consumeSpokenConfirmation: () => true,
+		});
+		const refused = await offDispatcher.dispatch(
+			call("approve_merge", { taskId: "task-1" }),
+			buildContext(offActions, false),
+		);
+		expect(refused.status).toBe("refused");
+		expect(offActions.approveMerge).not.toHaveBeenCalled();
+
+		const unconfirmedTransport = buildTransport();
+		const unconfirmedActions = buildActions();
+		const unconfirmedDispatcher = createJarvisToolDispatcher({ transport: unconfirmedTransport.transport });
+		const proposed = await unconfirmedDispatcher.dispatch(
+			call("approve_merge", { taskId: "task-1" }),
+			buildContext(unconfirmedActions, true),
+		);
+		expect(proposed.status).toBe("proposed");
+		expect(unconfirmedActions.approveMerge).not.toHaveBeenCalled();
+
+		const confirmedTransport = buildTransport();
+		const confirmedActions = buildActions();
+		const confirmedDispatcher = createJarvisToolDispatcher({
+			transport: confirmedTransport.transport,
+			consumeSpokenConfirmation: () => true,
+		});
+		const executed = await confirmedDispatcher.dispatch(
+			call("approve_merge", { taskId: "task-1" }),
+			buildContext(confirmedActions, true),
+		);
+		expect(executed.status).toBe("executed");
+		expect(confirmedActions.approveMerge).toHaveBeenCalledWith("task-1");
 	});
 
 	it("runs a destructive tool once the user has spoken a confirmation", async () => {

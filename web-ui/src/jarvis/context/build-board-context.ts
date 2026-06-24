@@ -7,13 +7,22 @@
 // calls), a short title, the live session state, and an unhealthy health status;
 // plus dependency edges. Long columns are capped so the context item never
 // balloons the realtime model's token budget.
-import type { RuntimeTaskSessionHealthStatus, RuntimeTaskSessionSummary } from "@/runtime/types";
-import type { BoardData } from "@/types/board";
+import type {
+	RuntimeReviewEscalation,
+	RuntimeReviewSeverity,
+	RuntimeReviewSuggestedAction,
+	RuntimeTaskSessionHealthStatus,
+	RuntimeTaskSessionSummary,
+} from "@/runtime/types";
+import { resolveCardThreadId } from "@/state/board-lanes";
+import type { BoardData, BoardThreadRole } from "@/types/board";
 import { JARVIS_ACTIVE_COLUMNS, jarvisColumnLabel, jarvisTaskStatus } from "../jarvis-column-labels";
 
 export interface JarvisBoardSnapshot {
 	board: BoardData;
 	sessions: Record<string, RuntimeTaskSessionSummary>;
+	// Outstanding review/merge escalations, keyed by the reviewed task id.
+	escalations?: Record<string, RuntimeReviewEscalation>;
 }
 
 export interface JarvisBoardContextTask {
@@ -38,9 +47,40 @@ export interface JarvisBoardContextColumn {
 	omitted?: number;
 }
 
+// Per-sprint-lane task counts, so Jarvis can speak about lanes ("sprint Alpha
+// has two tasks in progress") and the global review/merge lane.
+export interface JarvisBoardContextLane {
+	threadId: string;
+	name: string;
+	role: BoardThreadRole;
+	backlog: number;
+	inProgress: number;
+	review: number;
+}
+
+// One task awaiting review across every lane, with its originating lane and
+// whether the review/merge agent has flagged it.
+export interface JarvisReviewQueueItem {
+	id: string;
+	title: string;
+	lane: string;
+	escalated: boolean;
+}
+
+// Compact view of an outstanding review/merge escalation.
+export interface JarvisEscalationSummary {
+	taskId: string;
+	severity: RuntimeReviewSeverity;
+	summary: string;
+	suggestedAction: RuntimeReviewSuggestedAction;
+}
+
 export interface JarvisBoardContext {
 	columns: JarvisBoardContextColumn[];
 	dependencies: { blocker: string; blocked: string }[];
+	lanes: JarvisBoardContextLane[];
+	reviewQueue: JarvisReviewQueueItem[];
+	escalations: JarvisEscalationSummary[];
 }
 
 const DEFAULT_MAX_TASKS_PER_COLUMN = 12;
@@ -96,7 +136,44 @@ export function buildBoardContext(
 		blocked: dependency.toTaskId,
 	}));
 
-	return { columns, dependencies };
+	const escalations = snapshot.escalations ?? {};
+	const cardCountByThreadColumn = (threadId: string, columnId: string): number => {
+		const column = snapshot.board.columns.find((candidate) => candidate.id === columnId);
+		if (!column) {
+			return 0;
+		}
+		return column.cards.filter((card) => resolveCardThreadId(card) === threadId).length;
+	};
+
+	const lanes: JarvisBoardContextLane[] = snapshot.board.threads
+		.filter((thread) => thread.role === "sprint")
+		.sort((left, right) => left.order - right.order)
+		.map((thread) => ({
+			threadId: thread.id,
+			name: thread.name,
+			role: thread.role,
+			backlog: cardCountByThreadColumn(thread.id, "backlog"),
+			inProgress: cardCountByThreadColumn(thread.id, "in_progress"),
+			review: cardCountByThreadColumn(thread.id, "review"),
+		}));
+
+	const laneNameByThreadId = new Map(snapshot.board.threads.map((thread) => [thread.id, thread.name]));
+	const reviewColumn = snapshot.board.columns.find((column) => column.id === "review");
+	const reviewQueue: JarvisReviewQueueItem[] = (reviewColumn?.cards ?? []).map((card) => ({
+		id: card.id,
+		title: shortenTitle(card.title || card.prompt, maxTitleLength),
+		lane: laneNameByThreadId.get(resolveCardThreadId(card)) ?? resolveCardThreadId(card),
+		escalated: card.id in escalations,
+	}));
+
+	const escalationSummaries: JarvisEscalationSummary[] = Object.values(escalations).map((escalation) => ({
+		taskId: escalation.taskId,
+		severity: escalation.severity,
+		summary: escalation.summary,
+		suggestedAction: escalation.suggestedAction,
+	}));
+
+	return { columns, dependencies, lanes, reviewQueue, escalations: escalationSummaries };
 }
 
 /** Serialize the board context as a compact, model-friendly context item. */

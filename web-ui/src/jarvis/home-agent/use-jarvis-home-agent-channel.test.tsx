@@ -47,7 +47,7 @@ function renderChannel(active = true, selectedAgentId: RuntimeAgentId = "cline")
 	const root: Root = createRoot(container);
 	let channel: JarvisHomeAgentChannel | null = null;
 	function HarnessComponent() {
-		channel = useJarvisHomeAgentChannel({ workspaceId: "ws-1", selectedAgentId, active });
+		channel = useJarvisHomeAgentChannel({ workspaceId: "ws-1", selectedAgentId, active, threads: [] });
 		return null;
 	}
 	act(() => {
@@ -169,7 +169,11 @@ describe("useJarvisHomeAgentChannel", () => {
 			await vi.advanceTimersByTimeAsync(1_500);
 		});
 
-		expect(harness.getChannel().latestPeerMessage).toEqual({ id: "a2", text: "Heads up — the build is green." });
+		expect(harness.getChannel().latestPeerMessage).toEqual({
+			id: "a2",
+			text: "Heads up — the build is green.",
+			threadId: "sprint-default",
+		});
 
 		harness.unmount();
 	});

@@ -11,7 +11,7 @@ import {
 
 describe("jarvis-tool-policy", () => {
 	it("classifies the destructive board mutations (archive done, stop agent, delete) as destructive", () => {
-		for (const tool of ["mark_task_done", "stop_task", "delete_task"] as const) {
+		for (const tool of ["mark_task_done", "stop_task", "delete_task", "approve_merge"] as const) {
 			expect(isDestructiveJarvisTool(tool)).toBe(true);
 			expect(classifyJarvisTool(tool)).toBe("destructive");
 		}
@@ -30,6 +30,8 @@ describe("jarvis-tool-policy", () => {
 			"unlink_tasks",
 			"send_agent_message",
 			"ask_kanban_agent",
+			"list_threads",
+			"ask_thread_agent",
 		] as const) {
 			expect(isDestructiveJarvisTool(tool)).toBe(false);
 			expect(classifyJarvisTool(tool)).toBe("safe");

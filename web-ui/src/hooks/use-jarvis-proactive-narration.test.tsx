@@ -85,6 +85,7 @@ function baseProps(overrides: Partial<UseJarvisProactiveNarrationOptions>): UseJ
 		board: boardWithOneCard(),
 		sessions: {},
 		latestTaskReadyForReview: null,
+		latestReviewEscalation: null,
 		workspaceId: "ws-1",
 		peerMessage: null,
 		...overrides,
@@ -137,7 +138,9 @@ describe("useJarvisProactiveNarration", () => {
 		const transport = { speakProactive };
 		const harness = renderNarration(baseProps({ transport }));
 
-		harness.rerender(baseProps({ transport, peerMessage: { id: "p1", text: "The build is green." } }));
+		harness.rerender(
+			baseProps({ transport, peerMessage: { id: "p1", text: "The build is green.", threadId: "sprint-default" } }),
+		);
 		await act(async () => {
 			await vi.advanceTimersByTimeAsync(700);
 		});
@@ -157,14 +160,26 @@ describe("useJarvisProactiveNarration", () => {
 		const transport = { speakProactive };
 		const harness = renderNarration(baseProps({ transport, isUserSpeaking: true }));
 
-		harness.rerender(baseProps({ transport, isUserSpeaking: true, peerMessage: { id: "p2", text: "Tests pass." } }));
+		harness.rerender(
+			baseProps({
+				transport,
+				isUserSpeaking: true,
+				peerMessage: { id: "p2", text: "Tests pass.", threadId: "sprint-default" },
+			}),
+		);
 		await act(async () => {
 			await vi.advanceTimersByTimeAsync(700);
 		});
 		expect(speakProactive).not.toHaveBeenCalled();
 
 		// The user stops talking — the queued peer message is flushed.
-		harness.rerender(baseProps({ transport, isUserSpeaking: false, peerMessage: { id: "p2", text: "Tests pass." } }));
+		harness.rerender(
+			baseProps({
+				transport,
+				isUserSpeaking: false,
+				peerMessage: { id: "p2", text: "Tests pass.", threadId: "sprint-default" },
+			}),
+		);
 		await act(async () => {
 			await vi.advanceTimersByTimeAsync(700);
 		});

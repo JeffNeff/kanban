@@ -5,8 +5,18 @@
 // own board-action handlers, so Jarvis and the manual UI share optimistic state,
 // persistence, and concurrency handling.
 import type { RuntimeTaskSessionHealthStatus, RuntimeTaskSessionState } from "@/runtime/types";
-import type { BoardColumnId } from "@/types/board";
+import type { BoardColumnId, BoardThreadRole } from "@/types/board";
 import type { JarvisBoardSnapshot } from "../context/build-board-context";
+
+/** Selects which agent thread an `ask_thread_agent` call targets. */
+export type JarvisThreadSelector = { threadId: string } | { role: "review_merge" } | { sprintName: string };
+
+/** A board agent thread (sprint lane or the global review/merge lane). */
+export interface JarvisThreadSummary {
+	threadId: string;
+	name: string;
+	role: BoardThreadRole;
+}
 
 /** A compact view of one task's recent agent activity (for `get_task_activity`). */
 export interface JarvisTaskActivity {
@@ -64,9 +74,19 @@ export interface JarvisBoardActions {
 	/**
 	 * Send a message/question to the Kanban sidebar (home) agent and wait for its
 	 * reply. Reuses the same chat seam as `sendAgentMessage`, but targets the
-	 * synthetic home-agent session instead of a board task.
+	 * synthetic home-agent session instead of a board task. Routes to the primary
+	 * (default) sprint thread.
 	 */
 	askKanbanAgent: (message: string) => Promise<JarvisHomeAgentReply>;
+	/** List the board's agent threads (sprint lanes + the review/merge lane). */
+	listThreads: () => JarvisThreadSummary[];
+	/** Ask a specific thread's sidebar agent (sprint lane or review/merge) and wait. */
+	askThreadAgent: (selector: JarvisThreadSelector, message: string) => Promise<JarvisHomeAgentReply>;
+	/**
+	 * Destructive: tell the review/merge agent to integrate a task the user has
+	 * approved despite flagged points, and clear that escalation.
+	 */
+	approveMerge: (taskId: string) => Promise<void>;
 }
 
 export interface JarvisToolContext {
