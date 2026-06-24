@@ -45,6 +45,7 @@ import { useFeaturebaseFeedbackWidget } from "@/hooks/use-featurebase-feedback-w
 import { useGitActions } from "@/hooks/use-git-actions";
 import { useHomeSidebarAgentPanel } from "@/hooks/use-home-sidebar-agent-panel";
 import { useJarvisPanel } from "@/hooks/use-jarvis-panel";
+import { useJarvisSendAgentMessage } from "@/hooks/use-jarvis-send-agent-message";
 import { useKanbanAccessGate } from "@/hooks/use-kanban-access-gate";
 import { useOpenWorkspace } from "@/hooks/use-open-workspace";
 import { parseRemovedProjectPathFromStreamError, useProjectNavigation } from "@/hooks/use-project-navigation";
@@ -712,6 +713,14 @@ export default function App(): ReactElement {
 		setSelectedTaskId,
 	});
 
+	// Branch Jarvis's send_agent_message delivery on the selected task agent so it
+	// reaches terminal-backed (Claude Code / CLI) agents, not just native Cline chat.
+	const sendJarvisAgentMessage = useJarvisSendAgentMessage({
+		selectedAgentId: runtimeProjectConfig?.selectedAgentId ?? null,
+		sendTaskChatMessage,
+		sendTaskSessionInput,
+	});
+
 	const jarvisPanel = useJarvisPanel({
 		enabled: isJarvisEnabled,
 		onDisable: handleDisableJarvis,
@@ -729,7 +738,7 @@ export default function App(): ReactElement {
 		onDeleteTask: handleDeleteTask,
 		onLinkTasks: handleCreateDependency,
 		onUnlinkTasks: handleDeleteDependency,
-		onSendAgentMessage: sendTaskChatMessage,
+		onSendAgentMessage: sendJarvisAgentMessage,
 	});
 
 	useAppHotkeys({
