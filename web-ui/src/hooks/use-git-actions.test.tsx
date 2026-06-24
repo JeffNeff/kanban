@@ -1,3 +1,5 @@
+import { createHomeAgentSessionId } from "@runtime-home-agent-session";
+import { REVIEW_MERGE_THREAD_ID } from "@runtime-task-state";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +22,7 @@ vi.mock("@/components/git-history/use-git-history-data", () => ({
 
 interface HookSnapshot {
 	handleAgentCommitTask: UseGitActionsResult["handleAgentCommitTask"];
+	runReviewMergeAction: UseGitActionsResult["runReviewMergeAction"];
 }
 
 function createGitHistoryResult(): UseGitActionsResult["gitHistory"] {
@@ -143,18 +146,23 @@ function HookHarness({
 	onSnapshot,
 	sendTaskSessionInput,
 	sendTaskChatMessage,
+	startHomeAgentTerminalSession = async () => ({ ok: true }),
+	selectedAgentId = "cline",
 }: {
 	onSnapshot: (snapshot: HookSnapshot) => void;
 	sendTaskSessionInput: Parameters<typeof useGitActions>[0]["sendTaskSessionInput"];
 	sendTaskChatMessage: Parameters<typeof useGitActions>[0]["sendTaskChatMessage"];
+	startHomeAgentTerminalSession?: Parameters<typeof useGitActions>[0]["startHomeAgentTerminalSession"];
+	selectedAgentId?: RuntimeConfigResponse["selectedAgentId"];
 }): null {
 	const gitActions = useGitActions({
 		currentProjectId: "project-1",
 		board: createBoard(),
 		selectedCard: null,
-		runtimeProjectConfig: createRuntimeConfig("cline"),
+		runtimeProjectConfig: createRuntimeConfig(selectedAgentId),
 		sendTaskSessionInput,
 		sendTaskChatMessage,
+		startHomeAgentTerminalSession,
 		fetchTaskWorkspaceInfo: async () => createWorkspaceInfo(),
 		isGitHistoryOpen: false,
 		refreshWorkspaceState: async () => {},
@@ -163,8 +171,9 @@ function HookHarness({
 	useEffect(() => {
 		onSnapshot({
 			handleAgentCommitTask: gitActions.handleAgentCommitTask,
+			runReviewMergeAction: gitActions.runReviewMergeAction,
 		});
-	}, [gitActions.handleAgentCommitTask, onSnapshot]);
+	}, [gitActions.handleAgentCommitTask, gitActions.runReviewMergeAction, onSnapshot]);
 
 	return null;
 }
@@ -235,5 +244,143 @@ describe("useGitActions", () => {
 		expect(sendTaskChatMessage).toHaveBeenCalledWith("task-1", expect.any(String), { mode: "act" });
 		expect(sendTaskSessionInput).not.toHaveBeenCalled();
 		expect(showAppToastMock).not.toHaveBeenCalled();
+	});
+
+	async function renderHarness(props: {
+		sendTaskSessionInput: Parameters<typeof useGitActions>[0]["sendTaskSessionInput"];
+		sendTaskChatMessage: Parameters<typeof useGitActions>[0]["sendTaskChatMessage"];
+		startHomeAgentTerminalSession?: Parameters<typeof useGitActions>[0]["startHomeAgentTerminalSession"];
+		selectedAgentId?: RuntimeConfigResponse["selectedAgentId"];
+	}): Promise<HookSnapshot> {
+		let latestSnapshot: HookSnapshot | null = null;
+		await act(async () => {
+			root.render(
+				<HookHarness
+					sendTaskSessionInput={props.sendTaskSessionInput}
+					sendTaskChatMessage={props.sendTaskChatMessage}
+					startHomeAgentTerminalSession={props.startHomeAgentTerminalSession}
+					selectedAgentId={props.selectedAgentId}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+			await Promise.resolve();
+		});
+		if (latestSnapshot === null) {
+			throw new Error("Expected a hook snapshot.");
+		}
+		return latestSnapshot;
+	}
+
+	it("routes the review/merge agent through the native cline chat session", async () => {
+		const sendTaskSessionInput = vi.fn(async () => ({ ok: true }));
+		const sendTaskChatMessage = vi.fn(async () => ({ ok: true }));
+		const startHomeAgentTerminalSession = vi.fn(async () => ({ ok: true }));
+		const snapshot = await renderHarness({
+			sendTaskSessionInput,
+			sendTaskChatMessage,
+			startHomeAgentTerminalSession,
+			selectedAgentId: "cline",
+		});
+
+		let result: boolean | undefined;
+		await act(async () => {
+			result = await snapshot.runReviewMergeAction("task-1");
+		});
+
+		const expectedSessionId = createHomeAgentSessionId("project-1", REVIEW_MERGE_THREAD_ID, "cline");
+		expect(result).toBe(true);
+		expect(sendTaskChatMessage).toHaveBeenCalledWith(expectedSessionId, expect.any(String), { mode: "act" });
+		expect(sendTaskSessionInput).not.toHaveBeenCalled();
+		expect(startHomeAgentTerminalSession).not.toHaveBeenCalled();
+		expect(showAppToastMock).not.toHaveBeenCalled();
+	});
+
+	it("delivers the review brief to a running non-cline home agent over the terminal", async () => {
+		const sendTaskSessionInput = vi.fn(async () => ({ ok: true }));
+		const sendTaskChatMessage = vi.fn(async () => ({ ok: true }));
+		const startHomeAgentTerminalSession = vi.fn(async () => ({ ok: true }));
+		const snapshot = await renderHarness({
+			sendTaskSessionInput,
+			sendTaskChatMessage,
+			startHomeAgentTerminalSession,
+			selectedAgentId: "claude",
+		});
+
+		let result: boolean | undefined;
+		await act(async () => {
+			result = await snapshot.runReviewMergeAction("task-1");
+		});
+
+		const expectedSessionId = createHomeAgentSessionId("project-1", REVIEW_MERGE_THREAD_ID, "claude");
+		expect(result).toBe(true);
+		// A live PTY is reused as-is: no boot, no native chat.
+		expect(startHomeAgentTerminalSession).not.toHaveBeenCalled();
+		expect(sendTaskChatMessage).not.toHaveBeenCalled();
+		expect(sendTaskSessionInput).toHaveBeenCalledTimes(2);
+		expect(sendTaskSessionInput).toHaveBeenNthCalledWith(1, expectedSessionId, expect.any(String), {
+			appendNewline: false,
+			mode: "paste",
+		});
+		expect(sendTaskSessionInput).toHaveBeenNthCalledWith(2, expectedSessionId, "\r", { appendNewline: false });
+		expect(showAppToastMock).not.toHaveBeenCalled();
+	});
+
+	it("lazily boots a non-cline home agent session when it is not running, then delivers", async () => {
+		let inputCallCount = 0;
+		const sendTaskSessionInput = vi.fn(async () => {
+			inputCallCount += 1;
+			if (inputCallCount === 1) {
+				return { ok: false, message: "Task session is not running." };
+			}
+			return { ok: true };
+		});
+		const sendTaskChatMessage = vi.fn(async () => ({ ok: true }));
+		const startHomeAgentTerminalSession = vi.fn(async () => ({ ok: true }));
+		const snapshot = await renderHarness({
+			sendTaskSessionInput,
+			sendTaskChatMessage,
+			startHomeAgentTerminalSession,
+			selectedAgentId: "claude",
+		});
+
+		let result: boolean | undefined;
+		await act(async () => {
+			result = await snapshot.runReviewMergeAction("task-1");
+		});
+
+		const expectedSessionId = createHomeAgentSessionId("project-1", REVIEW_MERGE_THREAD_ID, "claude");
+		expect(result).toBe(true);
+		// First paste reports not-running -> boot the session -> retry paste -> enter.
+		expect(startHomeAgentTerminalSession).toHaveBeenCalledTimes(1);
+		expect(startHomeAgentTerminalSession).toHaveBeenCalledWith(expectedSessionId, expect.any(String));
+		expect(sendTaskSessionInput).toHaveBeenCalledTimes(3);
+		expect(sendTaskChatMessage).not.toHaveBeenCalled();
+		expect(showAppToastMock).not.toHaveBeenCalled();
+	});
+
+	it("surfaces an error and aborts when a non-cline home agent session cannot boot", async () => {
+		const sendTaskSessionInput = vi.fn(async () => ({ ok: false, message: "Task session is not running." }));
+		const sendTaskChatMessage = vi.fn(async () => ({ ok: true }));
+		const startHomeAgentTerminalSession = vi.fn(async () => ({ ok: false, message: "boot failed" }));
+		const snapshot = await renderHarness({
+			sendTaskSessionInput,
+			sendTaskChatMessage,
+			startHomeAgentTerminalSession,
+			selectedAgentId: "claude",
+		});
+
+		let result: boolean | undefined;
+		await act(async () => {
+			result = await snapshot.runReviewMergeAction("task-1");
+		});
+
+		expect(result).toBe(false);
+		expect(startHomeAgentTerminalSession).toHaveBeenCalledTimes(1);
+		// Only the initial probing paste ran; no enter is submitted after a failed boot.
+		expect(sendTaskSessionInput).toHaveBeenCalledTimes(1);
+		expect(sendTaskChatMessage).not.toHaveBeenCalled();
+		expect(showAppToastMock).toHaveBeenCalled();
 	});
 });

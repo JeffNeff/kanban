@@ -155,6 +155,13 @@ vi.mock("@/utils/notification-permission", () => ({
 	requestBrowserNotificationPermission: vi.fn(async () => "unsupported"),
 }));
 
+// Required client-preference props shared by every render. Tests that exercise
+// the toggle override them explicitly.
+const defaultReviewMergeProps = {
+	reviewMergeEnabled: false,
+	onReviewMergeEnabledChange: () => {},
+};
+
 function findButtonByText(container: ParentNode, text: string): HTMLButtonElement | null {
 	return (Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === text) ??
 		null) as HTMLButtonElement | null;
@@ -253,6 +260,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultReviewMergeProps}
 					onOpenChange={() => {}}
 				/>,
 			);
@@ -269,6 +277,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultReviewMergeProps}
 					onOpenChange={() => {}}
 				/>,
 			);
@@ -292,6 +301,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultReviewMergeProps}
 					onOpenChange={handleOpenChange}
 				/>,
 			);
@@ -339,6 +349,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultReviewMergeProps}
 					onOpenChange={handleOpenChange}
 				/>,
 			);
@@ -376,6 +387,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultReviewMergeProps}
 					onOpenChange={() => {}}
 					onSaved={handleSaved}
 				/>,
@@ -389,5 +401,50 @@ describe("RuntimeSettingsDialog", () => {
 		});
 
 		expect(handleSaved).toHaveBeenCalledTimes(1);
+	});
+
+	it("reflects reviewMergeEnabled and forwards toggle changes immediately", async () => {
+		const handleReviewMergeEnabledChange = vi.fn();
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedClineOauthConfig}
+					reviewMergeEnabled={false}
+					onReviewMergeEnabledChange={handleReviewMergeEnabledChange}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		const toggle = findButtonByAriaLabel(document.body, "Toggle review/merge agent");
+		expect(toggle).toBeInstanceOf(HTMLButtonElement);
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+
+		await act(async () => {
+			toggle?.click();
+		});
+
+		expect(handleReviewMergeEnabledChange).toHaveBeenCalledTimes(1);
+		expect(handleReviewMergeEnabledChange).toHaveBeenCalledWith(true);
+	});
+
+	it("renders the review/merge toggle in the checked state when enabled", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedClineOauthConfig}
+					reviewMergeEnabled={true}
+					onReviewMergeEnabledChange={() => {}}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		const toggle = findButtonByAriaLabel(document.body, "Toggle review/merge agent");
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
 	});
 });

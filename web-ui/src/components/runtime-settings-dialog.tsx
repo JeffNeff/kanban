@@ -358,6 +358,8 @@ export function RuntimeSettingsDialog({
 	onSaved,
 	onAccountSwitched,
 	initialSection,
+	reviewMergeEnabled,
+	onReviewMergeEnabledChange,
 }: {
 	open: boolean;
 	workspaceId: string | null;
@@ -367,6 +369,11 @@ export function RuntimeSettingsDialog({
 	onSaved?: () => void;
 	onAccountSwitched?: () => void;
 	initialSection?: RuntimeSettingsSection | null;
+	// Client-side preference (localStorage-backed in App) toggling the global
+	// review/merge agent. Applied immediately on change rather than gated behind
+	// Save, mirroring the navbar Jarvis toggle.
+	reviewMergeEnabled: boolean;
+	onReviewMergeEnabledChange: (enabled: boolean) => void;
 }): React.ReactElement {
 	const { config, isLoading, isSaving, save, refresh } = useRuntimeConfig(open, workspaceId, initialConfig);
 	const { resetLayoutCustomizations } = useLayoutCustomizations();
@@ -838,6 +845,30 @@ export function RuntimeSettingsDialog({
 						</label>
 						<p className="text-text-secondary text-[13px] ml-6 mt-0 mb-0">
 							Allows agents to use tools without stopping for permission. Use at your own risk.
+						</p>
+					</div>
+
+					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-2">
+							Review / merge agent
+						</h6>
+						<div className="flex items-center gap-2">
+							<RadixSwitch.Root
+								aria-label="Toggle review/merge agent"
+								checked={reviewMergeEnabled}
+								onCheckedChange={onReviewMergeEnabledChange}
+								className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer disabled:opacity-40"
+							>
+								<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
+							</RadixSwitch.Root>
+							<span className="text-[13px] text-text-primary">
+								Auto-review finished tasks with the review/merge agent
+							</span>
+						</div>
+						<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
+							When a task with auto-review reaches Review, the agent judges the diff and — when there is no major
+							point of contention — merges the work to its base ref and moves the task to done. On real
+							contention it leaves the task in Review and raises an escalation badge. Applied immediately.
 						</p>
 					</div>
 

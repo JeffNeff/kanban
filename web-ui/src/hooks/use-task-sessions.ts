@@ -52,6 +52,11 @@ export interface UseTaskSessionsResult {
 	upsertSession: (summary: RuntimeTaskSessionSummary) => void;
 	ensureTaskWorkspace: (task: BoardCard) => Promise<EnsureTaskWorkspaceResult>;
 	startTaskSession: (task: BoardCard, options?: StartTaskSessionOptions) => Promise<StartTaskSessionResult>;
+	// Start (or reattach to) a synthetic home-agent terminal session by its session
+	// id, used to boot the global review/merge thread's headless home agent on
+	// demand. Mirrors the eager terminal start in use-home-agent-session.ts and is
+	// idempotent for an in-flight session (the runtime returns the existing summary).
+	startHomeAgentTerminalSession: (sessionId: string, baseRef: string) => Promise<StartTaskSessionResult>;
 	stopTaskSession: (taskId: string) => Promise<void>;
 	disposeTaskChatSession: (taskId: string) => Promise<void>;
 	sendTaskSessionInput: (
@@ -187,6 +192,38 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		[currentProjectId, upsertSession],
 	);
 
+	const startHomeAgentTerminalSession = useCallback(
+		async (sessionId: string, baseRef: string): Promise<StartTaskSessionResult> => {
+			if (!currentProjectId) {
+				return { ok: false, message: "No project selected." };
+			}
+			try {
+				const trpcClient = getRuntimeTrpcClient(currentProjectId);
+				const geometry =
+					getTerminalGeometry(sessionId) ?? estimateTaskSessionGeometry(window.innerWidth, window.innerHeight);
+				const payload = await trpcClient.runtime.startTaskSession.mutate({
+					taskId: sessionId,
+					prompt: "",
+					baseRef,
+					cols: geometry.cols,
+					rows: geometry.rows,
+				});
+				if (!payload.ok || !payload.summary) {
+					return {
+						ok: false,
+						message: payload.error ?? "Could not start home agent session.",
+					};
+				}
+				upsertSession(payload.summary);
+				return { ok: true };
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return { ok: false, message };
+			}
+		},
+		[currentProjectId, upsertSession],
+	);
+
 	const stopTaskSession = useCallback(
 		async (taskId: string): Promise<void> => {
 			if (!currentProjectId) {
@@ -303,6 +340,7 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		upsertSession,
 		ensureTaskWorkspace,
 		startTaskSession,
+		startHomeAgentTerminalSession,
 		stopTaskSession,
 		disposeTaskChatSession,
 		sendTaskSessionInput,

@@ -47,6 +47,10 @@ interface UseGitActionsInput {
 		text: string,
 		options?: { mode?: "plan" | "act" },
 	) => Promise<{ ok: boolean; message?: string }>;
+	// Boots the global review/merge thread's home-agent terminal session on demand
+	// so a non-Cline (headless) review/merge agent can receive a brief over the
+	// terminal input path. Idempotent for an already-running session.
+	startHomeAgentTerminalSession: (sessionId: string, baseRef: string) => Promise<{ ok: boolean; message?: string }>;
 	fetchTaskWorkspaceInfo: (task: BoardCard) => Promise<RuntimeTaskWorkspaceInfoResponse | null>;
 	isGitHistoryOpen: boolean;
 	refreshWorkspaceState: () => Promise<void>;
@@ -99,6 +103,7 @@ export function useGitActions({
 	runtimeProjectConfig,
 	sendTaskSessionInput,
 	sendTaskChatMessage,
+	startHomeAgentTerminalSession,
 	fetchTaskWorkspaceInfo,
 	isGitHistoryOpen,
 	refreshWorkspaceState,
@@ -549,9 +554,11 @@ export function useGitActions({
 		[runTaskGitAction],
 	);
 
-	// Dispatch the global review/merge agent for a task in review. Resolves the
-	// fixed review/merge thread's chat session and sends it the review prompt; the
-	// agent decides to merge or escalate. Loading is keyed by the reviewed TASK id.
+	// Dispatch the global review/merge agent for a task in review. Builds the
+	// review brief and delivers it to the fixed review/merge thread's home agent —
+	// via the in-browser chat session for native Cline, or over the terminal input
+	// path (booting the session on demand) for headless CLI agents. The agent then
+	// decides to merge or escalate. Loading is keyed by the reviewed TASK id.
 	const runReviewMergeAction = useCallback(
 		async (taskId: string): Promise<boolean> => {
 			if (!currentProjectId) {
@@ -578,17 +585,73 @@ export function useGitActions({
 					return false;
 				}
 				const prompt = buildReviewMergePrompt({ taskId, workspaceInfo, templates: taskGitPromptTemplates });
+				const selectedAgentId = runtimeProjectConfig?.selectedAgentId ?? "cline";
 				const reviewMergeSessionId = createHomeAgentSessionId(
 					currentProjectId,
 					REVIEW_MERGE_THREAD_ID,
-					runtimeProjectConfig?.selectedAgentId ?? "cline",
+					selectedAgentId,
 				);
-				const sent = await sendTaskChatMessage(reviewMergeSessionId, prompt, { mode: "act" });
-				if (!sent.ok) {
+				if (isNativeClineAgentSelected(selectedAgentId)) {
+					// Native Cline: the review/merge thread runs an in-browser chat session,
+					// so deliver the brief straight through the chat API.
+					const sent = await sendTaskChatMessage(reviewMergeSessionId, prompt, { mode: "act" });
+					if (!sent.ok) {
+						showAppToast({
+							intent: "danger",
+							icon: "warning-sign",
+							message: sent.message ?? "Could not reach the review/merge agent.",
+							timeout: 7000,
+						});
+						return false;
+					}
+					return true;
+				}
+				// Headless (Claude Code / other CLI) home agents have no in-browser chat
+				// session — the review/merge thread runs as a terminal-backed home agent.
+				// Deliver the brief over the same terminal input path the per-task
+				// auto-review fallback uses. If the first paste reports the session is not
+				// running, lazily boot the review/merge home-agent terminal session (it
+				// runs in the main workspace path, not a task worktree) and retry; an
+				// already-live PTY is reused as-is so an in-flight review is never killed.
+				const reviewMergeBaseRef = homeGitSummary?.currentBranch ?? "HEAD";
+				let typed = await sendTaskSessionInput(reviewMergeSessionId, prompt, {
+					appendNewline: false,
+					mode: "paste",
+				});
+				if (!typed.ok) {
+					const started = await startHomeAgentTerminalSession(reviewMergeSessionId, reviewMergeBaseRef);
+					if (!started.ok) {
+						showAppToast({
+							intent: "danger",
+							icon: "warning-sign",
+							message: started.message ?? "Could not start the review/merge agent session.",
+							timeout: 7000,
+						});
+						return false;
+					}
+					typed = await sendTaskSessionInput(reviewMergeSessionId, prompt, {
+						appendNewline: false,
+						mode: "paste",
+					});
+				}
+				if (!typed.ok) {
 					showAppToast({
 						intent: "danger",
 						icon: "warning-sign",
-						message: sent.message ?? "Could not reach the review/merge agent.",
+						message: typed.message ?? "Could not send the review brief to the review/merge agent.",
+						timeout: 7000,
+					});
+					return false;
+				}
+				await new Promise<void>((resolve) => {
+					window.setTimeout(resolve, 200);
+				});
+				const submitted = await sendTaskSessionInput(reviewMergeSessionId, "\r", { appendNewline: false });
+				if (!submitted.ok) {
+					showAppToast({
+						intent: "danger",
+						icon: "warning-sign",
+						message: submitted.message ?? "Could not submit the review brief to the review/merge agent.",
 						timeout: 7000,
 					});
 					return false;
@@ -601,9 +664,12 @@ export function useGitActions({
 		[
 			board,
 			currentProjectId,
+			homeGitSummary?.currentBranch,
 			resolveReviewTaskWorkspaceInfo,
 			runtimeProjectConfig?.selectedAgentId,
 			sendTaskChatMessage,
+			sendTaskSessionInput,
+			startHomeAgentTerminalSession,
 			setTaskGitActionLoading,
 			taskGitActionLoadingByTaskId,
 			taskGitPromptTemplates,

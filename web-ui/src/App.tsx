@@ -98,7 +98,10 @@ export default function App(): ReactElement {
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 	const [settingsInitialSection, setSettingsInitialSection] = useState<RuntimeSettingsSection | null>(null);
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
-	const [reviewMergeEnabled] = useBooleanLocalStorageValue(LocalStorageKey.ReviewMergeEnabled, false);
+	const [reviewMergeEnabled, setReviewMergeEnabled] = useBooleanLocalStorageValue(
+		LocalStorageKey.ReviewMergeEnabled,
+		false,
+	);
 	const reviewEscalationByTaskId = useReviewEscalationByTaskId();
 	const escalatedTaskIds = useMemo(() => new Set(Object.keys(reviewEscalationByTaskId)), [reviewEscalationByTaskId]);
 	const [activeThreadId, setActiveThreadId] = useRawLocalStorageValue(
@@ -216,6 +219,7 @@ export default function App(): ReactElement {
 		upsertSession,
 		ensureTaskWorkspace,
 		startTaskSession,
+		startHomeAgentTerminalSession,
 		stopTaskSession,
 		disposeTaskChatSession,
 		sendTaskSessionInput,
@@ -413,6 +417,7 @@ export default function App(): ReactElement {
 		runtimeProjectConfig,
 		sendTaskSessionInput,
 		sendTaskChatMessage,
+		startHomeAgentTerminalSession,
 		fetchTaskWorkspaceInfo,
 		isGitHistoryOpen,
 		refreshWorkspaceState,
@@ -1212,6 +1217,8 @@ export default function App(): ReactElement {
 					initialConfig={settingsRuntimeProjectConfig}
 					liveMcpAuthStatuses={latestMcpAuthStatuses}
 					initialSection={settingsInitialSection}
+					reviewMergeEnabled={reviewMergeEnabled}
+					onReviewMergeEnabledChange={setReviewMergeEnabled}
 					onOpenChange={(nextOpen) => {
 						setIsSettingsOpen(nextOpen);
 						if (!nextOpen) {
