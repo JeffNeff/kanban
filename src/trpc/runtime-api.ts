@@ -43,6 +43,7 @@ import {
 	parseTaskSessionInputRequest,
 	parseTaskSessionStartRequest,
 	parseTaskSessionStopRequest,
+	parseThreadAgentMessageRequest,
 } from "../core/api-validation";
 import { type HomeAgentScope, resolveHomeAgentScope, synthesizeHomeAgentScope } from "../core/home-agent-scope";
 import { createHomeAgentSessionId, isHomeAgentSessionId } from "../core/home-agent-session";
@@ -159,7 +160,11 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		);
 	};
 
-	return {
+	// Bound to a named const (not an anonymous `return {…}`) so methods that
+	// orchestrate sibling endpoints — e.g. deliverThreadAgentMessage reusing
+	// sendTaskSessionInput + startTaskSession — can call them without duplicating
+	// their Cline-vs-terminal routing.
+	const runtimeApi: RuntimeTrpcContext["runtimeApi"] = {
 		loadConfig: async (workspaceScope) => {
 			const activeRuntimeConfig = deps.getActiveRuntimeConfig?.();
 			if (!workspaceScope && !activeRuntimeConfig) {
@@ -261,7 +266,58 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				threadId,
 				homeAgentScope,
 				runtimeConfig: scopedRuntimeConfig,
+				// Agent-to-agent consults (`kanban agent message --await-reply`) run the
+				// read-only one-shot even when Jarvis voice mode is off; Jarvis voice
+				// callers omit the flag and keep the voice-mode gate.
+				bypassVoiceModeGate: body.bypassVoiceModeGate ?? false,
 			});
+		},
+		deliverThreadAgentMessage: async (workspaceScope, input) => {
+			// Agent-to-agent DELEGATE: deliver a message INTO another lane's live
+			// home-agent session so the real lane agent (its worktree + context) acts on
+			// it. This is communication, not card mutation, so it is intentionally NOT
+			// gated by the sprint-lane card scope wall — any home agent may message any
+			// lane (sprint↔sprint, sprint↔review/merge, review/merge↔sprint).
+			const body = parseThreadAgentMessageRequest(input);
+			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
+			// The target lane's home-agent session id always carries the workspace's
+			// selected agent id (matching how the sidebar mints it), so reuse it here to
+			// reach the SAME session the lane runs under.
+			const sessionId = createHomeAgentSessionId(
+				workspaceScope.workspaceId,
+				body.threadId,
+				scopedRuntimeConfig.selectedAgentId,
+			);
+			// First try to deliver into an already-running session. sendTaskSessionInput
+			// routes to the native Cline session when present and otherwise to the
+			// terminal-backed (headless) session, so this covers every home-agent runtime.
+			const delivered = await runtimeApi.sendTaskSessionInput(workspaceScope, {
+				taskId: sessionId,
+				text: body.message,
+				appendNewline: true,
+			});
+			if (delivered.ok) {
+				return { ok: true, threadId: body.threadId, sessionId, booted: false };
+			}
+			// Not running → lazily boot the lane's home agent with the message as its
+			// initial prompt. Booting with the message (rather than booting empty then
+			// sending input) is correct for both the Cline path (the message becomes the
+			// task prompt) and the terminal path (the message is typed in at launch).
+			const started = await runtimeApi.startTaskSession(workspaceScope, {
+				taskId: sessionId,
+				prompt: body.message,
+				baseRef: "HEAD",
+			});
+			if (!started.ok) {
+				return {
+					ok: false,
+					threadId: body.threadId,
+					sessionId,
+					booted: false,
+					error: started.error ?? "Could not boot the target lane's home agent.",
+				};
+			}
+			return { ok: true, threadId: body.threadId, sessionId, booted: true };
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);
@@ -883,4 +939,6 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			return await deps.runUpdateNow();
 		},
 	};
+
+	return runtimeApi;
 }

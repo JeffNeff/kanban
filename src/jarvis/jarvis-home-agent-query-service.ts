@@ -65,6 +65,13 @@ export interface JarvisHomeAgentQueryRequest {
 	 */
 	homeAgentScope?: HomeAgentScope | null;
 	runtimeConfig: RuntimeConfigState;
+	/**
+	 * When true, run the read-only one-shot even if Jarvis voice mode is disabled.
+	 * Set by agent-to-agent consults (`kanban agent message --await-reply`): voice
+	 * mode is irrelevant to a board agent consulting another lane. Defaults to the
+	 * Jarvis voice behavior (the voice-mode gate applies) when omitted.
+	 */
+	bypassVoiceModeGate?: boolean;
 }
 
 export interface JarvisHomeAgentQueryResult {
@@ -454,7 +461,7 @@ export function createJarvisHomeAgentQueryService(
 	const inFlightKey = (workspaceId: string, threadId: string): string => `${workspaceId}\u0000${threadId}`;
 
 	const ask = async (request: JarvisHomeAgentQueryRequest): Promise<JarvisHomeAgentQueryResult> => {
-		if (!request.runtimeConfig.jarvisEnabled) {
+		if (!request.bypassVoiceModeGate && !request.runtimeConfig.jarvisEnabled) {
 			return { ok: false, reply: null, error: "Jarvis voice mode is disabled." };
 		}
 		const message = request.message.trim();

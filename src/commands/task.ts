@@ -1,4 +1,3 @@
-import { createTRPCProxyClient, httpBatchLink } from "@trpc/client";
 import type { Command } from "commander";
 
 import type {
@@ -11,7 +10,6 @@ import type {
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
 import { runtimeAgentIdSchema, runtimeClineReasoningEffortSchema } from "../core/api-contract";
-import { buildKanbanRuntimeUrl, getKanbanRuntimeOrigin, getRuntimeFetch } from "../core/runtime-endpoint";
 import {
 	addTaskDependency,
 	addTaskToColumn,
@@ -23,9 +21,13 @@ import {
 	trashTaskAndGetReadyLinkedTaskIds,
 	updateTask,
 } from "../core/task-board-mutations";
-import { resolveProjectInputPath } from "../projects/project-path";
-import { loadWorkspaceContext, mutateWorkspaceState } from "../state/workspace-state";
-import type { RuntimeAppRouter } from "../trpc/app-router";
+import { mutateWorkspaceState } from "../state/workspace-state";
+import {
+	createRuntimeTrpcClient,
+	resolveRuntimeWorkspace,
+	runJsonCommand as runTaskCommand,
+	toErrorMessage,
+} from "./runtime-cli";
 import {
 	assertCardInScope,
 	isCardInScope,
@@ -55,17 +57,6 @@ interface RuntimeWorkspaceMutationResult<T> {
 }
 
 type JsonRecord = Record<string, unknown>;
-
-function toErrorMessage(error: unknown): string {
-	if (error instanceof Error && error.message.trim().length > 0) {
-		return error.message;
-	}
-	return String(error);
-}
-
-function printJson(payload: unknown): void {
-	process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-}
 
 function parseListColumn(value: string | undefined): ListTaskColumn | undefined {
 	if (value === undefined) {
@@ -250,33 +241,6 @@ function resolveTaskCommandTarget(input: TaskCommandTarget, commandName: string)
 		};
 	}
 	throw new Error(`${commandName} requires either --task-id or --column.`);
-}
-
-function createRuntimeTrpcClient(workspaceId: string | null) {
-	return createTRPCProxyClient<RuntimeAppRouter>({
-		links: [
-			httpBatchLink({
-				url: buildKanbanRuntimeUrl("/api/trpc"),
-				headers: () => (workspaceId ? { "x-kanban-workspace-id": workspaceId } : {}),
-				fetch: async (url, options) => {
-					const runtimeFetch = await getRuntimeFetch();
-					return runtimeFetch(url, options);
-				},
-			}),
-		],
-	});
-}
-
-async function resolveRuntimeWorkspace(
-	projectPath: string | undefined,
-	cwd: string,
-	options: { autoCreateIfMissing?: boolean } = {},
-) {
-	const normalizedProjectPath = (projectPath ?? "").trim();
-	const resolvedPath = normalizedProjectPath ? resolveProjectInputPath(normalizedProjectPath, cwd) : cwd;
-	return await loadWorkspaceContext(resolvedPath, {
-		autoCreateIfMissing: options.autoCreateIfMissing ?? true,
-	});
 }
 
 async function resolveWorkspaceRepoPath(
@@ -1153,18 +1117,6 @@ function parseOptionalBooleanOption(value: unknown, flagName: string): boolean |
 		return false;
 	}
 	throw new Error(`Invalid boolean value for ${flagName}: "${value}". Use true or false.`);
-}
-
-async function runTaskCommand(handler: () => Promise<JsonRecord>): Promise<void> {
-	try {
-		printJson(await handler());
-	} catch (error) {
-		printJson({
-			ok: false,
-			error: `Task command failed at ${getKanbanRuntimeOrigin()}: ${toErrorMessage(error)}`,
-		});
-		process.exitCode = 1;
-	}
 }
 
 const THREAD_ID_OPTION_DESCRIPTION =

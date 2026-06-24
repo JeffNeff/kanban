@@ -173,6 +173,12 @@ If there IS major contention, do NOT touch {{base_ref}} (no commit, no cherry-pi
 
 If the cherry-pick hits a conflict you cannot resolve safely, abort it, leave {{base_ref}} untouched, and emit a blocker escalation instead.
 
+Cross-lane coordination (optional, communication only — never a substitute for the merge/escalation decision above):
+- You may message any sprint lane's agent directly. This does NOT touch {{base_ref}} and is not bound by lane scope; it is for coordination only and never replaces emitting your one block.
+- Before deciding, you MAY consult the lane that produced the task to clarify intent: \`kanban agent message --thread-id <lane> --message "<question>" --await-reply\` returns that lane agent's reply as JSON.
+- When there IS contention and the right fix is rework by the lane (suggestedAction "rework"), you MAY ALSO hand the rework back to that lane: \`kanban agent message --thread-id <lane> --message "rework: <what to change and why>"\` (fire-and-forget). Still emit the escalation block — delegating rework does not merge the task and does not replace the block.
+- Default behavior is unchanged: merge when there is no major contention, escalate when there is. The git-safety rules above always apply.
+
 Emit exactly one block (merged OR escalation) per review.`;
 
 export function pickBestInstalledAgentIdFromDetected(detectedCommands: readonly string[]): RuntimeAgentId | null {

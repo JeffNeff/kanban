@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
 	parseHookIngestRequest,
+	parseJarvisHomeAgentAskRequest,
 	parseTaskSessionStartRequest,
+	parseThreadAgentMessageRequest,
 	parseWorkspaceFileSearchRequest,
 } from "../../src/core/api-validation";
 
@@ -87,5 +89,39 @@ describe("parseTaskSessionStartRequest", () => {
 			baseRef: "main",
 			resumeFromTrash: true,
 		});
+	});
+});
+
+describe("parseJarvisHomeAgentAskRequest", () => {
+	it("trims the message and forwards bypassVoiceModeGate when set", () => {
+		expect(
+			parseJarvisHomeAgentAskRequest({
+				message: "  status?  ",
+				threadId: "  sprint-2  ",
+				bypassVoiceModeGate: true,
+			}),
+		).toEqual({ message: "status?", threadId: "sprint-2", bypassVoiceModeGate: true });
+	});
+
+	it("omits bypassVoiceModeGate for ordinary (Jarvis voice) asks", () => {
+		expect(parseJarvisHomeAgentAskRequest({ message: "hi" })).toEqual({ message: "hi" });
+	});
+
+	it("rejects an empty message", () => {
+		expect(() => parseJarvisHomeAgentAskRequest({ message: "   " })).toThrow();
+	});
+});
+
+describe("parseThreadAgentMessageRequest", () => {
+	it("trims the target thread id and message", () => {
+		expect(parseThreadAgentMessageRequest({ threadId: "  review-merge  ", message: "  rework: x  " })).toEqual({
+			threadId: "review-merge",
+			message: "rework: x",
+		});
+	});
+
+	it("rejects an empty thread id or message", () => {
+		expect(() => parseThreadAgentMessageRequest({ threadId: "  ", message: "hi" })).toThrow();
+		expect(() => parseThreadAgentMessageRequest({ threadId: "sprint-2", message: "   " })).toThrow();
 	});
 });

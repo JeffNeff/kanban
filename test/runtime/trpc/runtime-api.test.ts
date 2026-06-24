@@ -3209,4 +3209,183 @@ describe("createRuntimeApi askJarvisHomeAgent thread routing", () => {
 			taskIds: [],
 		});
 	});
+
+	it("forwards bypassVoiceModeGate to the query service for agent consults", async () => {
+		const { api, ask } = createAskApi();
+
+		await api.askJarvisHomeAgent(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ message: "Is Sprint 2 done with the API client?", threadId: "thread-xyz", bypassVoiceModeGate: true },
+		);
+
+		expect(ask.mock.calls[0]?.[0]?.bypassVoiceModeGate).toBe(true);
+	});
+
+	it("keeps the voice-mode gate for ordinary Jarvis asks (no bypass flag)", async () => {
+		const { api, ask } = createAskApi();
+
+		await api.askJarvisHomeAgent(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ message: "How many tasks are running?" },
+		);
+
+		expect(ask.mock.calls[0]?.[0]?.bypassVoiceModeGate).toBe(false);
+	});
+});
+
+describe("createRuntimeApi deliverThreadAgentMessage", () => {
+	const originalThreadScope = process.env.KANBAN_THREAD_SCOPE;
+
+	beforeEach(() => {
+		taskWorktreeMocks.resolveTaskCwd.mockReset();
+		turnCheckpointMocks.captureTaskTurnCheckpoint.mockReset();
+		agentRegistryMocks.resolveAgentCommand.mockReset();
+		agentRegistryMocks.resolveAgentCommand.mockReturnValue({
+			agentId: "claude",
+			label: "Claude Code",
+			command: "claude",
+			binary: "claude",
+			args: [],
+		});
+	});
+
+	afterEach(() => {
+		if (originalThreadScope === undefined) {
+			delete process.env.KANBAN_THREAD_SCOPE;
+		} else {
+			process.env.KANBAN_THREAD_SCOPE = originalThreadScope;
+		}
+	});
+
+	it("delivers into an already-running lane session without booting", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.sendTaskSessionInput.mockResolvedValue(createSummary({ agentId: "cline", pid: null }));
+		const terminalManager = { startTaskSession: vi.fn(), writeInput: vi.fn(), applyTurnCheckpoint: vi.fn() };
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "ws-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const response = await api.deliverThreadAgentMessage(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ threadId: "thread-xyz", message: "rework: tighten the API client error handling" },
+		);
+
+		// selectedAgentId is "claude" → the session id targets the lane's claude home agent.
+		const expectedSessionId = createHomeAgentSessionId("ws-1", "thread-xyz", "claude");
+		expect(response).toEqual({ ok: true, threadId: "thread-xyz", sessionId: expectedSessionId, booted: false });
+		// Delivered with a trailing newline so the message is submitted.
+		expect(clineTaskSessionService.sendTaskSessionInput).toHaveBeenCalledWith(
+			expectedSessionId,
+			"rework: tighten the API client error handling\n",
+		);
+		// Already running → never booted.
+		expect(terminalManager.startTaskSession).not.toHaveBeenCalled();
+	});
+
+	it("lazily boots the lane's home agent with the message when no session is running", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		// Not a cline session and not a live terminal → sendTaskSessionInput fails.
+		clineTaskSessionService.sendTaskSessionInput.mockResolvedValue(null);
+		const terminalManager = {
+			writeInput: vi.fn(() => null),
+			startTaskSession: vi.fn(async () => createSummary({ agentId: "claude" })),
+			applyTurnCheckpoint: vi.fn(),
+		};
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "ws-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const response = await api.deliverThreadAgentMessage(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ threadId: "thread-xyz", message: "please pick up the nav refactor" },
+		);
+
+		const expectedSessionId = createHomeAgentSessionId("ws-1", "thread-xyz", "claude");
+		expect(response).toEqual({ ok: true, threadId: "thread-xyz", sessionId: expectedSessionId, booted: true });
+		// Booted with the message as the initial prompt, in the workspace root (a home
+		// agent is not worktree-backed), without resolving a task worktree.
+		expect(taskWorktreeMocks.resolveTaskCwd).not.toHaveBeenCalled();
+		expect(terminalManager.startTaskSession).toHaveBeenCalledWith(
+			expect.objectContaining({
+				taskId: expectedSessionId,
+				prompt: "please pick up the nav refactor",
+				cwd: "/tmp/repo",
+			}),
+		);
+	});
+
+	it("reports an error when the lane's home agent cannot be booted", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.sendTaskSessionInput.mockResolvedValue(null);
+		// No runnable agent command → startTaskSession returns ok:false.
+		agentRegistryMocks.resolveAgentCommand.mockReturnValue(null);
+		const terminalManager = {
+			writeInput: vi.fn(() => null),
+			startTaskSession: vi.fn(),
+			applyTurnCheckpoint: vi.fn(),
+		};
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "ws-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const response = await api.deliverThreadAgentMessage(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ threadId: "thread-xyz", message: "rework: fix it" },
+		);
+
+		expect(response.ok).toBe(false);
+		expect(response.booted).toBe(false);
+		expect(response.error).toBeTruthy();
+		expect(terminalManager.startTaskSession).not.toHaveBeenCalled();
+	});
+
+	it("messages a lane other than the active KANBAN_THREAD_SCOPE — not gated by the card scope wall", async () => {
+		// A sprint-1-scoped invocation messaging the review/merge lane must succeed:
+		// messaging is communication, not card mutation, so the lane scope wall that
+		// guards `kanban task …` does not apply here.
+		process.env.KANBAN_THREAD_SCOPE = DEFAULT_SPRINT_THREAD_ID;
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.sendTaskSessionInput.mockResolvedValue(createSummary({ agentId: "cline", pid: null }));
+		const terminalManager = { startTaskSession: vi.fn(), writeInput: vi.fn(), applyTurnCheckpoint: vi.fn() };
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "ws-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const response = await api.deliverThreadAgentMessage(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ threadId: REVIEW_MERGE_THREAD_ID, message: "escalating: please re-review task-9" },
+		);
+
+		expect(response.ok).toBe(true);
+		expect(response.threadId).toBe(REVIEW_MERGE_THREAD_ID);
+		expect(response.sessionId).toBe(createHomeAgentSessionId("ws-1", REVIEW_MERGE_THREAD_ID, "claude"));
+	});
 });

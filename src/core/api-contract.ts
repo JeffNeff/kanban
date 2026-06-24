@@ -1288,6 +1288,11 @@ export const runtimeJarvisHomeAgentAskRequestSchema = z.object({
 	// the primary (default sprint) lane. Drives which `__home_agent__:<ws>:<thread>:claude`
 	// session the headless query targets and the lane scope it runs under.
 	threadId: z.string().optional(),
+	// Set by agent-to-agent CLI consults (`kanban agent message --await-reply`) so
+	// the read-only one-shot runs even when Jarvis voice mode is disabled. Voice
+	// mode is irrelevant to a board agent consulting another lane. Defaults to the
+	// Jarvis voice behavior (gate applies) when omitted.
+	bypassVoiceModeGate: z.boolean().optional(),
 });
 export type RuntimeJarvisHomeAgentAskRequest = z.infer<typeof runtimeJarvisHomeAgentAskRequestSchema>;
 
@@ -1298,6 +1303,30 @@ export const runtimeJarvisHomeAgentAskResponseSchema = z.object({
 	error: z.string().optional(),
 });
 export type RuntimeJarvisHomeAgentAskResponse = z.infer<typeof runtimeJarvisHomeAgentAskResponseSchema>;
+
+// Agent-to-agent DELEGATE: deliver a message into another lane's live home-agent
+// session (the `kanban agent message` default, fire-and-forget). The runtime
+// resolves the target lane's home-agent session id, lazily boots it if it is not
+// running, and delivers the message. `threadId` is the target board-thread id.
+export const runtimeThreadAgentMessageRequestSchema = z.object({
+	threadId: z.string(),
+	message: z.string(),
+});
+export type RuntimeThreadAgentMessageRequest = z.infer<typeof runtimeThreadAgentMessageRequestSchema>;
+
+export const runtimeThreadAgentMessageResponseSchema = z.object({
+	ok: z.boolean(),
+	threadId: z.string(),
+	// The resolved `__home_agent__:<ws>:<thread>:<agent>` session id the message was
+	// delivered to.
+	sessionId: z.string(),
+	// True when the target lane's home agent was not running and was lazily booted
+	// with the message as its initial prompt; false when delivered into an already
+	// live session.
+	booted: z.boolean(),
+	error: z.string().optional(),
+});
+export type RuntimeThreadAgentMessageResponse = z.infer<typeof runtimeThreadAgentMessageResponseSchema>;
 
 export const runtimeTaskSessionStartRequestSchema = z.object({
 	taskId: z.string(),

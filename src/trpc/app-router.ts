@@ -94,6 +94,8 @@ import type {
 	RuntimeTaskSessionStopResponse,
 	RuntimeTaskWorkspaceInfoRequest,
 	RuntimeTaskWorkspaceInfoResponse,
+	RuntimeThreadAgentMessageRequest,
+	RuntimeThreadAgentMessageResponse,
 	RuntimeUpdateStatusResponse,
 	RuntimeWorkspaceChangesRequest,
 	RuntimeWorkspaceChangesResponse,
@@ -196,6 +198,8 @@ import {
 	runtimeTaskSessionStopResponseSchema,
 	runtimeTaskWorkspaceInfoRequestSchema,
 	runtimeTaskWorkspaceInfoResponseSchema,
+	runtimeThreadAgentMessageRequestSchema,
+	runtimeThreadAgentMessageResponseSchema,
 	runtimeUpdateStatusResponseSchema,
 	runtimeWorkspaceChangesRequestSchema,
 	runtimeWorkspaceChangesResponseSchema,
@@ -324,6 +328,10 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeJarvisHomeAgentAskRequest,
 		) => Promise<RuntimeJarvisHomeAgentAskResponse>;
+		deliverThreadAgentMessage: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeThreadAgentMessageRequest,
+		) => Promise<RuntimeThreadAgentMessageResponse>;
 		openFile: (input: RuntimeOpenFileRequest) => Promise<RuntimeOpenFileResponse>;
 		getUpdateStatus: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeUpdateStatusResponse>;
 		runUpdateNow: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeRunUpdateResponse>;
@@ -653,6 +661,12 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeJarvisHomeAgentAskResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.runtimeApi.askJarvisHomeAgent(ctx.workspaceScope, input);
+			}),
+		deliverThreadAgentMessage: workspaceProcedure
+			.input(runtimeThreadAgentMessageRequestSchema)
+			.output(runtimeThreadAgentMessageResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.runtimeApi.deliverThreadAgentMessage(ctx.workspaceScope, input);
 			}),
 		openFile: t.procedure
 			.input(runtimeOpenFileRequestSchema)

@@ -216,6 +216,29 @@ describe("createJarvisHomeAgentQueryService", () => {
 		expect(runHeadlessClaude).not.toHaveBeenCalled();
 	});
 
+	it("runs even when jarvis voice mode is disabled if bypassVoiceModeGate is set", async () => {
+		// Agent-to-agent consults (`kanban agent message --await-reply`) set the
+		// bypass flag: voice mode being off must not block a board agent consulting
+		// another lane.
+		const runHeadlessClaude = vi.fn(
+			async (_request: JarvisHomeAgentQueryRequest, _timeoutMs: number): Promise<HeadlessClaudeRunResult> => ({
+				stdout: successOutput("Sprint 2 is on the API client."),
+				timedOut: false,
+			}),
+		);
+		const service = createJarvisHomeAgentQueryService({ runHeadlessClaude });
+
+		const result = await service.ask(
+			buildRequest({
+				runtimeConfig: buildRuntimeConfig({ jarvisEnabled: false }),
+				bypassVoiceModeGate: true,
+			}),
+		);
+
+		expect(result).toEqual({ ok: true, reply: "Sprint 2 is on the API client." });
+		expect(runHeadlessClaude).toHaveBeenCalledTimes(1);
+	});
+
 	it("rejects an empty message", async () => {
 		const runHeadlessClaude = vi.fn(
 			async (_request: JarvisHomeAgentQueryRequest, _timeoutMs: number): Promise<HeadlessClaudeRunResult> => ({

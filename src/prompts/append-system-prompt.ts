@@ -116,6 +116,7 @@ You orchestrate ONLY the sprint lane "${scope.name}" (thread id \`${scope.thread
 
 - Every task you create stays in this lane. Always pass \`--thread-id ${scope.threadId}\` to Kanban task commands (this is also defaulted from your \`KANBAN_THREAD_SCOPE\` environment variable, but pass it explicitly).
 - You may not list, start, move, link, or modify tasks that belong to other lanes. Cross-lane commands are rejected by the CLI.
+- The hard wall is for CARD mutation only. You MAY still communicate across lanes with the \`agent message\` command (see CLI Reference) — consult another lane or the review/merge agent, or hand work off — without breaking your scope.
 - Tasks currently in your lane: ${laneTasks}.`;
 }
 
@@ -127,7 +128,9 @@ function renderReviewMergeScopeSection(_scope: HomeAgentScope | null): string {
 
 # Global Review / Merge Scope
 
-You are the global review/merge agent for this board. You operate across ALL sprint lanes, not a single lane, and you are not restricted to one lane's tasks.`;
+You are the global review/merge agent for this board. You operate across ALL sprint lanes, not a single lane, and you are not restricted to one lane's tasks.
+
+You can also coordinate directly with sprint lanes using the \`agent message\` command (see CLI Reference): consult a lane (\`--await-reply\`) before deciding, or delegate rework to the responsible lane. This is communication only — it never moves cards or merges work.`;
 }
 
 function renderHomeAgentScopeSection(role: RuntimeBoardThreadRole | null, scope: HomeAgentScope | null): string {
@@ -313,6 +316,23 @@ Command:
 Parameters:
 - \`--task-id <task_id>\` required task ID.
 - \`--project-path <path>\` optional workspace path. If not already registered in Kanban, it is auto-added for git repos.
+
+## agent message
+
+Purpose: talk to ANOTHER lane's home agent — consult it (and get a reply) or hand work to it. This is cross-lane COMMUNICATION, not card mutation, so it is NOT restricted by your lane scope: you may message any lane, including the global review/merge agent, and any lane may message you (bidirectional).
+
+Command:
+\`${kanbanCommand} agent message --thread-id <lane-id-or-name> --message "<text>" [--await-reply] [--project-path <path>]\`
+
+Parameters:
+- \`--thread-id <lane-id-or-name>\` required target lane: a board thread id OR a lane name (e.g. "Sprint 2", or the review/merge lane).
+- \`--message "<text>"\` required message text.
+- \`--await-reply\` optional. CONSULT mode: runs a fast read-only one-shot against the target lane's agent and returns its reply as JSON. Use to ask another lane a question. Without it, DELEGATE mode delivers the message into the target lane's live agent session (booting it if needed) and returns immediately — use to hand work to another lane.
+- \`--project-path <path>\` optional workspace path.
+
+Notes:
+- Consult (\`--await-reply\`) is read-only and returns \`{ reply }\`. Delegate (default) is fire-and-forget and returns an ack \`{ booted }\`.
+- This is for coordination only; it never moves cards or merges work, and it does not bypass any lane's own scope.
 
 # Workflow Notes
 

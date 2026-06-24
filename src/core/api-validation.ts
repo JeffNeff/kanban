@@ -30,6 +30,7 @@ import {
 	type RuntimeTaskSessionStopRequest,
 	type RuntimeTaskWorkspaceInfoRequest,
 	type RuntimeTerminalWsClientMessage,
+	type RuntimeThreadAgentMessageRequest,
 	type RuntimeWorkspaceChangesRequest,
 	type RuntimeWorkspaceFileSearchRequest,
 	type RuntimeWorkspaceStateSaveRequest,
@@ -64,6 +65,7 @@ import {
 	runtimeTaskSessionStopRequestSchema,
 	runtimeTaskWorkspaceInfoRequestSchema,
 	runtimeTerminalWsClientMessageSchema,
+	runtimeThreadAgentMessageRequestSchema,
 	runtimeWorkspaceChangesRequestSchema,
 	runtimeWorkspaceFileSearchRequestSchema,
 	runtimeWorkspaceStateSaveRequestSchema,
@@ -312,7 +314,24 @@ export function parseJarvisHomeAgentAskRequest(value: unknown): RuntimeJarvisHom
 		throw new Error("Kanban agent message cannot be empty.");
 	}
 	const threadId = parsed.threadId?.trim();
-	return threadId ? { message, threadId } : { message };
+	return {
+		message,
+		...(threadId ? { threadId } : {}),
+		...(parsed.bypassVoiceModeGate ? { bypassVoiceModeGate: true } : {}),
+	};
+}
+
+export function parseThreadAgentMessageRequest(value: unknown): RuntimeThreadAgentMessageRequest {
+	const parsed = parseWithSchema(runtimeThreadAgentMessageRequestSchema, value);
+	const threadId = parsed.threadId.trim();
+	if (!threadId) {
+		throw new Error("Target lane (threadId) cannot be empty.");
+	}
+	const message = parsed.message.trim();
+	if (!message) {
+		throw new Error("Kanban agent message cannot be empty.");
+	}
+	return { threadId, message };
 }
 
 export function parseTaskChatAbortRequest(value: unknown): RuntimeTaskChatAbortRequest {
