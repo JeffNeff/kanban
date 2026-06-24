@@ -1,7 +1,13 @@
+import { createHomeAgentSessionId } from "@runtime-home-agent-session";
+import { REVIEW_MERGE_THREAD_ID } from "@runtime-task-state";
 import { useCallback, useMemo, useState } from "react";
 import { showAppToast } from "@/components/app-toaster";
 import { type UseGitHistoryDataResult, useGitHistoryData } from "@/components/git-history/use-git-history-data";
-import { buildTaskGitActionPrompt, type TaskGitAction } from "@/git-actions/build-task-git-action-prompt";
+import {
+	buildReviewMergePrompt,
+	buildTaskGitActionPrompt,
+	type TaskGitAction,
+} from "@/git-actions/build-task-git-action-prompt";
 import { isNativeClineAgentSelected } from "@/runtime/native-agent";
 import { getRuntimeTrpcClient } from "@/runtime/trpc-client";
 import type { RuntimeConfigResponse, RuntimeGitSyncAction, RuntimeTaskWorkspaceInfoResponse } from "@/runtime/types";
@@ -19,7 +25,7 @@ import {
 import type { SendTerminalInputOptions } from "@/terminal/terminal-input";
 import type { BoardCard, BoardData, CardSelection } from "@/types";
 
-type TaskGitActionSource = "card" | "agent";
+type TaskGitActionSource = "card" | "agent" | "review_agent";
 
 interface TaskGitActionLoadingState {
 	commitSource: TaskGitActionSource | null;
@@ -71,6 +77,8 @@ export interface UseGitActionsResult {
 	handleAgentCommitTask: (taskId: string) => void;
 	handleAgentOpenPrTask: (taskId: string) => void;
 	runAutoReviewGitAction: (taskId: string, action: TaskGitAction) => Promise<boolean>;
+	runReviewMergeAction: (taskId: string) => Promise<boolean>;
+	reviewMergeTaskLoadingById: Record<string, boolean>;
 	resetGitActionState: () => void;
 }
 
@@ -218,6 +226,49 @@ export function useGitActions({
 		runtimeProjectConfig?.selectedAgentId ?? null,
 	);
 
+	const taskGitPromptTemplates = useMemo(
+		() =>
+			runtimeProjectConfig
+				? {
+						commitPromptTemplate: runtimeProjectConfig.commitPromptTemplate,
+						openPrPromptTemplate: runtimeProjectConfig.openPrPromptTemplate,
+						reviewMergePromptTemplate: runtimeProjectConfig.reviewMergePromptTemplate,
+						commitPromptTemplateDefault: runtimeProjectConfig.commitPromptTemplateDefault,
+						openPrPromptTemplateDefault: runtimeProjectConfig.openPrPromptTemplateDefault,
+						reviewMergePromptTemplateDefault: runtimeProjectConfig.reviewMergePromptTemplateDefault,
+					}
+				: null,
+		[runtimeProjectConfig],
+	);
+
+	// Resolve a review task's worktree info (cached snapshot first, else fetch),
+	// shared by the card git actions and the review/merge agent dispatch.
+	const resolveReviewTaskWorkspaceInfo = useCallback(
+		async (selection: CardSelection): Promise<RuntimeTaskWorkspaceInfoResponse | null> => {
+			const snapshot = getTaskWorkspaceSnapshot(selection.card.id);
+			const snapshotWorkspaceInfo = snapshot
+				? {
+						taskId: selection.card.id,
+						path: snapshot.path,
+						exists: true,
+						baseRef: selection.card.baseRef,
+						branch: snapshot.branch,
+						isDetached: snapshot.isDetached,
+						headCommit: snapshot.headCommit,
+					}
+				: null;
+			const storedWorkspaceInfo = getTaskWorkspaceInfo(selection.card.id, selection.card.baseRef);
+			const workspaceInfo = matchesWorkspaceInfoSelection(storedWorkspaceInfo, selection.card)
+				? storedWorkspaceInfo
+				: (snapshotWorkspaceInfo ?? (await fetchTaskWorkspaceInfo(selection.card)));
+			if (workspaceInfo) {
+				setTaskWorkspaceInfo(workspaceInfo);
+			}
+			return workspaceInfo;
+		},
+		[fetchTaskWorkspaceInfo],
+	);
+
 	const runTaskGitAction = useCallback(
 		async (taskId: string, action: TaskGitAction, source: TaskGitActionSource) => {
 			const taskLoadingState = taskGitActionLoadingByTaskId[taskId];
@@ -277,14 +328,7 @@ export function useGitActions({
 				const prompt = buildTaskGitActionPrompt({
 					action,
 					workspaceInfo,
-					templates: runtimeProjectConfig
-						? {
-								commitPromptTemplate: runtimeProjectConfig.commitPromptTemplate,
-								openPrPromptTemplate: runtimeProjectConfig.openPrPromptTemplate,
-								commitPromptTemplateDefault: runtimeProjectConfig.commitPromptTemplateDefault,
-								openPrPromptTemplateDefault: runtimeProjectConfig.openPrPromptTemplateDefault,
-							}
-						: null,
+					templates: taskGitPromptTemplates,
 				});
 				if (shouldUseClineChatForTaskGitActions) {
 					const sent = await sendTaskChatMessage(taskId, prompt, { mode: "act" });
@@ -330,7 +374,7 @@ export function useGitActions({
 		[
 			board,
 			fetchTaskWorkspaceInfo,
-			runtimeProjectConfig,
+			taskGitPromptTemplates,
 			sendTaskChatMessage,
 			sendTaskSessionInput,
 			setTaskGitActionLoading,
@@ -505,6 +549,77 @@ export function useGitActions({
 		[runTaskGitAction],
 	);
 
+	// Dispatch the global review/merge agent for a task in review. Resolves the
+	// fixed review/merge thread's chat session and sends it the review prompt; the
+	// agent decides to merge or escalate. Loading is keyed by the reviewed TASK id.
+	const runReviewMergeAction = useCallback(
+		async (taskId: string): Promise<boolean> => {
+			if (!currentProjectId) {
+				return false;
+			}
+			const taskLoadingState = taskGitActionLoadingByTaskId[taskId];
+			if (taskLoadingState?.commitSource != null) {
+				return false;
+			}
+			setTaskGitActionLoading(taskId, "commit", "review_agent");
+			try {
+				const selection = findCardSelection(board, taskId);
+				if (!selection || selection.column.id !== "review") {
+					return false;
+				}
+				const workspaceInfo = await resolveReviewTaskWorkspaceInfo(selection);
+				if (!workspaceInfo) {
+					showAppToast({
+						intent: "danger",
+						icon: "warning-sign",
+						message: "Could not resolve task workspace details for review.",
+						timeout: 6000,
+					});
+					return false;
+				}
+				const prompt = buildReviewMergePrompt({ taskId, workspaceInfo, templates: taskGitPromptTemplates });
+				const reviewMergeSessionId = createHomeAgentSessionId(
+					currentProjectId,
+					REVIEW_MERGE_THREAD_ID,
+					runtimeProjectConfig?.selectedAgentId ?? "cline",
+				);
+				const sent = await sendTaskChatMessage(reviewMergeSessionId, prompt, { mode: "act" });
+				if (!sent.ok) {
+					showAppToast({
+						intent: "danger",
+						icon: "warning-sign",
+						message: sent.message ?? "Could not reach the review/merge agent.",
+						timeout: 7000,
+					});
+					return false;
+				}
+				return true;
+			} finally {
+				setTaskGitActionLoading(taskId, "commit", null);
+			}
+		},
+		[
+			board,
+			currentProjectId,
+			resolveReviewTaskWorkspaceInfo,
+			runtimeProjectConfig?.selectedAgentId,
+			sendTaskChatMessage,
+			setTaskGitActionLoading,
+			taskGitActionLoadingByTaskId,
+			taskGitPromptTemplates,
+		],
+	);
+
+	const reviewMergeTaskLoadingById = useMemo(() => {
+		const next: Record<string, boolean> = {};
+		for (const [taskId, loading] of Object.entries(taskGitActionLoadingByTaskId)) {
+			if (loading.commitSource === "review_agent") {
+				next[taskId] = true;
+			}
+		}
+		return next;
+	}, [taskGitActionLoadingByTaskId]);
+
 	const resetGitActionState = useCallback(() => {
 		setRunningGitAction(null);
 		setTaskGitActionLoadingByTaskId({});
@@ -549,6 +664,8 @@ export function useGitActions({
 		handleAgentCommitTask,
 		handleAgentOpenPrTask,
 		runAutoReviewGitAction,
+		runReviewMergeAction,
+		reviewMergeTaskLoadingById,
 		resetGitActionState,
 	};
 }

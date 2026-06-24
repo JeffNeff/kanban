@@ -17,6 +17,7 @@ interface RuntimeGlobalConfigFileShape {
 	readyForReviewNotificationsEnabled?: boolean;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
+	reviewMergePromptTemplate?: string;
 	jarvisEnabled?: boolean;
 	jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel?: string;
@@ -40,8 +41,10 @@ export interface RuntimeConfigState {
 	shortcuts: RuntimeProjectShortcut[];
 	commitPromptTemplate: string;
 	openPrPromptTemplate: string;
+	reviewMergePromptTemplate: string;
 	commitPromptTemplateDefault: string;
 	openPrPromptTemplateDefault: string;
+	reviewMergePromptTemplateDefault: string;
 	jarvisEnabled: boolean;
 	jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel: string;
@@ -59,6 +62,7 @@ export interface RuntimeConfigUpdateInput {
 	shortcuts?: RuntimeProjectShortcut[];
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
+	reviewMergePromptTemplate?: string;
 	jarvisEnabled?: boolean;
 	jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel?: string;
@@ -132,6 +136,44 @@ Steps:
    - Base branch
    - Head branch
    - Any follow-up needed`;
+const DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE = `You are the global review/merge agent. Review the completed task {{task_id}} and decide whether to merge it onto {{base_ref}}.
+
+Inspect the task's diff against {{base_ref}} (e.g. \`git diff {{base_ref}}...HEAD\` in the task worktree). Judge it the way a careful human reviewer would.
+
+MAJOR contention means anything a careful human would block on:
+- breaks the build or obvious tests
+- security issues or committed secrets
+- deletes or rewrites unrelated code
+- contradicts the task's stated intent
+- leftover debug/TODO scaffolding
+- risky architecture that needs a human decision
+
+Style nits and subjective preferences are NOT major contention — do not block on them.
+
+If there is NO major contention, merge it under these git-safety rules:
+- Do not run destructive commands: git reset --hard, git clean -fdx, git worktree remove, rm/mv on repository paths.
+- Do not edit files outside git workflows unless required for conflict resolution.
+- Preserve any pre-existing user uncommitted changes in the base worktree.
+Steps:
+1. In the task worktree, stage and commit any pending task changes.
+2. Find where {{base_ref}} is checked out (git worktree list --porcelain); if not checked out anywhere, check it out in the current worktree as path P.
+3. In P, verify the current branch is {{base_ref}}.
+4. If P has uncommitted changes, stash them: git -C P stash push -u -m "kanban-pre-cherry-pick".
+5. Cherry-pick the task commit into P. If .git/index.lock blocks it, wait for any active git process; if the lock is stale, remove it and retry.
+6. If step 4 stashed, restore it: git -C P stash pop <stash-ref>.
+7. After a clean merge, emit EXACTLY ONE fenced block and nothing else after it:
+\`\`\`kanban:review-merged
+{"taskId":"{{task_id}}","mergedCommit":"<final commit hash on {{base_ref}}>"}
+\`\`\`
+
+If there IS major contention, do NOT touch {{base_ref}} (no commit, no cherry-pick). Emit EXACTLY ONE fenced block:
+\`\`\`kanban:review-escalation
+{"taskId":"{{task_id}}","severity":"blocker"|"concern","summary":"<one spoken sentence>","points":[{"file":"<path or omit>","detail":"<what and why>"}],"suggestedAction":"user_review"|"rework"|"needs_decision"}
+\`\`\`
+
+If the cherry-pick hits a conflict you cannot resolve safely, abort it, leave {{base_ref}} untouched, and emit a blocker escalation instead.
+
+Emit exactly one block (merged OR escalation) per review.`;
 
 export function pickBestInstalledAgentIdFromDetected(detectedCommands: readonly string[]): RuntimeAgentId | null {
 	const detected = new Set(detectedCommands);
@@ -333,8 +375,13 @@ function toRuntimeConfigState({
 			globalConfig?.openPrPromptTemplate,
 			DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
 		),
+		reviewMergePromptTemplate: normalizePromptTemplate(
+			globalConfig?.reviewMergePromptTemplate,
+			DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE,
+		),
 		commitPromptTemplateDefault: DEFAULT_COMMIT_PROMPT_TEMPLATE,
 		openPrPromptTemplateDefault: DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
+		reviewMergePromptTemplateDefault: DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE,
 		jarvisEnabled: normalizeBoolean(globalConfig?.jarvisEnabled, DEFAULT_JARVIS_ENABLED),
 		jarvisRealtimeProvider: normalizeJarvisProvider(globalConfig?.jarvisRealtimeProvider),
 		jarvisRealtimeModel: normalizeJarvisText(globalConfig?.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL),
@@ -366,6 +413,7 @@ async function writeRuntimeGlobalConfigFile(
 		readyForReviewNotificationsEnabled?: boolean;
 		commitPromptTemplate?: string;
 		openPrPromptTemplate?: string;
+		reviewMergePromptTemplate?: string;
 		jarvisEnabled?: boolean;
 		jarvisRealtimeProvider?: RuntimeJarvisRealtimeProvider;
 		jarvisRealtimeModel?: string;
@@ -401,6 +449,10 @@ async function writeRuntimeGlobalConfigFile(
 		config.openPrPromptTemplate === undefined
 			? DEFAULT_OPEN_PR_PROMPT_TEMPLATE
 			: normalizePromptTemplate(config.openPrPromptTemplate, DEFAULT_OPEN_PR_PROMPT_TEMPLATE);
+	const reviewMergePromptTemplate =
+		config.reviewMergePromptTemplate === undefined
+			? DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE
+			: normalizePromptTemplate(config.reviewMergePromptTemplate, DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE);
 	const jarvisEnabled =
 		config.jarvisEnabled === undefined
 			? DEFAULT_JARVIS_ENABLED
@@ -462,6 +514,12 @@ async function writeRuntimeGlobalConfigFile(
 	}
 	if (hasOwnKey(existing, "openPrPromptTemplate") || openPrPromptTemplate !== DEFAULT_OPEN_PR_PROMPT_TEMPLATE) {
 		payload.openPrPromptTemplate = openPrPromptTemplate;
+	}
+	if (
+		hasOwnKey(existing, "reviewMergePromptTemplate") ||
+		reviewMergePromptTemplate !== DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE
+	) {
+		payload.reviewMergePromptTemplate = reviewMergePromptTemplate;
 	}
 	if (hasOwnKey(existing, "jarvisEnabled") || jarvisEnabled !== DEFAULT_JARVIS_ENABLED) {
 		payload.jarvisEnabled = jarvisEnabled;
@@ -569,6 +627,7 @@ function createRuntimeConfigStateFromValues(input: {
 	shortcuts: RuntimeProjectShortcut[];
 	commitPromptTemplate: string;
 	openPrPromptTemplate: string;
+	reviewMergePromptTemplate: string;
 	jarvisEnabled: boolean;
 	jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
 	jarvisRealtimeModel: string;
@@ -593,8 +652,13 @@ function createRuntimeConfigStateFromValues(input: {
 		shortcuts: normalizeShortcuts(input.shortcuts),
 		commitPromptTemplate: normalizePromptTemplate(input.commitPromptTemplate, DEFAULT_COMMIT_PROMPT_TEMPLATE),
 		openPrPromptTemplate: normalizePromptTemplate(input.openPrPromptTemplate, DEFAULT_OPEN_PR_PROMPT_TEMPLATE),
+		reviewMergePromptTemplate: normalizePromptTemplate(
+			input.reviewMergePromptTemplate,
+			DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE,
+		),
 		commitPromptTemplateDefault: DEFAULT_COMMIT_PROMPT_TEMPLATE,
 		openPrPromptTemplateDefault: DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
+		reviewMergePromptTemplateDefault: DEFAULT_REVIEW_MERGE_PROMPT_TEMPLATE,
 		jarvisEnabled: normalizeBoolean(input.jarvisEnabled, DEFAULT_JARVIS_ENABLED),
 		jarvisRealtimeProvider: normalizeJarvisProvider(input.jarvisRealtimeProvider),
 		jarvisRealtimeModel: normalizeJarvisText(input.jarvisRealtimeModel, DEFAULT_JARVIS_REALTIME_MODEL),
@@ -619,6 +683,7 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		shortcuts: [],
 		commitPromptTemplate: current.commitPromptTemplate,
 		openPrPromptTemplate: current.openPrPromptTemplate,
+		reviewMergePromptTemplate: current.reviewMergePromptTemplate,
 		jarvisEnabled: current.jarvisEnabled,
 		jarvisRealtimeProvider: current.jarvisRealtimeProvider,
 		jarvisRealtimeModel: current.jarvisRealtimeModel,
@@ -661,6 +726,7 @@ export async function saveRuntimeConfig(
 		shortcuts: RuntimeProjectShortcut[];
 		commitPromptTemplate: string;
 		openPrPromptTemplate: string;
+		reviewMergePromptTemplate: string;
 		jarvisEnabled: boolean;
 		jarvisRealtimeProvider: RuntimeJarvisRealtimeProvider;
 		jarvisRealtimeModel: string;
@@ -679,6 +745,7 @@ export async function saveRuntimeConfig(
 			readyForReviewNotificationsEnabled: config.readyForReviewNotificationsEnabled,
 			commitPromptTemplate: config.commitPromptTemplate,
 			openPrPromptTemplate: config.openPrPromptTemplate,
+			reviewMergePromptTemplate: config.reviewMergePromptTemplate,
 			jarvisEnabled: config.jarvisEnabled,
 			jarvisRealtimeProvider: config.jarvisRealtimeProvider,
 			jarvisRealtimeModel: config.jarvisRealtimeModel,
@@ -698,6 +765,7 @@ export async function saveRuntimeConfig(
 			shortcuts: config.shortcuts,
 			commitPromptTemplate: config.commitPromptTemplate,
 			openPrPromptTemplate: config.openPrPromptTemplate,
+			reviewMergePromptTemplate: config.reviewMergePromptTemplate,
 			jarvisEnabled: config.jarvisEnabled,
 			jarvisRealtimeProvider: config.jarvisRealtimeProvider,
 			jarvisRealtimeModel: config.jarvisRealtimeModel,
@@ -726,6 +794,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			shortcuts: projectConfigPath ? (updates.shortcuts ?? current.shortcuts) : current.shortcuts,
 			commitPromptTemplate: updates.commitPromptTemplate ?? current.commitPromptTemplate,
 			openPrPromptTemplate: updates.openPrPromptTemplate ?? current.openPrPromptTemplate,
+			reviewMergePromptTemplate: updates.reviewMergePromptTemplate ?? current.reviewMergePromptTemplate,
 			jarvisEnabled: updates.jarvisEnabled ?? current.jarvisEnabled,
 			jarvisRealtimeProvider: updates.jarvisRealtimeProvider ?? current.jarvisRealtimeProvider,
 			jarvisRealtimeModel: updates.jarvisRealtimeModel ?? current.jarvisRealtimeModel,
@@ -742,6 +811,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.readyForReviewNotificationsEnabled !== current.readyForReviewNotificationsEnabled ||
 			nextConfig.commitPromptTemplate !== current.commitPromptTemplate ||
 			nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate ||
+			nextConfig.reviewMergePromptTemplate !== current.reviewMergePromptTemplate ||
 			nextConfig.jarvisEnabled !== current.jarvisEnabled ||
 			nextConfig.jarvisRealtimeProvider !== current.jarvisRealtimeProvider ||
 			nextConfig.jarvisRealtimeModel !== current.jarvisRealtimeModel ||
@@ -762,6 +832,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			readyForReviewNotificationsEnabled: nextConfig.readyForReviewNotificationsEnabled,
 			commitPromptTemplate: nextConfig.commitPromptTemplate,
 			openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+			reviewMergePromptTemplate: nextConfig.reviewMergePromptTemplate,
 			jarvisEnabled: nextConfig.jarvisEnabled,
 			jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 			jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
@@ -783,6 +854,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			shortcuts: nextConfig.shortcuts,
 			commitPromptTemplate: nextConfig.commitPromptTemplate,
 			openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+			reviewMergePromptTemplate: nextConfig.reviewMergePromptTemplate,
 			jarvisEnabled: nextConfig.jarvisEnabled,
 			jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 			jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
@@ -819,6 +891,7 @@ export async function updateGlobalRuntimeConfig(
 				shortcuts: current.shortcuts,
 				commitPromptTemplate: updates.commitPromptTemplate ?? current.commitPromptTemplate,
 				openPrPromptTemplate: updates.openPrPromptTemplate ?? current.openPrPromptTemplate,
+				reviewMergePromptTemplate: updates.reviewMergePromptTemplate ?? current.reviewMergePromptTemplate,
 				jarvisEnabled: updates.jarvisEnabled ?? current.jarvisEnabled,
 				jarvisRealtimeProvider: updates.jarvisRealtimeProvider ?? current.jarvisRealtimeProvider,
 				jarvisRealtimeModel: updates.jarvisRealtimeModel ?? current.jarvisRealtimeModel,
@@ -836,6 +909,7 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.readyForReviewNotificationsEnabled !== current.readyForReviewNotificationsEnabled ||
 				nextConfig.commitPromptTemplate !== current.commitPromptTemplate ||
 				nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate ||
+				nextConfig.reviewMergePromptTemplate !== current.reviewMergePromptTemplate ||
 				nextConfig.jarvisEnabled !== current.jarvisEnabled ||
 				nextConfig.jarvisRealtimeProvider !== current.jarvisRealtimeProvider ||
 				nextConfig.jarvisRealtimeModel !== current.jarvisRealtimeModel ||
@@ -855,6 +929,7 @@ export async function updateGlobalRuntimeConfig(
 				readyForReviewNotificationsEnabled: nextConfig.readyForReviewNotificationsEnabled,
 				commitPromptTemplate: nextConfig.commitPromptTemplate,
 				openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+				reviewMergePromptTemplate: nextConfig.reviewMergePromptTemplate,
 				jarvisEnabled: nextConfig.jarvisEnabled,
 				jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 				jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,
@@ -874,6 +949,7 @@ export async function updateGlobalRuntimeConfig(
 				shortcuts: nextConfig.shortcuts,
 				commitPromptTemplate: nextConfig.commitPromptTemplate,
 				openPrPromptTemplate: nextConfig.openPrPromptTemplate,
+				reviewMergePromptTemplate: nextConfig.reviewMergePromptTemplate,
 				jarvisEnabled: nextConfig.jarvisEnabled,
 				jarvisRealtimeProvider: nextConfig.jarvisRealtimeProvider,
 				jarvisRealtimeModel: nextConfig.jarvisRealtimeModel,

@@ -11,6 +11,8 @@ import type {
 	RuntimeStateStreamMcpAuthUpdatedMessage,
 	RuntimeStateStreamMessage,
 	RuntimeStateStreamProjectsMessage,
+	RuntimeStateStreamReviewEscalationMessage,
+	RuntimeStateStreamReviewMergedMessage,
 	RuntimeStateStreamSnapshotMessage,
 	RuntimeStateStreamTaskChatClearedMessage,
 	RuntimeStateStreamTaskChatMessage,
@@ -22,6 +24,9 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
+import { parseHomeAgentSessionId } from "../core/home-agent-session";
+import { parseReviewSignalFromText } from "../core/review-escalation-signal";
+import { REVIEW_MERGE_THREAD_ID } from "../core/task-board-mutations";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { createWorkspaceMetadataMonitor } from "./workspace-metadata-monitor";
 import type { ResolvedWorkspaceStreamTarget, WorkspaceRegistry } from "./workspace-registry";
@@ -88,6 +93,14 @@ export interface RuntimeStateHub {
 	broadcastClineMcpAuthStatusesUpdated: (statuses: RuntimeClineMcpServerAuthStatus[]) => void;
 	bumpClineSessionContextVersion: () => void;
 	broadcastTaskReadyForReview: (workspaceId: string, taskId: string) => void;
+	broadcastReviewEscalation: (
+		workspaceId: string,
+		escalation: RuntimeStateStreamReviewEscalationMessage["escalation"],
+	) => void;
+	broadcastReviewMerged: (
+		workspaceId: string,
+		input: { taskId: string; threadId: string; mergedCommit: string },
+	) => void;
 	close: () => Promise<void>;
 }
 
@@ -539,6 +552,84 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		}
 	};
 
+	const broadcastReviewEscalation = (
+		workspaceId: string,
+		escalation: RuntimeStateStreamReviewEscalationMessage["escalation"],
+	) => {
+		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
+		if (!runtimeClients || runtimeClients.size === 0) {
+			return;
+		}
+		const payload: RuntimeStateStreamReviewEscalationMessage = {
+			type: "review_escalation",
+			workspaceId,
+			escalation,
+		};
+		const serializedPayload = JSON.stringify(payload);
+		for (const client of runtimeClients) {
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
+		}
+	};
+
+	const broadcastReviewMerged = (
+		workspaceId: string,
+		input: { taskId: string; threadId: string; mergedCommit: string },
+	) => {
+		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
+		if (!runtimeClients || runtimeClients.size === 0) {
+			return;
+		}
+		const payload: RuntimeStateStreamReviewMergedMessage = {
+			type: "review_merged",
+			workspaceId,
+			taskId: input.taskId,
+			threadId: input.threadId,
+			mergedCommit: input.mergedCommit,
+			mergedAt: Date.now(),
+		};
+		const serializedPayload = JSON.stringify(payload);
+		for (const client of runtimeClients) {
+			sendRuntimeStateMessage(client, payload, { serializedPayload });
+		}
+	};
+
+	// Parse the review/merge agent's settled assistant messages for the fenced
+	// sentinel block and fan out the merge/escalation event. Deduped by message id
+	// so a streamed message that completes mid-flight broadcasts at most once.
+	const broadcastedReviewSignalMessageIds = new Set<string>();
+	const observeReviewMergeMessage = (workspaceId: string, taskId: string, message: ClineTaskMessage) => {
+		if (message.role !== "assistant") {
+			return;
+		}
+		const parsedSession = parseHomeAgentSessionId(taskId);
+		if (parsedSession?.threadId !== REVIEW_MERGE_THREAD_ID) {
+			return;
+		}
+		const signal = parseReviewSignalFromText(message.content);
+		if (!signal) {
+			return;
+		}
+		const dedupeKey = `${workspaceId}:${message.id}`;
+		if (broadcastedReviewSignalMessageIds.has(dedupeKey)) {
+			return;
+		}
+		broadcastedReviewSignalMessageIds.add(dedupeKey);
+		if (signal.kind === "merged") {
+			broadcastReviewMerged(workspaceId, {
+				taskId: signal.signal.taskId,
+				threadId: REVIEW_MERGE_THREAD_ID,
+				mergedCommit: signal.signal.mergedCommit,
+			});
+			return;
+		}
+		broadcastReviewEscalation(workspaceId, {
+			...signal.record,
+			threadId: REVIEW_MERGE_THREAD_ID,
+			workspaceId,
+			raisedAt: Date.now(),
+		});
+	};
+
 	runtimeStateWebSocketServer.on("connection", async (client: WebSocket, context: unknown) => {
 		client.on("close", () => {
 			cleanupRuntimeStateClient(client);
@@ -737,6 +828,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			clineSummaryUnsubscribeByWorkspaceId.set(workspaceId, unsubscribe);
 			const unsubscribeMessage = service.onMessage((taskId, message) => {
 				broadcastTaskChatMessage(workspaceId, taskId, message);
+				observeReviewMergeMessage(workspaceId, taskId, message);
 			});
 			clineMessageUnsubscribeByWorkspaceId.set(workspaceId, unsubscribeMessage);
 		},
@@ -753,6 +845,8 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		broadcastClineMcpAuthStatusesUpdated,
 		bumpClineSessionContextVersion,
 		broadcastTaskReadyForReview,
+		broadcastReviewEscalation,
+		broadcastReviewMerged,
 		close: async () => {
 			stopHeartbeat();
 			for (const timer of taskSessionBroadcastTimersByWorkspaceId.values()) {

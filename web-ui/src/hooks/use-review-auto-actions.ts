@@ -30,6 +30,12 @@ interface UseReviewAutoActionsOptions {
 		fromColumnId: BoardColumnId,
 		options?: RequestMoveTaskToTrashOptions,
 	) => Promise<void>;
+	// When enabled, auto-review fires the global review/merge agent (which decides
+	// to merge or escalate) instead of the per-task commit/PR git action.
+	reviewMergeEnabled?: boolean;
+	runReviewMergeAction?: (taskId: string) => Promise<boolean>;
+	// Tasks the review/merge agent has flagged; never auto-fire or auto-move these.
+	escalatedTaskIds?: ReadonlySet<string>;
 	resetKey?: string | null;
 }
 
@@ -38,10 +44,16 @@ export function useReviewAutoActions({
 	taskGitActionLoadingByTaskId,
 	runAutoReviewGitAction,
 	requestMoveTaskToTrash,
+	reviewMergeEnabled = false,
+	runReviewMergeAction,
+	escalatedTaskIds,
 	resetKey,
 }: UseReviewAutoActionsOptions): void {
 	const boardRef = useRef<BoardData>(board);
 	const runAutoReviewGitActionRef = useRef(runAutoReviewGitAction);
+	const runReviewMergeActionRef = useRef(runReviewMergeAction);
+	const reviewMergeEnabledRef = useRef(reviewMergeEnabled);
+	const escalatedTaskIdsRef = useRef<ReadonlySet<string>>(escalatedTaskIds ?? new Set<string>());
 	const requestMoveTaskToTrashRef = useRef(requestMoveTaskToTrash);
 	const awaitingCleanActionByTaskIdRef = useRef<Record<string, TaskGitAction>>({});
 	const timerByTaskIdRef = useRef<Record<string, number>>({});
@@ -56,6 +68,18 @@ export function useReviewAutoActions({
 	useEffect(() => {
 		runAutoReviewGitActionRef.current = runAutoReviewGitAction;
 	}, [runAutoReviewGitAction]);
+
+	useEffect(() => {
+		runReviewMergeActionRef.current = runReviewMergeAction;
+	}, [runReviewMergeAction]);
+
+	useEffect(() => {
+		reviewMergeEnabledRef.current = reviewMergeEnabled;
+	}, [reviewMergeEnabled]);
+
+	useEffect(() => {
+		escalatedTaskIdsRef.current = escalatedTaskIds ?? new Set<string>();
+	}, [escalatedTaskIds]);
 
 	useEffect(() => {
 		requestMoveTaskToTrashRef.current = requestMoveTaskToTrash;
@@ -153,6 +177,14 @@ export function useReviewAutoActions({
 					continue;
 				}
 
+				// The review/merge agent flagged this task; leave it in review for the
+				// user to decide. Never re-fire the agent or auto-move it to done.
+				if (escalatedTaskIdsRef.current.has(reviewTask.id)) {
+					delete awaitingCleanActionByTaskIdRef.current[reviewTask.id];
+					clearAutoReviewTimer(reviewTask.id);
+					continue;
+				}
+
 				const autoReviewMode = resolveTaskAutoReviewMode(reviewTask.autoReviewMode);
 				const loadingState = taskGitActionLoadingByTaskId[reviewTask.id];
 				const isGitActionInFlight =
@@ -220,7 +252,14 @@ export function useReviewAutoActions({
 						return;
 					}
 					awaitingCleanActionByTaskIdRef.current[reviewTask.id] = latestMode;
-					void runAutoReviewGitActionRef.current(reviewTask.id, latestMode).then((triggered) => {
+					// Route to the global review/merge agent when enabled; otherwise run
+					// the per-task commit/PR git action (the unchanged fallback).
+					const reviewMergeAction = runReviewMergeActionRef.current;
+					const firePromise =
+						reviewMergeEnabledRef.current && reviewMergeAction
+							? reviewMergeAction(reviewTask.id)
+							: runAutoReviewGitActionRef.current(reviewTask.id, latestMode);
+					void firePromise.then((triggered) => {
 						if (!triggered && awaitingCleanActionByTaskIdRef.current[reviewTask.id] === latestMode) {
 							delete awaitingCleanActionByTaskIdRef.current[reviewTask.id];
 						}

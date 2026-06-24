@@ -52,17 +52,29 @@ function HookHarness({
 	board,
 	runAutoReviewGitAction,
 	requestMoveTaskToTrash,
+	reviewMergeEnabled,
+	runReviewMergeAction,
+	escalatedTaskIds,
+	changedFiles = 3,
 }: {
 	board: BoardData;
 	runAutoReviewGitAction: (taskId: string, action: TaskGitAction) => Promise<boolean>;
 	requestMoveTaskToTrash: (taskId: string, fromColumnId: BoardColumnId) => Promise<void>;
+	reviewMergeEnabled?: boolean;
+	runReviewMergeAction?: (taskId: string) => Promise<boolean>;
+	escalatedTaskIds?: ReadonlySet<string>;
+	changedFiles?: number;
 }): null {
-	setTaskWorkspaceSnapshot(workspaceSnapshots["task-1"] ?? null);
+	const baseSnapshot = workspaceSnapshots["task-1"];
+	setTaskWorkspaceSnapshot(baseSnapshot ? { ...baseSnapshot, changedFiles } : null);
 	useReviewAutoActions({
 		board,
 		taskGitActionLoadingByTaskId: {},
 		runAutoReviewGitAction,
 		requestMoveTaskToTrash,
+		reviewMergeEnabled,
+		runReviewMergeAction,
+		escalatedTaskIds,
 	});
 	return null;
 }
@@ -127,5 +139,93 @@ describe("useReviewAutoActions", () => {
 
 		expect(runAutoReviewGitAction).not.toHaveBeenCalled();
 		expect(requestMoveTaskToTrash).not.toHaveBeenCalled();
+	});
+
+	it("routes to the review/merge agent when reviewMergeEnabled is set", async () => {
+		const runAutoReviewGitAction = vi.fn(async () => true);
+		const runReviewMergeAction = vi.fn(async () => true);
+		const requestMoveTaskToTrash = vi.fn(async () => {});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(true)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					reviewMergeEnabled
+					runReviewMergeAction={runReviewMergeAction}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+
+		expect(runReviewMergeAction).toHaveBeenCalledWith("task-1");
+		expect(runAutoReviewGitAction).not.toHaveBeenCalled();
+	});
+
+	it("does not fire or auto-move an escalated task", async () => {
+		const runAutoReviewGitAction = vi.fn(async () => true);
+		const runReviewMergeAction = vi.fn(async () => true);
+		const requestMoveTaskToTrash = vi.fn(async () => {});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(true)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					reviewMergeEnabled
+					runReviewMergeAction={runReviewMergeAction}
+					escalatedTaskIds={new Set(["task-1"])}
+					changedFiles={0}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+
+		expect(runReviewMergeAction).not.toHaveBeenCalled();
+		expect(runAutoReviewGitAction).not.toHaveBeenCalled();
+		expect(requestMoveTaskToTrash).not.toHaveBeenCalled();
+	});
+
+	it("still auto-commits then moves a clean task to done with the git-action fallback", async () => {
+		const runAutoReviewGitAction = vi.fn(async () => true);
+		const requestMoveTaskToTrash = vi.fn(async () => {});
+
+		// Working changes present -> arm + fire the commit git action.
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(true)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					changedFiles={3}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+		expect(runAutoReviewGitAction).toHaveBeenCalledWith("task-1", "commit");
+
+		// Once the commit lands (no changed files), the armed task moves to done.
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(true)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					changedFiles={0}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+		expect(requestMoveTaskToTrash).toHaveBeenCalledWith("task-1", "review", expect.anything());
 	});
 });

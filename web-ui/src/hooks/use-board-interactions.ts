@@ -71,6 +71,9 @@ interface UseBoardInteractionsInput {
 	readyForReviewNotificationsEnabled: boolean;
 	taskGitActionLoadingByTaskId: Record<string, TaskGitActionLoadingStateLike>;
 	runAutoReviewGitAction: (taskId: string, action: TaskGitAction) => Promise<boolean>;
+	runReviewMergeAction: (taskId: string) => Promise<boolean>;
+	reviewMergeEnabled: boolean;
+	escalatedTaskIds: ReadonlySet<string>;
 }
 
 export interface UseBoardInteractionsResult {
@@ -118,6 +121,9 @@ export function useBoardInteractions({
 	readyForReviewNotificationsEnabled,
 	taskGitActionLoadingByTaskId,
 	runAutoReviewGitAction,
+	runReviewMergeAction,
+	reviewMergeEnabled,
+	escalatedTaskIds,
 }: UseBoardInteractionsInput): UseBoardInteractionsResult {
 	const previousSessionsRef = useRef<Record<string, RuntimeTaskSessionSummary>>({});
 	const notificationPermissionPromptInFlightRef = useRef(false);
@@ -497,6 +503,9 @@ export function useBoardInteractions({
 		board,
 		taskGitActionLoadingByTaskId,
 		runAutoReviewGitAction,
+		runReviewMergeAction,
+		reviewMergeEnabled,
+		escalatedTaskIds,
 		requestMoveTaskToTrash: requestMoveTaskToTrashWithAnimation,
 		resetKey: currentProjectId,
 	});

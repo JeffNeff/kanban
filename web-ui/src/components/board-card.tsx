@@ -16,6 +16,7 @@ import { cn } from "@/components/ui/cn";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
+import { useIsTaskEscalated } from "@/stores/review-escalation-store";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
 import type { BoardCard as BoardCardModel, BoardColumnId } from "@/types";
 import { getTaskAutoReviewCancelButtonLabel } from "@/types";
@@ -461,7 +462,18 @@ export const BoardCard = React.memo(function BoardCard({
 	const isCreditLimit = isCardCreditLimitError(sessionSummary);
 	const healthIndicator = getCardHealthIndicator(sessionSummary);
 	const recoveryIndicator = getCardRecoveryIndicator(sessionSummary);
+	const isReviewEscalated = useIsTaskEscalated(card.id);
 	const renderStatusMarker = () => {
+		// A review/merge escalation is the most actionable state for a review card.
+		if (columnId === "review" && isReviewEscalated) {
+			return (
+				<Tooltip side="bottom" content="The review agent flagged this task; it won't merge until you decide.">
+					<span className="inline-flex items-center">
+						<AlertCircle size={12} className="text-status-red" />
+					</span>
+				</Tooltip>
+			);
+		}
 		if (isCreditLimit) {
 			return <AlertTriangle size={12} className="text-status-orange" />;
 		}

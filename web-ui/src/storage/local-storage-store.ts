@@ -12,6 +12,7 @@ export enum LocalStorageKey {
 	ProjectNavigationPanelWidth = "kb-sidebar-width",
 	ProjectNavigationPanelCollapsed = "kanban.project-navigation-panel-collapsed",
 	ActiveSidebarThreadId = "kanban.active-sidebar-thread-id",
+	ReviewMergeEnabled = "kanban.review-merge-enabled",
 	GitHistoryRefsPanelWidth = "kanban.git-history-refs-panel-width",
 	GitHistoryCommitsPanelWidth = "kanban.git-history-commits-panel-width",
 	GitDiffFileTreePanelRatio = "kanban.git-diff-file-tree-panel-ratio",

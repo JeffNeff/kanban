@@ -176,8 +176,10 @@ const savedClineOauthConfig = {
 	shortcuts: [],
 	commitPromptTemplate: "",
 	openPrPromptTemplate: "",
+	reviewMergePromptTemplate: "",
 	commitPromptTemplateDefault: "",
 	openPrPromptTemplateDefault: "",
+	reviewMergePromptTemplateDefault: "",
 	globalConfigPath: null,
 	projectConfigPath: null,
 	agents: [

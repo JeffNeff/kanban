@@ -173,6 +173,9 @@ function HookHarness({
 		readyForReviewNotificationsEnabled: false,
 		taskGitActionLoadingByTaskId: {},
 		runAutoReviewGitAction: NOOP_RUN_AUTO_REVIEW,
+		runReviewMergeAction: NOOP_RUN_AUTO_REVIEW,
+		reviewMergeEnabled: false,
+		escalatedTaskIds: new Set<string>(),
 	});
 
 	useEffect(() => {

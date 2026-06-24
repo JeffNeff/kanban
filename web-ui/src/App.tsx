@@ -2,7 +2,7 @@
 // Keep this file focused on wiring top-level hooks and surfaces together, and
 // push runtime-specific orchestration down into hooks and service modules.
 
-import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
+import { DEFAULT_SPRINT_THREAD_ID, REVIEW_MERGE_THREAD_ID } from "@runtime-task-state";
 import { FolderOpen } from "lucide-react";
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -69,6 +69,7 @@ import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
 import { createBoardThread, saveWorkspaceState } from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
 import { LocalStorageKey } from "@/storage/local-storage-store";
+import { reconcileReviewEscalations, useReviewEscalationByTaskId } from "@/stores/review-escalation-store";
 import {
 	getTaskWorkspaceInfo,
 	getTaskWorkspaceSnapshot,
@@ -97,6 +98,9 @@ export default function App(): ReactElement {
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 	const [settingsInitialSection, setSettingsInitialSection] = useState<RuntimeSettingsSection | null>(null);
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
+	const [reviewMergeEnabled] = useBooleanLocalStorageValue(LocalStorageKey.ReviewMergeEnabled, false);
+	const reviewEscalationByTaskId = useReviewEscalationByTaskId();
+	const escalatedTaskIds = useMemo(() => new Set(Object.keys(reviewEscalationByTaskId)), [reviewEscalationByTaskId]);
 	const [activeThreadId, setActiveThreadId] = useRawLocalStorageValue(
 		LocalStorageKey.ActiveSidebarThreadId,
 		DEFAULT_SPRINT_THREAD_ID,
@@ -398,6 +402,7 @@ export default function App(): ReactElement {
 		handleAgentCommitTask,
 		handleAgentOpenPrTask,
 		runAutoReviewGitAction,
+		runReviewMergeAction,
 		resetGitActionState,
 	} = useGitActions({
 		currentProjectId,
@@ -452,6 +457,11 @@ export default function App(): ReactElement {
 		() => (board.threads.some((thread) => thread.id === activeThreadId) ? activeThreadId : DEFAULT_SPRINT_THREAD_ID),
 		[board.threads, activeThreadId],
 	);
+	// Drop review escalations once their task is no longer awaiting review.
+	useEffect(() => {
+		const reviewTaskIds = board.columns.find((column) => column.id === "review")?.cards.map((card) => card.id) ?? [];
+		reconcileReviewEscalations(reviewTaskIds);
+	}, [board.columns]);
 	const handleCreateThread = useCallback(async () => {
 		if (!currentProjectId) {
 			return;
@@ -654,6 +664,9 @@ export default function App(): ReactElement {
 		readyForReviewNotificationsEnabled,
 		taskGitActionLoadingByTaskId,
 		runAutoReviewGitAction,
+		runReviewMergeAction,
+		reviewMergeEnabled,
+		escalatedTaskIds,
 	});
 
 	const {
@@ -900,6 +913,7 @@ export default function App(): ReactElement {
 							void handleCreateThread();
 						}}
 						isCreatingThread={isCreatingThread}
+						threadEscalationCounts={{ [REVIEW_MERGE_THREAD_ID]: escalatedTaskIds.size }}
 						featurebaseFeedbackState={featurebaseFeedbackState}
 						onSelectProject={(projectId) => {
 							void handleSelectProject(projectId);

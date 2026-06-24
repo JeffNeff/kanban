@@ -624,6 +624,63 @@ export const runtimeStateStreamTaskChatMessageSchema = z.object({
 });
 export type RuntimeStateStreamTaskChatMessage = z.infer<typeof runtimeStateStreamTaskChatMessageSchema>;
 
+// Global review/merge agent signals. The agent emits a single fenced
+// `kanban:review-merged` or `kanban:review-escalation` JSON block per review;
+// the runtime parses it and broadcasts the enriched event below.
+export const runtimeReviewSeveritySchema = z.enum(["blocker", "concern"]);
+export type RuntimeReviewSeverity = z.infer<typeof runtimeReviewSeveritySchema>;
+
+export const runtimeReviewSuggestedActionSchema = z.enum(["user_review", "rework", "needs_decision"]);
+export type RuntimeReviewSuggestedAction = z.infer<typeof runtimeReviewSuggestedActionSchema>;
+
+export const runtimeReviewEscalationPointSchema = z.object({
+	file: z.string().optional(),
+	detail: z.string(),
+});
+export type RuntimeReviewEscalationPoint = z.infer<typeof runtimeReviewEscalationPointSchema>;
+
+// Agent-emitted escalation payload (the JSON inside the fenced block).
+export const runtimeReviewEscalationSignalSchema = z.object({
+	taskId: z.string(),
+	severity: runtimeReviewSeveritySchema,
+	summary: z.string(),
+	points: z.array(runtimeReviewEscalationPointSchema).default([]),
+	suggestedAction: runtimeReviewSuggestedActionSchema,
+});
+export type RuntimeReviewEscalationSignal = z.infer<typeof runtimeReviewEscalationSignalSchema>;
+
+// Agent-emitted merge confirmation payload.
+export const runtimeReviewMergedSignalSchema = z.object({
+	taskId: z.string(),
+	mergedCommit: z.string(),
+});
+export type RuntimeReviewMergedSignal = z.infer<typeof runtimeReviewMergedSignalSchema>;
+
+// Broadcast escalation: the agent signal plus runtime-resolved context.
+export const runtimeReviewEscalationSchema = runtimeReviewEscalationSignalSchema.extend({
+	threadId: z.string(),
+	workspaceId: z.string(),
+	raisedAt: z.number(),
+});
+export type RuntimeReviewEscalation = z.infer<typeof runtimeReviewEscalationSchema>;
+
+export const runtimeStateStreamReviewEscalationMessageSchema = z.object({
+	type: z.literal("review_escalation"),
+	workspaceId: z.string(),
+	escalation: runtimeReviewEscalationSchema,
+});
+export type RuntimeStateStreamReviewEscalationMessage = z.infer<typeof runtimeStateStreamReviewEscalationMessageSchema>;
+
+export const runtimeStateStreamReviewMergedMessageSchema = z.object({
+	type: z.literal("review_merged"),
+	workspaceId: z.string(),
+	taskId: z.string(),
+	threadId: z.string(),
+	mergedCommit: z.string(),
+	mergedAt: z.number(),
+});
+export type RuntimeStateStreamReviewMergedMessage = z.infer<typeof runtimeStateStreamReviewMergedMessageSchema>;
+
 export const runtimeStateStreamTaskChatClearedMessageSchema = z.object({
 	type: z.literal("task_chat_cleared"),
 	workspaceId: z.string(),
@@ -658,6 +715,8 @@ export const runtimeStateStreamMessageSchema = z.discriminatedUnion("type", [
 	runtimeStateStreamProjectsMessageSchema,
 	runtimeStateStreamWorkspaceMetadataMessageSchema,
 	runtimeStateStreamTaskReadyForReviewMessageSchema,
+	runtimeStateStreamReviewEscalationMessageSchema,
+	runtimeStateStreamReviewMergedMessageSchema,
 	runtimeStateStreamTaskChatMessageSchema,
 	runtimeStateStreamTaskChatClearedMessageSchema,
 	runtimeStateStreamMcpAuthUpdatedMessageSchema,
@@ -1153,8 +1212,10 @@ export const runtimeConfigResponseSchema = z.object({
 	clineProviderSettings: runtimeClineProviderSettingsSchema,
 	commitPromptTemplate: z.string(),
 	openPrPromptTemplate: z.string(),
+	reviewMergePromptTemplate: z.string(),
 	commitPromptTemplateDefault: z.string(),
 	openPrPromptTemplateDefault: z.string(),
+	reviewMergePromptTemplateDefault: z.string(),
 	// Jarvis voice mode (non-secret settings). The realtime credential itself is
 	// never part of this response; only `jarvisCredentialConfigured` reflects
 	// whether the active provider's credential is available server-side.
@@ -1179,6 +1240,7 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	commitPromptTemplate: z.string().optional(),
 	openPrPromptTemplate: z.string().optional(),
+	reviewMergePromptTemplate: z.string().optional(),
 	jarvisEnabled: z.boolean().optional(),
 	jarvisRealtimeProvider: runtimeJarvisRealtimeProviderSchema.optional(),
 	jarvisRealtimeModel: z.string().optional(),

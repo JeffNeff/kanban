@@ -161,6 +161,39 @@ describe.sequential("runtime-config auto agent selection", () => {
 		}
 	});
 
+	it("round-trips a custom review/merge prompt template", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-review-merge-");
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				const initial = await loadRuntimeConfig(tempHome);
+				expect(initial.reviewMergePromptTemplate).toBe(initial.reviewMergePromptTemplateDefault);
+				expect(initial.reviewMergePromptTemplate).toContain("review/merge agent");
+
+				const updated = await updateRuntimeConfig(tempHome, {
+					reviewMergePromptTemplate: "Custom review/merge instructions for {{task_id}} onto {{base_ref}}.",
+				});
+				expect(updated.reviewMergePromptTemplate).toBe(
+					"Custom review/merge instructions for {{task_id}} onto {{base_ref}}.",
+				);
+
+				const globalPayload = JSON.parse(
+					readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8"),
+				) as { reviewMergePromptTemplate?: string };
+				expect(globalPayload.reviewMergePromptTemplate).toBe(
+					"Custom review/merge instructions for {{task_id}} onto {{base_ref}}.",
+				);
+
+				const reloaded = await loadRuntimeConfig(tempHome);
+				expect(reloaded.reviewMergePromptTemplate).toBe(
+					"Custom review/merge instructions for {{task_id}} onto {{base_ref}}.",
+				);
+			});
+		} finally {
+			cleanupHome();
+		}
+	});
+
 	it("treats the home directory as global-only config scope", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-home-scope-");
 
@@ -294,6 +327,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					reviewMergePromptTemplate: current.reviewMergePromptTemplateDefault,
 					jarvisEnabled: false,
 					jarvisRealtimeProvider: "gemini-live",
 					jarvisRealtimeModel: "",
@@ -346,6 +380,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					reviewMergePromptTemplate: current.reviewMergePromptTemplateDefault,
 					jarvisEnabled: false,
 					jarvisRealtimeProvider: "gemini-live",
 					jarvisRealtimeModel: "",
@@ -380,6 +415,7 @@ describe.sequential("runtime-config auto agent selection", () => {
 					shortcuts: [{ label: "Ship", command: "npm run ship", icon: "rocket" }],
 					commitPromptTemplate: current.commitPromptTemplateDefault,
 					openPrPromptTemplate: current.openPrPromptTemplateDefault,
+					reviewMergePromptTemplate: current.reviewMergePromptTemplateDefault,
 					jarvisEnabled: false,
 					jarvisRealtimeProvider: "gemini-live",
 					jarvisRealtimeModel: "",

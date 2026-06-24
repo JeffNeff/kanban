@@ -13,6 +13,7 @@ import type {
 	RuntimeWorkspaceMetadata,
 	RuntimeWorkspaceStateResponse,
 } from "@/runtime/types";
+import { applyReviewEscalation, clearReviewEscalation } from "@/stores/review-escalation-store";
 import { applyTaskChatMessage, clearTaskChatMessages, resetTaskChatStore } from "@/stores/task-chat-store";
 
 const STREAM_RECONNECT_BASE_DELAY_MS = 500;
@@ -416,6 +417,20 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 							type: "task_ready_for_review",
 							payload,
 						});
+						return;
+					}
+					if (payload.type === "review_escalation") {
+						if (payload.workspaceId !== activeWorkspaceId) {
+							return;
+						}
+						applyReviewEscalation(payload.escalation);
+						return;
+					}
+					if (payload.type === "review_merged") {
+						if (payload.workspaceId !== activeWorkspaceId) {
+							return;
+						}
+						clearReviewEscalation(payload.taskId);
 						return;
 					}
 					if (payload.type === "mcp_auth_updated") {

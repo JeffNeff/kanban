@@ -2,19 +2,22 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { WebSocket } from "ws";
-
 import type { ClineTaskMessage } from "../../../src/cline-sdk/cline-session-state";
+import type { ClineTaskSessionService } from "../../../src/cline-sdk/cline-task-session-service";
 import type {
 	RuntimeProjectSummary,
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
 } from "../../../src/core/api-contract";
+import { createHomeAgentSessionId } from "../../../src/core/home-agent-session";
+import { REVIEW_MERGE_THREAD_ID } from "../../../src/core/task-board-mutations";
 import { createRuntimeStateHub, type RuntimeStateHub } from "../../../src/server/runtime-state-hub";
 import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
 
 const WORKSPACE_ID = "workspace-1";
 const WORKSPACE_PATH = "/tmp/kanban-runtime-state-hub-test-does-not-exist";
 const TASK_ID = "task-1";
+const REVIEW_MERGE_SESSION_ID = createHomeAgentSessionId(WORKSPACE_ID, REVIEW_MERGE_THREAD_ID, "cline");
 const CHAT_FLUSH_WAIT_MS = 400;
 // Short debounce windows so coalesced broadcasts settle quickly under test; the
 // task-session flush itself still runs on the fixed 150ms batch interval.
@@ -61,6 +64,33 @@ function createControllableTerminalManager(): {
 	return {
 		manager,
 		emit: (summary) => listener?.(summary),
+	};
+}
+
+// A native Cline session service stand-in that lets a test drive assistant
+// message emissions through the hub's onMessage subscription.
+function createControllableClineService(): {
+	service: ClineTaskSessionService;
+	emitMessage: (taskId: string, message: ClineTaskMessage) => void;
+} {
+	let messageListener: ((taskId: string, message: ClineTaskMessage) => void) | null = null;
+	const service = {
+		onSummary() {
+			return () => {};
+		},
+		onMessage(next: (taskId: string, message: ClineTaskMessage) => void) {
+			messageListener = next;
+			return () => {
+				messageListener = null;
+			};
+		},
+		listSummaries() {
+			return [];
+		},
+	} as unknown as ClineTaskSessionService;
+	return {
+		service,
+		emitMessage: (taskId, message) => messageListener?.(taskId, message),
 	};
 }
 
@@ -234,6 +264,69 @@ describe("createRuntimeStateHub", () => {
 		expect(chatFrames).toHaveLength(1);
 		expect(chatFrames[0]?.taskId).toBe("task-2");
 		expect(client.framesOfType("task_chat_cleared")).toHaveLength(1);
+	});
+
+	it("broadcasts a review_merged event from the review/merge agent's settled message", async () => {
+		const client = await connectClient();
+		const { service, emitMessage } = createControllableClineService();
+		hub.trackClineTaskSessionService(WORKSPACE_ID, WORKSPACE_PATH, service);
+
+		emitMessage(
+			REVIEW_MERGE_SESSION_ID,
+			createChatMessage(
+				"rm-1",
+				'Merged.\n```kanban:review-merged\n{"taskId":"task-9","mergedCommit":"deadbeef"}\n```',
+			),
+		);
+
+		await waitFor(() => client.framesOfType("review_merged").length >= 1);
+		const frame = client.framesOfType("review_merged")[0];
+		expect(frame?.taskId).toBe("task-9");
+		expect(frame?.mergedCommit).toBe("deadbeef");
+		expect(frame?.threadId).toBe(REVIEW_MERGE_THREAD_ID);
+	});
+
+	it("broadcasts a review_escalation event and dedupes repeats of the same message", async () => {
+		const client = await connectClient();
+		const { service, emitMessage } = createControllableClineService();
+		hub.trackClineTaskSessionService(WORKSPACE_ID, WORKSPACE_PATH, service);
+
+		const escalationMessage = createChatMessage(
+			"rm-esc",
+			`Blocking.\n\`\`\`kanban:review-escalation\n${JSON.stringify({
+				taskId: "task-7",
+				severity: "blocker",
+				summary: "Breaks the build.",
+				points: [{ file: "src/x.ts", detail: "syntax error" }],
+				suggestedAction: "rework",
+			})}\n\`\`\``,
+		);
+		emitMessage(REVIEW_MERGE_SESSION_ID, escalationMessage);
+		// Re-emitting the same message id (streaming completion) must not duplicate.
+		emitMessage(REVIEW_MERGE_SESSION_ID, escalationMessage);
+
+		await waitFor(() => client.framesOfType("review_escalation").length >= 1);
+		await wait(BROADCAST_SETTLE_WAIT_MS);
+
+		const frames = client.framesOfType("review_escalation");
+		expect(frames).toHaveLength(1);
+		const escalation = frames[0]?.escalation as Record<string, unknown>;
+		expect(escalation.taskId).toBe("task-7");
+		expect(escalation.severity).toBe("blocker");
+		expect(escalation.threadId).toBe(REVIEW_MERGE_THREAD_ID);
+	});
+
+	it("ignores review signals from non-review-merge sessions", async () => {
+		const client = await connectClient();
+		const { service, emitMessage } = createControllableClineService();
+		hub.trackClineTaskSessionService(WORKSPACE_ID, WORKSPACE_PATH, service);
+
+		emitMessage(
+			createHomeAgentSessionId(WORKSPACE_ID, "sprint-default", "cline"),
+			createChatMessage("sp-1", '```kanban:review-merged\n{"taskId":"task-1","mergedCommit":"abc"}\n```'),
+		);
+		await wait(BROADCAST_SETTLE_WAIT_MS);
+		expect(client.framesOfType("review_merged")).toHaveLength(0);
 	});
 
 	it("rebuilds the projects payload only when a task's state changes", async () => {
