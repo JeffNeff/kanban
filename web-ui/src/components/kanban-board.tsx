@@ -15,6 +15,7 @@ import { BoardColumn } from "@/components/board-column";
 import { DependencyOverlay } from "@/components/dependencies/dependency-overlay";
 import { useDependencyLinking } from "@/components/dependencies/use-dependency-linking";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
+import { buildLaneDroppableId, GLOBAL_REVIEW_LANE_ID, resolveCardThreadId } from "@/state/board-lanes";
 import { canCreateTaskDependency } from "@/state/board-state";
 import { findCardColumnId, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { BoardCard, BoardColumnId, BoardData, BoardDependency } from "@/types";
@@ -115,41 +116,77 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 		};
 	}, []);
 
-	const canAnimateProgrammaticTopInsertion = useCallback((taskId: string, targetColumnId: BoardColumnId): boolean => {
-		const boardElement = boardRef.current;
-		if (!boardElement) {
-			return false;
+	// The droppable a card occupies in a column: the global review lane for the
+	// review column, otherwise the card's own sprint lane (threadId preserved
+	// across programmatic column moves).
+	const resolveLaneDroppableId = useCallback((taskId: string, columnId: BoardColumnId): string => {
+		if (columnId === "review") {
+			return buildLaneDroppableId(GLOBAL_REVIEW_LANE_ID, columnId);
 		}
-		const sourceCardElement = boardElement.querySelector<HTMLElement>(`[data-task-id="${taskId}"]`);
-		const sourceColumnId = findCardColumnId(latestDataRef.current.columns, taskId);
-		const sourceColumnElement = sourceColumnId
-			? boardElement.querySelector<HTMLElement>(`section[data-column-id="${sourceColumnId}"]`)
-			: null;
-		const sourceCardsElement = sourceColumnElement?.querySelector<HTMLElement>(".kb-column-cards");
-		const targetColumnElement = boardElement.querySelector<HTMLElement>(`[data-column-id="${targetColumnId}"]`);
-		const targetCardsElement = targetColumnElement?.querySelector<HTMLElement>(".kb-column-cards");
-		if (!sourceCardElement || !sourceCardsElement || !targetCardsElement) {
-			return false;
+		for (const column of latestDataRef.current.columns) {
+			const card = column.cards.find((candidate) => candidate.id === taskId);
+			if (card) {
+				return buildLaneDroppableId(resolveCardThreadId(card), columnId);
+			}
 		}
-
-		const sourceCardRect = sourceCardElement.getBoundingClientRect();
-		const sourceCardsRect = sourceCardsElement.getBoundingClientRect();
-		if (!isRectVerticallyVisibleWithinContainer(sourceCardRect, sourceCardsRect)) {
-			return false;
-		}
-
-		if (targetCardsElement.scrollTop > 1) {
-			return false;
-		}
-
-		const firstTargetCardElement = targetCardsElement.querySelector<HTMLElement>("[data-task-id]");
-		if (firstTargetCardElement) {
-			const firstTargetCardRect = firstTargetCardElement.getBoundingClientRect();
-			return isRectVerticallyVisibleWithinContainer(firstTargetCardRect, targetCardsElement.getBoundingClientRect());
-		}
-
-		return true;
+		return buildLaneDroppableId(GLOBAL_REVIEW_LANE_ID, columnId);
 	}, []);
+
+	// Resolve the scrollable card list for a (card, column) cell. Prefers the
+	// per-lane droppable; falls back to the column-level container for legacy
+	// single-lane layouts and tests.
+	const resolveLaneCardsElement = useCallback(
+		(boardElement: HTMLElement, taskId: string, columnId: BoardColumnId): HTMLElement | null => {
+			const laneDroppableId = resolveLaneDroppableId(taskId, columnId);
+			const laneElement = boardElement.querySelector<HTMLElement>(`[data-lane-droppable-id="${laneDroppableId}"]`);
+			if (laneElement) {
+				return laneElement;
+			}
+			const columnElement = boardElement.querySelector<HTMLElement>(`[data-column-id="${columnId}"]`);
+			return columnElement?.querySelector<HTMLElement>(".kb-column-cards") ?? null;
+		},
+		[resolveLaneDroppableId],
+	);
+
+	const canAnimateProgrammaticTopInsertion = useCallback(
+		(taskId: string, targetColumnId: BoardColumnId): boolean => {
+			const boardElement = boardRef.current;
+			if (!boardElement) {
+				return false;
+			}
+			const sourceCardElement = boardElement.querySelector<HTMLElement>(`[data-task-id="${taskId}"]`);
+			const sourceColumnId = findCardColumnId(latestDataRef.current.columns, taskId);
+			const sourceCardsElement = sourceColumnId
+				? resolveLaneCardsElement(boardElement, taskId, sourceColumnId)
+				: null;
+			const targetCardsElement = resolveLaneCardsElement(boardElement, taskId, targetColumnId);
+			if (!sourceCardElement || !sourceCardsElement || !targetCardsElement) {
+				return false;
+			}
+
+			const sourceCardRect = sourceCardElement.getBoundingClientRect();
+			const sourceCardsRect = sourceCardsElement.getBoundingClientRect();
+			if (!isRectVerticallyVisibleWithinContainer(sourceCardRect, sourceCardsRect)) {
+				return false;
+			}
+
+			if (targetCardsElement.scrollTop > 1) {
+				return false;
+			}
+
+			const firstTargetCardElement = targetCardsElement.querySelector<HTMLElement>("[data-task-id]");
+			if (firstTargetCardElement) {
+				const firstTargetCardRect = firstTargetCardElement.getBoundingClientRect();
+				return isRectVerticallyVisibleWithinContainer(
+					firstTargetCardRect,
+					targetCardsElement.getBoundingClientRect(),
+				);
+			}
+
+			return true;
+		},
+		[resolveLaneCardsElement],
+	);
 
 	const getProgrammaticTopTargetClientSelection = useCallback(
 		(taskId: string, targetColumnId: BoardColumnId): { x: number; y: number } | null => {
@@ -158,8 +195,7 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 				return null;
 			}
 			const sourceCardElement = boardElement.querySelector<HTMLElement>(`[data-task-id="${taskId}"]`);
-			const targetColumnElement = boardElement.querySelector<HTMLElement>(`[data-column-id="${targetColumnId}"]`);
-			const targetCardsElement = targetColumnElement?.querySelector<HTMLElement>(".kb-column-cards");
+			const targetCardsElement = resolveLaneCardsElement(boardElement, taskId, targetColumnId);
 			if (!sourceCardElement || !targetCardsElement) {
 				return null;
 			}
@@ -184,7 +220,7 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 				y: targetRect.top + paddingTop + sourceCardRect.height / 2,
 			};
 		},
-		[],
+		[resolveLaneCardsElement],
 	);
 
 	const clearProgrammaticCardMoveInFlight = useCallback((taskId?: string) => {
@@ -395,6 +431,7 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 					<BoardColumn
 						key={column.id}
 						column={column}
+						threads={data.threads}
 						taskSessions={taskSessions}
 						onCreateTask={column.id === "backlog" ? onCreateTask : undefined}
 						onStartTask={column.id === "backlog" ? onStartTask : undefined}

@@ -8,6 +8,7 @@ import { useProgrammaticCardMoves } from "@/hooks/use-programmatic-card-moves";
 import { useReviewAutoActions } from "@/hooks/use-review-auto-actions";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
 import type { RuntimeTaskSessionSummary, RuntimeTaskWorkspaceInfoResponse } from "@/runtime/types";
+import { setCardThread } from "@/runtime/workspace-state-query";
 import {
 	applyDragResult,
 	clearColumnTasks,
@@ -566,6 +567,19 @@ export function useBoardInteractions({
 
 			const applied = applyDragResult(board, result, { programmaticCardMoveInFlight });
 
+			// A same-column cross-lane drag re-buckets the card into another sprint
+			// lane; persist the new threadId via the dedicated runtime mutation.
+			const threadReassignment = applied.threadReassignment;
+			if (threadReassignment && currentProjectId) {
+				const workspaceId = currentProjectId;
+				void setCardThread(workspaceId, {
+					taskId: threadReassignment.taskId,
+					threadId: threadReassignment.threadId,
+				}).catch((error) => {
+					notifyError(error instanceof Error ? error.message : String(error));
+				});
+			}
+
 			const moveEvent = applied.moveEvent;
 			if (!moveEvent) {
 				resolvePendingProgrammaticStartMove(result.draggableId, false);
@@ -625,6 +639,7 @@ export function useBoardInteractions({
 		},
 		[
 			board,
+			currentProjectId,
 			consumeProgrammaticCardMove,
 			kickoffTaskInProgress,
 			maybeRequestNotificationPermissionForTaskStart,

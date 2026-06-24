@@ -315,6 +315,29 @@ body,
 	padding: 6px;
 }
 
+/* Swimlane block inside a column: a lane header plus its droppable card list. */
+.kb-board-lane {
+	display: flex;
+	flex-direction: column;
+	flex-shrink: 0;
+}
+
+.kb-board-lane-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 2px 2px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--color-text-secondary);
+}
+
+.kb-lane-cards {
+	display: flex;
+	flex-direction: column;
+	min-height: 12px;
+}
+
 
 
 .kb-board[data-programmatic-card-move="true"] [data-rfd-draggable-context-id],

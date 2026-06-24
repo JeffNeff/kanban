@@ -4,6 +4,7 @@ import * as runtimeTaskState from "@runtime-task-state";
 
 import { createInitialBoardData } from "@/data/board-data";
 import type { RuntimeAgentId, RuntimeClineReasoningEffort, RuntimeTaskClineSettings } from "@/runtime/types";
+import { GLOBAL_REVIEW_LANE_ID, parseLaneDroppableId, resolveCardThreadId } from "@/state/board-lanes";
 import { isAllowedCrossColumnCardMove, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import {
 	type BoardCard,
@@ -39,6 +40,13 @@ export interface TaskMoveEvent {
 	taskId: string;
 	fromColumnId: BoardColumnId;
 	toColumnId: BoardColumnId;
+}
+
+// Emitted when a same-column cross-lane drag re-buckets a card into another
+// sprint lane, so the caller can persist the new threadId via setCardThread.
+export interface CardThreadReassignment {
+	taskId: string;
+	threadId: string;
 }
 
 function reorder<T>(list: T[], startIndex: number, endIndex: number): T[] {
@@ -440,11 +448,45 @@ export function trashTaskAndGetReadyLinkedTaskIds(
 	return runtimeTaskState.trashTaskAndGetReadyLinkedTaskIds(board, taskId);
 }
 
+// Flat positions in `cards` that belong to a lane. A null/global lane spans the
+// whole column (legacy plain-column droppables and the global review lane).
+function laneFlatIndices(cards: ReadonlyArray<BoardCard>, threadId: string | null): number[] {
+	if (threadId === null || threadId === GLOBAL_REVIEW_LANE_ID) {
+		return cards.map((_, index) => index);
+	}
+	const indices: number[] = [];
+	cards.forEach((card, index) => {
+		if (resolveCardThreadId(card) === threadId) {
+			indices.push(index);
+		}
+	});
+	return indices;
+}
+
+// Translate a lane-relative insertion index into a flat column index.
+function laneInsertFlatIndex(
+	cards: ReadonlyArray<BoardCard>,
+	threadId: string | null,
+	laneRelativeIndex: number,
+): number {
+	if (threadId === null || threadId === GLOBAL_REVIEW_LANE_ID) {
+		return Math.min(Math.max(laneRelativeIndex, 0), cards.length);
+	}
+	const indices = laneFlatIndices(cards, threadId);
+	if (laneRelativeIndex <= 0) {
+		return indices.length > 0 ? indices[0]! : cards.length;
+	}
+	if (laneRelativeIndex >= indices.length) {
+		return indices.length > 0 ? indices[indices.length - 1]! + 1 : cards.length;
+	}
+	return indices[laneRelativeIndex]!;
+}
+
 export function applyDragResult(
 	board: BoardData,
 	result: DropResult,
 	options?: { programmaticCardMoveInFlight?: ProgrammaticCardMoveInFlight | null },
-): { board: BoardData; moveEvent?: TaskMoveEvent } {
+): { board: BoardData; moveEvent?: TaskMoveEvent; threadReassignment?: CardThreadReassignment } {
 	const { source, destination, type } = result;
 
 	if (!destination) {
@@ -459,60 +501,98 @@ export function applyDragResult(
 		return { board };
 	}
 
-	const sourceColumnIndex = board.columns.findIndex((column) => column.id === source.droppableId);
-	const destinationColumnIndex = board.columns.findIndex((column) => column.id === destination.droppableId);
+	const sourceRef = parseLaneDroppableId(source.droppableId);
+	const destinationRef = parseLaneDroppableId(destination.droppableId);
+	if (!sourceRef || !destinationRef) {
+		return { board };
+	}
+
+	const sourceColumnIndex = board.columns.findIndex((column) => column.id === sourceRef.columnId);
+	const destinationColumnIndex = board.columns.findIndex((column) => column.id === destinationRef.columnId);
 	const sourceColumn = board.columns[sourceColumnIndex];
 	const destinationColumn = board.columns[destinationColumnIndex];
-
 	if (!sourceColumn || !destinationColumn) {
 		return { board };
 	}
 
-	if (sourceColumn.id === destinationColumn.id) {
-		const movedCards = reorder(sourceColumn.cards, source.index, destination.index);
+	const sameColumn = sourceRef.columnId === destinationRef.columnId;
+	const sameLane = (sourceRef.threadId ?? null) === (destinationRef.threadId ?? null);
+
+	// Reorder within a single lane: move the card inside its lane subsequence,
+	// leaving other lanes' relative order untouched.
+	if (sameColumn && sameLane) {
+		const flatIndices = laneFlatIndices(sourceColumn.cards, sourceRef.threadId);
+		const fromFlat = flatIndices[source.index];
+		const toFlat = flatIndices[destination.index] ?? flatIndices[flatIndices.length - 1];
+		if (fromFlat === undefined || toFlat === undefined) {
+			return { board };
+		}
+		const movedCards = reorder(sourceColumn.cards, fromFlat, toFlat);
 		const columns = Array.from(board.columns);
-		columns[sourceColumnIndex] = {
-			...sourceColumn,
-			cards: movedCards,
-		};
+		columns[sourceColumnIndex] = { ...sourceColumn, cards: movedCards };
 		return { board: withUpdatedColumns(board, columns) };
 	}
 
-	const isAllowedCrossColumnMove = isAllowedCrossColumnCardMove(sourceColumn.id, destinationColumn.id, {
-		taskId: result.draggableId,
-		programmaticCardMoveInFlight: options?.programmaticCardMoveInFlight,
-	});
-	if (!isAllowedCrossColumnMove) {
-		return { board };
+	if (!sameColumn) {
+		const isAllowedCrossColumnMove = isAllowedCrossColumnCardMove(sourceRef.columnId, destinationRef.columnId, {
+			taskId: result.draggableId,
+			programmaticCardMoveInFlight: options?.programmaticCardMoveInFlight,
+		});
+		if (!isAllowedCrossColumnMove) {
+			return { board };
+		}
 	}
 
 	const sourceCards = Array.from(sourceColumn.cards);
-	const [movedCard] = sourceCards.splice(source.index, 1);
+	const movedIndex = sourceCards.findIndex((card) => card.id === result.draggableId);
+	if (movedIndex < 0) {
+		return { board };
+	}
+	const [movedCard] = sourceCards.splice(movedIndex, 1);
 	if (!movedCard) {
 		return { board };
 	}
 
-	const destinationCards = Array.from(destinationColumn.cards);
-	const destinationInsertIndex = options?.programmaticCardMoveInFlight?.insertAtTop ? 0 : destination.index;
-	destinationCards.splice(destinationInsertIndex, 0, updateTaskTimestamp(movedCard));
+	// Re-bucket into another sprint lane only on a same-column cross-lane drag.
+	// Dropping into the global review lane (or a cross-column move) leaves the
+	// origin threadId intact.
+	const destinationThreadId =
+		destinationRef.threadId !== null && destinationRef.threadId !== GLOBAL_REVIEW_LANE_ID
+			? destinationRef.threadId
+			: null;
+	const willReassignThread =
+		sameColumn && destinationThreadId !== null && resolveCardThreadId(movedCard) !== destinationThreadId;
+	const nextCard = updateTaskTimestamp(
+		willReassignThread ? { ...movedCard, threadId: destinationThreadId } : movedCard,
+	);
+
+	const destinationCards = sameColumn ? sourceCards : Array.from(destinationColumn.cards);
+	const laneRelativeIndex = options?.programmaticCardMoveInFlight?.insertAtTop ? 0 : destination.index;
+	const insertFlatIndex = laneInsertFlatIndex(destinationCards, destinationRef.threadId, laneRelativeIndex);
+	destinationCards.splice(insertFlatIndex, 0, nextCard);
 
 	const columns = Array.from(board.columns);
-	columns[sourceColumnIndex] = {
-		...sourceColumn,
-		cards: sourceCards,
-	};
-	columns[destinationColumnIndex] = {
-		...destinationColumn,
-		cards: destinationCards,
-	};
+	columns[sourceColumnIndex] = { ...sourceColumn, cards: sameColumn ? destinationCards : sourceCards };
+	if (!sameColumn) {
+		columns[destinationColumnIndex] = { ...destinationColumn, cards: destinationCards };
+	}
+
+	const nextBoard = sameColumn
+		? withUpdatedColumns(board, columns)
+		: runtimeTaskState.updateTaskDependencies(withUpdatedColumns(board, columns));
 
 	return {
-		board: runtimeTaskState.updateTaskDependencies(withUpdatedColumns(board, columns)),
-		moveEvent: {
-			taskId: movedCard.id,
-			fromColumnId: sourceColumn.id,
-			toColumnId: destinationColumn.id,
-		},
+		board: nextBoard,
+		...(sameColumn
+			? {}
+			: {
+					moveEvent: {
+						taskId: movedCard.id,
+						fromColumnId: sourceColumn.id,
+						toColumnId: destinationColumn.id,
+					},
+				}),
+		...(willReassignThread ? { threadReassignment: { taskId: movedCard.id, threadId: destinationThreadId } } : {}),
 	};
 }
 export function moveTaskToColumn(

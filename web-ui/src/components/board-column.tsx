@@ -7,13 +7,20 @@ import { BoardCard } from "@/components/board-card";
 import { Button } from "@/components/ui/button";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
+import {
+	type BoardLane,
+	buildLaneDroppableId,
+	GLOBAL_REVIEW_LANE_ID,
+	groupColumnCardsByLane,
+} from "@/state/board-lanes";
 import { isCardDropDisabled, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
-import type { BoardCard as BoardCardModel, BoardColumnId, BoardColumn as BoardColumnModel } from "@/types";
+import type { BoardCard as BoardCardModel, BoardColumnId, BoardColumn as BoardColumnModel, BoardThread } from "@/types";
 
 // Memoized so a session update for one task does not re-render every column;
 // BoardCard memoization below it keeps unaffected cards untouched.
 export const BoardColumn = React.memo(function BoardColumn({
 	column,
+	threads,
 	taskSessions,
 	onCreateTask,
 	onStartTask,
@@ -44,6 +51,7 @@ export const BoardColumn = React.memo(function BoardColumn({
 	defaultClineModelId,
 }: {
 	column: BoardColumnModel;
+	threads: BoardThread[];
 	taskSessions: Record<string, RuntimeTaskSessionSummary>;
 	onCreateTask?: () => void;
 	onStartTask?: (taskId: string) => void;
@@ -92,6 +100,91 @@ export const BoardColumn = React.memo(function BoardColumn({
 		activeDragTaskId,
 		programmaticCardMoveInFlight,
 	});
+	const lanes = groupColumnCardsByLane(column, threads);
+	// Lane headers only earn their keep once the board actually has multiple
+	// sprint lanes; a single-lane board reads exactly like the classic column.
+	const showLaneHeaders = column.id !== "review" && lanes.length > 1;
+
+	const renderLaneCard = (card: BoardCardModel, laneRelativeIndex: number): ReactNode => {
+		if (column.id === "backlog" && editingTaskId === card.id) {
+			return (
+				<div key={card.id} data-task-id={card.id} data-column-id={column.id} style={{ marginBottom: 6 }}>
+					{inlineTaskEditor}
+				</div>
+			);
+		}
+		return (
+			<BoardCard
+				key={card.id}
+				card={card}
+				index={laneRelativeIndex}
+				columnId={column.id}
+				sessionSummary={taskSessions[card.id]}
+				onStart={onStartTask}
+				onMoveToTrash={onMoveToTrashTask}
+				onRestoreFromTrash={onRestoreFromTrashTask}
+				onCommit={onCommitTask}
+				onOpenPr={onOpenPrTask}
+				onCancelAutomaticAction={onCancelAutomaticTaskAction}
+				isCommitLoading={commitTaskLoadingById?.[card.id] ?? false}
+				isOpenPrLoading={openPrTaskLoadingById?.[card.id] ?? false}
+				isMoveToTrashLoading={moveToTrashLoadingById?.[card.id] ?? false}
+				onDependencyPointerDown={onDependencyPointerDown}
+				onDependencyPointerEnter={onDependencyPointerEnter}
+				isDependencySource={dependencySourceTaskId === card.id}
+				isDependencyTarget={dependencyTargetTaskId === card.id}
+				isDependencyLinking={isDependencyLinking}
+				workspacePath={workspacePath}
+				defaultClineModelId={defaultClineModelId}
+				onSaveTitle={onSaveTitle}
+				onCardClick={handleCardActivate}
+			/>
+		);
+	};
+
+	const renderLane = (lane: BoardLane): ReactNode => {
+		const laneDroppableId =
+			column.id === "review"
+				? buildLaneDroppableId(GLOBAL_REVIEW_LANE_ID, column.id)
+				: buildLaneDroppableId(lane.threadId, column.id);
+		// Lane-relative draggable index: each lane droppable indexes its own cards.
+		let draggableIndex = 0;
+		return (
+			<div key={lane.threadId} className="kb-board-lane">
+				{showLaneHeaders ? (
+					<div className="kb-board-lane-header">
+						<span
+							className="size-2 shrink-0 rounded-full"
+							style={{ backgroundColor: lane.thread?.color ?? "var(--color-status-blue)" }}
+							aria-hidden="true"
+						/>
+						<span className="truncate">{lane.thread?.name ?? lane.threadId}</span>
+						<span className="text-text-tertiary">{lane.cards.length}</span>
+					</div>
+				) : null}
+				<Droppable droppableId={laneDroppableId} type={cardDropType} isDropDisabled={isDropDisabled}>
+					{(cardProvided) => (
+						<div
+							ref={cardProvided.innerRef}
+							{...cardProvided.droppableProps}
+							className="kb-lane-cards"
+							data-lane-droppable-id={laneDroppableId}
+						>
+							{lane.cards.map((card) => {
+								const node = renderLaneCard(card, draggableIndex);
+								if (!(column.id === "backlog" && editingTaskId === card.id)) {
+									draggableIndex += 1;
+								}
+								return node;
+							})}
+							{cardProvided.placeholder}
+						</div>
+					)}
+				</Droppable>
+			</div>
+		);
+	};
+
 	const createTaskButtonText = (
 		<span className="inline-flex items-center gap-1.5">
 			<span>Create task</span>
@@ -147,73 +240,20 @@ export const BoardColumn = React.memo(function BoardColumn({
 					) : null}
 				</div>
 
-				<Droppable droppableId={column.id} type={cardDropType} isDropDisabled={isDropDisabled}>
-					{(cardProvided) => (
-						<div ref={cardProvided.innerRef} {...cardProvided.droppableProps} className="kb-column-cards">
-							{canCreate ? (
-								<Button
-									icon={<Plus size={14} />}
-									aria-label="Create task"
-									fill
-									onClick={onCreateTask}
-									style={{ marginBottom: 6, flexShrink: 0 }}
-								>
-									{createTaskButtonText}
-								</Button>
-							) : null}
-
-							{(() => {
-								const items: ReactNode[] = [];
-								let draggableIndex = 0;
-								for (const card of column.cards) {
-									if (column.id === "backlog" && editingTaskId === card.id) {
-										items.push(
-											<div
-												key={card.id}
-												data-task-id={card.id}
-												data-column-id={column.id}
-												style={{ marginBottom: 6 }}
-											>
-												{inlineTaskEditor}
-											</div>,
-										);
-										continue;
-									}
-									items.push(
-										<BoardCard
-											key={card.id}
-											card={card}
-											index={draggableIndex}
-											columnId={column.id}
-											sessionSummary={taskSessions[card.id]}
-											onStart={onStartTask}
-											onMoveToTrash={onMoveToTrashTask}
-											onRestoreFromTrash={onRestoreFromTrashTask}
-											onCommit={onCommitTask}
-											onOpenPr={onOpenPrTask}
-											onCancelAutomaticAction={onCancelAutomaticTaskAction}
-											isCommitLoading={commitTaskLoadingById?.[card.id] ?? false}
-											isOpenPrLoading={openPrTaskLoadingById?.[card.id] ?? false}
-											isMoveToTrashLoading={moveToTrashLoadingById?.[card.id] ?? false}
-											onDependencyPointerDown={onDependencyPointerDown}
-											onDependencyPointerEnter={onDependencyPointerEnter}
-											isDependencySource={dependencySourceTaskId === card.id}
-											isDependencyTarget={dependencyTargetTaskId === card.id}
-											isDependencyLinking={isDependencyLinking}
-											workspacePath={workspacePath}
-											defaultClineModelId={defaultClineModelId}
-											onSaveTitle={onSaveTitle}
-											onCardClick={handleCardActivate}
-										/>,
-									);
-									draggableIndex += 1;
-								}
-								return items;
-							})()}
-							{cardProvided.placeholder}
-						</div>
-					)}
-				</Droppable>
+				<div className="kb-column-cards">
+					{canCreate ? (
+						<Button
+							icon={<Plus size={14} />}
+							aria-label="Create task"
+							fill
+							onClick={onCreateTask}
+							style={{ marginBottom: 6, flexShrink: 0 }}
+						>
+							{createTaskButtonText}
+						</Button>
+					) : null}
+					{lanes.map(renderLane)}
+				</div>
 			</div>
 		</section>
 	);
