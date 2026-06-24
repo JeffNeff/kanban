@@ -1,6 +1,13 @@
 import { TRPCError } from "@trpc/server";
 import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-service";
 import type {
+	RuntimeBoardThread,
+	RuntimeBoardThreadCreateRequest,
+	RuntimeBoardThreadDeleteRequest,
+	RuntimeBoardThreadMutationResponse,
+	RuntimeBoardThreadRenameRequest,
+	RuntimeBoardThreadReorderRequest,
+	RuntimeCardThreadSetRequest,
 	RuntimeGitCheckoutResponse,
 	RuntimeGitDiscardResponse,
 	RuntimeGitSummaryResponse,
@@ -17,7 +24,15 @@ import {
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
 import {
+	addBoardThread,
+	removeBoardThread,
+	renameBoardThread,
+	reorderBoardThreads,
+	setCardThreadId,
+} from "../core/task-board-mutations";
+import {
 	invalidateGitRepositoryInfoCache,
+	mutateWorkspaceState,
 	saveWorkspaceState,
 	WorkspaceStateConflictError,
 } from "../state/workspace-state";
@@ -206,7 +221,87 @@ function isMissingTaskWorktreeError(error: unknown): boolean {
 }
 
 export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): RuntimeTrpcContext["workspaceApi"] {
+	// Push a freshly-saved board state to every connected client and refresh the
+	// project sidebar counts. Shared by saveState and the board-thread mutations.
+	const broadcastWorkspaceStateUpdated = (
+		workspaceScope: { workspaceId: string; workspacePath: string },
+		state: RuntimeWorkspaceStateResponse,
+	): void => {
+		void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceScope.workspaceId, workspaceScope.workspacePath, {
+			workspaceState: state,
+		});
+		void deps.broadcastRuntimeProjectsUpdated(workspaceScope.workspaceId);
+	};
+
+	// Run a board mutation atomically against board.json, broadcast the new state,
+	// and return the affected thread (created/renamed) or null. Helper-thrown
+	// invariant violations propagate to the caller as a rejected procedure.
+	const mutateBoardThread = async (
+		workspaceScope: { workspaceId: string; workspacePath: string },
+		mutate: (board: RuntimeWorkspaceStateResponse["board"]) => {
+			board: RuntimeWorkspaceStateResponse["board"];
+			thread: RuntimeBoardThread | null;
+		},
+	): Promise<RuntimeBoardThreadMutationResponse> => {
+		const result = await mutateWorkspaceState<RuntimeBoardThread | null>(workspaceScope.workspacePath, (state) => {
+			const { board, thread } = mutate(state.board);
+			return { board, value: thread };
+		});
+		broadcastWorkspaceStateUpdated(workspaceScope, result.state);
+		return { state: result.state, thread: result.value };
+	};
+
 	return {
+		createBoardThread: async (
+			workspaceScope,
+			input: RuntimeBoardThreadCreateRequest,
+		): Promise<RuntimeBoardThreadMutationResponse> => {
+			return await mutateBoardThread(workspaceScope, (board) => {
+				const { board: nextBoard, thread } = addBoardThread(board, {
+					name: input.name,
+					color: input.color,
+					...(input.agentId ? { agentId: input.agentId } : {}),
+				});
+				return { board: nextBoard, thread };
+			});
+		},
+		renameBoardThread: async (
+			workspaceScope,
+			input: RuntimeBoardThreadRenameRequest,
+		): Promise<RuntimeBoardThreadMutationResponse> => {
+			return await mutateBoardThread(workspaceScope, (board) => {
+				const nextBoard = renameBoardThread(board, input.threadId, input.name);
+				const thread = nextBoard.threads.find((candidate) => candidate.id === input.threadId.trim()) ?? null;
+				return { board: nextBoard, thread };
+			});
+		},
+		deleteBoardThread: async (
+			workspaceScope,
+			input: RuntimeBoardThreadDeleteRequest,
+		): Promise<RuntimeBoardThreadMutationResponse> => {
+			return await mutateBoardThread(workspaceScope, (board) => {
+				const nextBoard = removeBoardThread(board, input.threadId);
+				return { board: nextBoard, thread: null };
+			});
+		},
+		reorderBoardThreads: async (
+			workspaceScope,
+			input: RuntimeBoardThreadReorderRequest,
+		): Promise<RuntimeBoardThreadMutationResponse> => {
+			return await mutateBoardThread(workspaceScope, (board) => {
+				const nextBoard = reorderBoardThreads(board, input.orderedThreadIds);
+				return { board: nextBoard, thread: null };
+			});
+		},
+		setCardThread: async (
+			workspaceScope,
+			input: RuntimeCardThreadSetRequest,
+		): Promise<RuntimeBoardThreadMutationResponse> => {
+			return await mutateBoardThread(workspaceScope, (board) => {
+				const nextBoard = setCardThreadId(board, input.taskId, input.threadId);
+				return { board: nextBoard, thread: null };
+			});
+		},
 		loadGitSummary: async (workspaceScope, input) => {
 			try {
 				const taskScope = normalizeOptionalTaskWorkspaceScopeInput(input);
@@ -390,10 +485,7 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 				// The saved response already carries the board and the live-session
 				// overlay we just wrote, so hand it to the broadcast directly instead
 				// of forcing it to re-read and re-parse the same state from disk.
-				void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceScope.workspaceId, workspaceScope.workspacePath, {
-					workspaceState: response,
-				});
-				void deps.broadcastRuntimeProjectsUpdated(workspaceScope.workspaceId);
+				broadcastWorkspaceStateUpdated(workspaceScope, response);
 				return response;
 			} catch (error) {
 				if (error instanceof WorkspaceStateConflictError) {

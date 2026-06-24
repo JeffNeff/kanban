@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { RuntimeTaskSessionSummary, RuntimeWorkspaceChangesResponse } from "../../../src/core/api-contract";
+import type {
+	RuntimeBoardData,
+	RuntimeTaskSessionSummary,
+	RuntimeWorkspaceChangesResponse,
+	RuntimeWorkspaceStateResponse,
+} from "../../../src/core/api-contract";
+import type * as WorkspaceStateModule from "../../../src/state/workspace-state";
 
 const workspaceTaskWorktreeMocks = vi.hoisted(() => ({
 	resolveTaskCwd: vi.fn(),
@@ -11,6 +17,10 @@ const workspaceChangesMocks = vi.hoisted(() => ({
 	getWorkspaceChanges: vi.fn(),
 	getWorkspaceChangesBetweenRefs: vi.fn(),
 	getWorkspaceChangesFromRef: vi.fn(),
+}));
+
+const workspaceStateMocks = vi.hoisted(() => ({
+	mutateWorkspaceState: vi.fn(),
 }));
 
 vi.mock("../../../src/workspace/task-worktree.js", () => ({
@@ -27,7 +37,20 @@ vi.mock("../../../src/workspace/get-workspace-changes.js", () => ({
 	getWorkspaceChangesFromRef: workspaceChangesMocks.getWorkspaceChangesFromRef,
 }));
 
-import { createWorkspaceApi } from "../../../src/trpc/workspace-api";
+// Preserve the real workspace-state module (helpers, conflict error) and override
+// only the atomic mutation primitive so the board-thread handlers run against an
+// in-memory board instead of touching disk.
+vi.mock("../../../src/state/workspace-state.js", async (importActual) => {
+	const actual = await importActual<typeof WorkspaceStateModule>();
+	return { ...actual, mutateWorkspaceState: workspaceStateMocks.mutateWorkspaceState };
+});
+
+import {
+	DEFAULT_SPRINT_THREAD_ID,
+	normalizeBoardThreads,
+	REVIEW_MERGE_THREAD_ID,
+} from "../../../src/core/task-board-mutations";
+import { type CreateWorkspaceApiDependencies, createWorkspaceApi } from "../../../src/trpc/workspace-api";
 
 function createSummary(overrides: Partial<RuntimeTaskSessionSummary> = {}): RuntimeTaskSessionSummary {
 	return {
@@ -331,5 +354,142 @@ describe("createWorkspaceApi loadChanges", () => {
 			textPath: undefined,
 		});
 		expect(workspaceChangesMocks.getWorkspaceChanges).not.toHaveBeenCalled();
+	});
+});
+
+describe("createWorkspaceApi board-thread mutations", () => {
+	const workspaceScope = { workspaceId: "ws-1", workspacePath: "/tmp/repo" };
+
+	// A normalized board with a single card on the default sprint lane so deleting
+	// that lane can exercise the "non-empty lane" rejection.
+	function boardFixture(): RuntimeBoardData {
+		return normalizeBoardThreads({
+			columns: [
+				{
+					id: "backlog",
+					title: "Backlog",
+					cards: [
+						{
+							id: "task-1",
+							title: "Task 1",
+							prompt: "Task 1",
+							startInPlanMode: false,
+							baseRef: "main",
+							threadId: DEFAULT_SPRINT_THREAD_ID,
+							createdAt: 1,
+							updatedAt: 1,
+						},
+					],
+				},
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+			threads: [],
+		});
+	}
+
+	function stateFixture(): RuntimeWorkspaceStateResponse {
+		return {
+			repoPath: "/tmp/repo",
+			statePath: "/tmp/repo/.kanban",
+			git: { currentBranch: "main", defaultBranch: "main", branches: ["main"] },
+			board: boardFixture(),
+			sessions: {},
+			revision: 1,
+		};
+	}
+
+	beforeEach(() => {
+		workspaceStateMocks.mutateWorkspaceState.mockReset();
+		// Run the supplied mutation against the in-memory state and report the result
+		// exactly like the real atomic primitive (value + saved next state).
+		workspaceStateMocks.mutateWorkspaceState.mockImplementation(
+			async (
+				_cwd: string,
+				mutate: (state: RuntimeWorkspaceStateResponse) => {
+					board: RuntimeBoardData;
+					value: unknown;
+					save?: boolean;
+				},
+			) => {
+				const state = stateFixture();
+				const mutation = mutate(state);
+				return {
+					value: mutation.value,
+					state: { ...state, board: mutation.board, revision: state.revision + 1 },
+					saved: mutation.save !== false,
+				};
+			},
+		);
+	});
+
+	function makeApi() {
+		const broadcastState: CreateWorkspaceApiDependencies["broadcastRuntimeWorkspaceStateUpdated"] = vi.fn();
+		const broadcastProjects: CreateWorkspaceApiDependencies["broadcastRuntimeProjectsUpdated"] = vi.fn();
+		const api = createWorkspaceApi({
+			ensureTerminalManagerForWorkspace: vi.fn(),
+			getScopedClineTaskSessionService: vi.fn(),
+			broadcastRuntimeWorkspaceStateUpdated: broadcastState,
+			broadcastRuntimeProjectsUpdated: broadcastProjects,
+			buildWorkspaceStateSnapshot: vi.fn(),
+		});
+		return { api, broadcastState, broadcastProjects };
+	}
+
+	it("createBoardThread adds a sprint lane atomically and broadcasts the new state", async () => {
+		const { api, broadcastState, broadcastProjects } = makeApi();
+		const response = await api.createBoardThread(workspaceScope, { name: "Sprint 2", color: "#4C9AFF" });
+
+		expect(response.thread).toMatchObject({ name: "Sprint 2", role: "sprint" });
+		expect(response.state.board.threads.some((thread) => thread.id === response.thread?.id)).toBe(true);
+		expect(workspaceStateMocks.mutateWorkspaceState).toHaveBeenCalledWith("/tmp/repo", expect.any(Function));
+		expect(broadcastState).toHaveBeenCalledWith("ws-1", "/tmp/repo", { workspaceState: response.state });
+		expect(broadcastProjects).toHaveBeenCalledWith("ws-1");
+	});
+
+	it("renameBoardThread returns the renamed lane", async () => {
+		const { api } = makeApi();
+		const response = await api.renameBoardThread(workspaceScope, {
+			threadId: DEFAULT_SPRINT_THREAD_ID,
+			name: "Backlog Lane",
+		});
+		expect(response.thread).toMatchObject({ id: DEFAULT_SPRINT_THREAD_ID, name: "Backlog Lane" });
+	});
+
+	it("deleteBoardThread rejects the protected review/merge lane and never broadcasts", async () => {
+		const { api, broadcastState } = makeApi();
+		await expect(api.deleteBoardThread(workspaceScope, { threadId: REVIEW_MERGE_THREAD_ID })).rejects.toThrow(
+			/cannot be removed/i,
+		);
+		expect(broadcastState).not.toHaveBeenCalled();
+	});
+
+	it("deleteBoardThread rejects a non-empty sprint lane", async () => {
+		const { api } = makeApi();
+		await expect(api.deleteBoardThread(workspaceScope, { threadId: DEFAULT_SPRINT_THREAD_ID })).rejects.toThrow(
+			/still has/i,
+		);
+	});
+
+	it("setCardThread repoints a card at another existing lane", async () => {
+		const { api, broadcastState } = makeApi();
+		const response = await api.setCardThread(workspaceScope, {
+			taskId: "task-1",
+			threadId: REVIEW_MERGE_THREAD_ID,
+		});
+		const movedCard = response.state.board.columns
+			.flatMap((column) => column.cards)
+			.find((card) => card.id === "task-1");
+		expect(movedCard?.threadId).toBe(REVIEW_MERGE_THREAD_ID);
+		expect(broadcastState).toHaveBeenCalled();
+	});
+
+	it("setCardThread rejects an unknown lane", async () => {
+		const { api } = makeApi();
+		await expect(api.setCardThread(workspaceScope, { taskId: "task-1", threadId: "ghost" })).rejects.toThrow(
+			/not found/i,
+		);
 	});
 });

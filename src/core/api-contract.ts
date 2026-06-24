@@ -478,6 +478,47 @@ export const runtimeWorkspaceStateNotifyResponseSchema = z.object({
 });
 export type RuntimeWorkspaceStateNotifyResponse = z.infer<typeof runtimeWorkspaceStateNotifyResponseSchema>;
 
+// Board-thread (sprint lane) CRUD requests. These are workspace-scoped runtime
+// mutations that wrap the atomic board mutation primitive; the P1 helpers
+// enforce the invariants (single review/merge lane, no removing non-empty lanes).
+export const runtimeBoardThreadCreateRequestSchema = z.object({
+	name: z.string(),
+	color: z.string(),
+	agentId: runtimeAgentIdSchema.optional(),
+});
+export type RuntimeBoardThreadCreateRequest = z.infer<typeof runtimeBoardThreadCreateRequestSchema>;
+
+export const runtimeBoardThreadRenameRequestSchema = z.object({
+	threadId: z.string(),
+	name: z.string(),
+});
+export type RuntimeBoardThreadRenameRequest = z.infer<typeof runtimeBoardThreadRenameRequestSchema>;
+
+export const runtimeBoardThreadDeleteRequestSchema = z.object({
+	threadId: z.string(),
+});
+export type RuntimeBoardThreadDeleteRequest = z.infer<typeof runtimeBoardThreadDeleteRequestSchema>;
+
+export const runtimeBoardThreadReorderRequestSchema = z.object({
+	orderedThreadIds: z.array(z.string()),
+});
+export type RuntimeBoardThreadReorderRequest = z.infer<typeof runtimeBoardThreadReorderRequestSchema>;
+
+export const runtimeCardThreadSetRequestSchema = z.object({
+	taskId: z.string(),
+	threadId: z.string(),
+});
+export type RuntimeCardThreadSetRequest = z.infer<typeof runtimeCardThreadSetRequestSchema>;
+
+// Every board-thread mutation returns the freshly-saved workspace state so the
+// caller can re-render without a follow-up read; `thread` carries the affected
+// lane (created/renamed) or is null for operations without a single subject.
+export const runtimeBoardThreadMutationResponseSchema = z.object({
+	state: runtimeWorkspaceStateResponseSchema,
+	thread: runtimeBoardThreadSchema.nullable(),
+});
+export type RuntimeBoardThreadMutationResponse = z.infer<typeof runtimeBoardThreadMutationResponseSchema>;
+
 export const runtimeProjectTaskCountsSchema = z.object({
 	backlog: z.number(),
 	in_progress: z.number(),

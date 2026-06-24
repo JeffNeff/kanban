@@ -9,6 +9,7 @@ import {
 	REVIEW_MERGE_THREAD_ID,
 	removeBoardThread,
 	renameBoardThread,
+	reorderBoardThreads,
 	setCardThreadId,
 } from "../../src/core/task-board-mutations";
 
@@ -208,6 +209,64 @@ describe("renameBoardThread", () => {
 	it("throws for an unknown thread", () => {
 		const board = normalizeBoardThreads(emptyBoard());
 		expect(() => renameBoardThread(board, "nope", "X")).toThrow(/not found/i);
+	});
+});
+
+describe("reorderBoardThreads", () => {
+	function threeLaneBoard(): RuntimeBoardData {
+		let board = normalizeBoardThreads(emptyBoard());
+		board = addBoardThread(board, { name: "Sprint 2", color: "#4C9AFF", threadId: "sprint-2" }).board;
+		board = addBoardThread(board, { name: "Sprint 3", color: "#4C9AFF", threadId: "sprint-3" }).board;
+		return board;
+	}
+
+	function orderById(board: RuntimeBoardData): Record<string, number> {
+		return Object.fromEntries(board.threads.map((thread) => [thread.id, thread.order]));
+	}
+
+	it("renumbers sprint lanes in the requested order, pinning review/merge to 0", () => {
+		// Default order: review-merge(0), sprint-default(1), sprint-2(2), sprint-3(3).
+		const reordered = reorderBoardThreads(threeLaneBoard(), ["sprint-3", DEFAULT_SPRINT_THREAD_ID, "sprint-2"]);
+		expect(orderById(reordered)).toEqual({
+			[REVIEW_MERGE_THREAD_ID]: 0,
+			"sprint-3": 1,
+			[DEFAULT_SPRINT_THREAD_ID]: 2,
+			"sprint-2": 3,
+		});
+	});
+
+	it("rejects an order that omits a sprint lane", () => {
+		expect(() => reorderBoardThreads(threeLaneBoard(), ["sprint-3", "sprint-2"])).toThrow(
+			/every sprint lane exactly once/i,
+		);
+	});
+
+	it("rejects an unknown id", () => {
+		expect(() => reorderBoardThreads(threeLaneBoard(), ["sprint-2", "sprint-3", "ghost"])).toThrow(
+			/not a reorderable sprint lane/i,
+		);
+	});
+
+	it("rejects a duplicate id", () => {
+		expect(() => reorderBoardThreads(threeLaneBoard(), ["sprint-2", "sprint-2", "sprint-3"])).toThrow(
+			/more than once/i,
+		);
+	});
+
+	it("rejects reordering that includes the protected review/merge lane", () => {
+		expect(() =>
+			reorderBoardThreads(threeLaneBoard(), [
+				REVIEW_MERGE_THREAD_ID,
+				DEFAULT_SPRINT_THREAD_ID,
+				"sprint-2",
+				"sprint-3",
+			]),
+		).toThrow(/not a reorderable sprint lane/i);
+	});
+
+	it("is a no-op (reference-equal) when the order is unchanged", () => {
+		const board = threeLaneBoard();
+		expect(reorderBoardThreads(board, [DEFAULT_SPRINT_THREAD_ID, "sprint-2", "sprint-3"])).toBe(board);
 	});
 });
 

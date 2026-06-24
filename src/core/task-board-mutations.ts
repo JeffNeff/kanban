@@ -852,6 +852,54 @@ export function renameBoardThread(board: RuntimeBoardData, threadId: string, nam
 	};
 }
 
+// Reorder the sprint lanes. `orderedThreadIds` must be exactly the set of sprint
+// lanes (no missing, extra, or duplicate ids) and never the protected
+// review/merge lane, which stays pinned to order 0. Sprint lanes are renumbered
+// 1..N in the requested sequence.
+export function reorderBoardThreads(board: RuntimeBoardData, orderedThreadIds: string[]): RuntimeBoardData {
+	const normalizedIds = orderedThreadIds.map((id) => id.trim()).filter((id) => id.length > 0);
+	const sprintThreadIds = new Set(
+		board.threads.filter((thread) => thread.role === "sprint").map((thread) => thread.id),
+	);
+
+	const seen = new Set<string>();
+	for (const id of normalizedIds) {
+		if (!sprintThreadIds.has(id)) {
+			throw new Error(`Board thread "${id}" is not a reorderable sprint lane.`);
+		}
+		if (seen.has(id)) {
+			throw new Error(`Board thread "${id}" appears more than once in the requested order.`);
+		}
+		seen.add(id);
+	}
+	if (seen.size !== sprintThreadIds.size) {
+		throw new Error("Reordering must include every sprint lane exactly once.");
+	}
+
+	const orderByThreadId = new Map<string, number>();
+	normalizedIds.forEach((id, index) => {
+		orderByThreadId.set(id, index + 1);
+	});
+
+	let changed = false;
+	const threads = board.threads.map((thread) => {
+		// The review/merge lane is fixed at order 0; sprint lanes follow.
+		const nextOrder = thread.role === "review_merge" ? 0 : orderByThreadId.get(thread.id);
+		if (nextOrder === undefined || nextOrder === thread.order) {
+			return thread;
+		}
+		changed = true;
+		return { ...thread, order: nextOrder };
+	});
+	if (!changed) {
+		return board;
+	}
+	return {
+		...board,
+		threads,
+	};
+}
+
 // Remove a sprint lane. Rejects removing the protected review/merge lane or any
 // lane that still holds cards (the caller must move/clear them first).
 export function removeBoardThread(board: RuntimeBoardData, threadId: string): RuntimeBoardData {

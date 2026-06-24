@@ -1,6 +1,11 @@
 import { TRPCClientError } from "@trpc/client";
 import { createWorkspaceTrpcClient, readTrpcConflictRevision } from "@/runtime/trpc-client";
-import type { RuntimeWorkspaceStateResponse, RuntimeWorkspaceStateSaveRequest } from "@/runtime/types";
+import type {
+	RuntimeAgentId,
+	RuntimeBoardThreadMutationResponse,
+	RuntimeWorkspaceStateResponse,
+	RuntimeWorkspaceStateSaveRequest,
+} from "@/runtime/types";
 
 export class WorkspaceStateConflictError extends Error {
 	readonly currentRevision: number;
@@ -33,4 +38,46 @@ export async function saveWorkspaceState(
 		}
 		throw error;
 	}
+}
+
+// Board-thread (sprint lane) mutations. Each runs atomically on the runtime,
+// broadcasts the new board state, and returns the freshly-saved state.
+export async function createBoardThread(
+	workspaceId: string,
+	input: { name: string; color: string; agentId?: RuntimeAgentId },
+): Promise<RuntimeBoardThreadMutationResponse> {
+	const trpcClient = createWorkspaceTrpcClient(workspaceId);
+	return await trpcClient.workspace.createBoardThread.mutate(input);
+}
+
+export async function renameBoardThread(
+	workspaceId: string,
+	input: { threadId: string; name: string },
+): Promise<RuntimeBoardThreadMutationResponse> {
+	const trpcClient = createWorkspaceTrpcClient(workspaceId);
+	return await trpcClient.workspace.renameBoardThread.mutate(input);
+}
+
+export async function deleteBoardThread(
+	workspaceId: string,
+	input: { threadId: string },
+): Promise<RuntimeBoardThreadMutationResponse> {
+	const trpcClient = createWorkspaceTrpcClient(workspaceId);
+	return await trpcClient.workspace.deleteBoardThread.mutate(input);
+}
+
+export async function reorderBoardThreads(
+	workspaceId: string,
+	input: { orderedThreadIds: string[] },
+): Promise<RuntimeBoardThreadMutationResponse> {
+	const trpcClient = createWorkspaceTrpcClient(workspaceId);
+	return await trpcClient.workspace.reorderBoardThreads.mutate(input);
+}
+
+export async function setCardThread(
+	workspaceId: string,
+	input: { taskId: string; threadId: string },
+): Promise<RuntimeBoardThreadMutationResponse> {
+	const trpcClient = createWorkspaceTrpcClient(workspaceId);
+	return await trpcClient.workspace.setCardThread.mutate(input);
 }

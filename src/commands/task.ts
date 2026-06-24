@@ -26,6 +26,14 @@ import {
 import { resolveProjectInputPath } from "../projects/project-path";
 import { loadWorkspaceContext, mutateWorkspaceState } from "../state/workspace-state";
 import type { RuntimeAppRouter } from "../trpc/app-router";
+import {
+	assertCardInScope,
+	isCardInScope,
+	isThreadScoped,
+	resolveCreateThreadId,
+	resolveThreadScope,
+	type ThreadScope,
+} from "./task-thread-scope";
 
 const LIST_TASK_COLUMNS = ["backlog", "in_progress", "review", "trash"] as const;
 type ListTaskColumn = (typeof LIST_TASK_COLUMNS)[number];
@@ -414,7 +422,12 @@ function findTasksInColumn(
 	}));
 }
 
-async function listTasks(input: { cwd: string; projectPath?: string; column?: ListTaskColumn }): Promise<JsonRecord> {
+async function listTasks(input: {
+	cwd: string;
+	projectPath?: string;
+	column?: ListTaskColumn;
+	threadScope: ThreadScope;
+}): Promise<JsonRecord> {
 	const workspace = await resolveRuntimeWorkspace(input.projectPath, input.cwd, {
 		autoCreateIfMissing: false,
 	});
@@ -428,13 +441,16 @@ async function listTasks(input: { cwd: string; projectPath?: string; column?: Li
 		if (input.column && boardColumn.id !== input.column) {
 			return [];
 		}
-		return boardColumn.cards.map((task) => formatTaskRecord(state, task, boardColumn.id));
+		return boardColumn.cards
+			.filter((task) => isCardInScope(input.threadScope, task.threadId))
+			.map((task) => formatTaskRecord(state, task, boardColumn.id));
 	});
 
 	return {
 		ok: true,
 		workspacePath: workspace.repoPath,
 		column: input.column ?? null,
+		threadId: isThreadScoped(input.threadScope) ? input.threadScope.threadId : null,
 		tasks,
 		dependencies: state.board.dependencies.map((dependency) => formatDependencyRecord(state, dependency)),
 		count: tasks.length,
@@ -497,6 +513,7 @@ async function createTask(input: {
 	autoReviewMode?: "commit" | "pr";
 	agentId?: RuntimeAgentId;
 	clineSettings?: RuntimeTaskClineSettings;
+	threadScope: ThreadScope;
 }): Promise<JsonRecord> {
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
 	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
@@ -518,6 +535,7 @@ async function createTask(input: {
 				agentId: input.agentId,
 				clineSettings: input.clineSettings,
 				baseRef: resolvedBaseRef,
+				threadId: resolveCreateThreadId(input.threadScope),
 			},
 			() => globalThis.crypto.randomUUID(),
 		);
@@ -536,6 +554,7 @@ async function createTask(input: {
 			title: created.title,
 			prompt: created.prompt,
 			baseRef: created.baseRef,
+			threadId: created.threadId,
 			startInPlanMode: created.startInPlanMode,
 			autoReviewEnabled: created.autoReviewEnabled === true,
 			autoReviewMode: created.autoReviewMode ?? "commit",
@@ -559,6 +578,7 @@ async function updateTaskCommand(input: {
 	clineProviderId?: string | null;
 	clineModelId?: string | null;
 	clineReasoningEffort?: ParsedTaskClineReasoningEffort;
+	threadScope: ThreadScope;
 }): Promise<JsonRecord> {
 	if (
 		input.title === undefined &&
@@ -583,6 +603,7 @@ async function updateTaskCommand(input: {
 		if (!taskRecord) {
 			throw new Error(`Task "${input.taskId}" was not found in workspace ${workspaceRepoPath}.`);
 		}
+		assertCardInScope(input.threadScope, input.taskId, taskRecord.task.threadId);
 		const nextTaskClineSettings = buildTaskClineSettingsForUpdate(taskRecord.task.clineSettings, {
 			providerId: input.clineProviderId,
 			modelId: input.clineModelId,
@@ -626,11 +647,23 @@ async function linkTasks(input: {
 	taskId: string;
 	linkedTaskId: string;
 	projectPath?: string;
+	threadScope: ThreadScope;
 }): Promise<JsonRecord> {
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
 	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
 	const runtimeClient = createRuntimeTrpcClient(workspaceId);
 	const dependency = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (runtimeState) => {
+		// Linking touches both cards, so both must be inside the active scope.
+		// Missing cards fall through to addTaskDependency's own "missing_task" path
+		// to preserve the existing error message.
+		const taskRecord = findTaskRecord(runtimeState, input.taskId);
+		if (taskRecord) {
+			assertCardInScope(input.threadScope, input.taskId, taskRecord.task.threadId);
+		}
+		const linkedRecord = findTaskRecord(runtimeState, input.linkedTaskId);
+		if (linkedRecord) {
+			assertCardInScope(input.threadScope, input.linkedTaskId, linkedRecord.task.threadId);
+		}
 		const linked = addTaskDependency(runtimeState.board, input.taskId, input.linkedTaskId);
 		if (!linked.added || !linked.dependency) {
 			throw new Error(getLinkFailureMessage(linked.reason));
@@ -684,7 +717,12 @@ async function unlinkTasks(input: { cwd: string; dependencyId: string; projectPa
 	};
 }
 
-async function startTask(input: { cwd: string; taskId: string; projectPath?: string }): Promise<JsonRecord> {
+async function startTask(input: {
+	cwd: string;
+	taskId: string;
+	projectPath?: string;
+	threadScope: ThreadScope;
+}): Promise<JsonRecord> {
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
 	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
 	const runtimeClient = createRuntimeTrpcClient(workspaceId);
@@ -705,6 +743,8 @@ async function startTask(input: { cwd: string; taskId: string; projectPath?: str
 	if (!task) {
 		throw new Error(`Task "${input.taskId}" could not be resolved.`);
 	}
+	// Reject before any worktree/session side effects when out of scope.
+	assertCardInScope(input.threadScope, input.taskId, task.threadId);
 
 	const existingSession = runtimeState.sessions[task.id] ?? null;
 	const shouldStartSession =
@@ -802,12 +842,14 @@ async function trashTaskById(input: {
 	projectPath?: string;
 	workspaceRepoPath: string;
 	runtimeClient: ReturnType<typeof createRuntimeTrpcClient>;
+	threadScope: ThreadScope;
 }): Promise<TrashTaskExecutionResult> {
 	const mutation = await mutateWorkspaceState<TrashTaskMutationValue>(input.workspaceRepoPath, (latestState) => {
 		const latestRecord = findTaskRecord(latestState, input.taskId);
 		if (!latestRecord) {
 			throw new Error(`Task "${input.taskId}" was not found in workspace ${input.workspaceRepoPath}.`);
 		}
+		assertCardInScope(input.threadScope, input.taskId, latestRecord.task.threadId);
 		if (latestRecord.columnId === "trash") {
 			return {
 				board: latestState.board,
@@ -867,6 +909,7 @@ async function trashTaskById(input: {
 			cwd: input.cwd,
 			taskId: readyTaskId,
 			projectPath: input.projectPath,
+			threadScope: input.threadScope,
 		});
 		autoStartedTasks.push(started);
 	}
@@ -890,6 +933,7 @@ async function trashTask(input: {
 	taskId?: string;
 	column?: ListTaskColumn;
 	projectPath?: string;
+	threadScope: ThreadScope;
 }): Promise<JsonRecord> {
 	const target = resolveTaskCommandTarget(input, "task done");
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
@@ -903,6 +947,7 @@ async function trashTask(input: {
 			projectPath: input.projectPath,
 			workspaceRepoPath,
 			runtimeClient,
+			threadScope: input.threadScope,
 		});
 		if (trashed.alreadyInTrash) {
 			return {
@@ -926,7 +971,11 @@ async function trashTask(input: {
 	}
 
 	const initialState = await runtimeClient.workspace.getState.query();
-	const targetTasks = findTasksInColumn(initialState, target.column);
+	// A scoped column sweep only touches cards on the active lane; other lanes'
+	// cards in this column are left untouched (the hard wall).
+	const targetTasks = findTasksInColumn(initialState, target.column).filter(({ task }) =>
+		isCardInScope(input.threadScope, task.threadId),
+	);
 	if (targetTasks.length === 0) {
 		return {
 			ok: true,
@@ -950,6 +999,7 @@ async function trashTask(input: {
 				projectPath: input.projectPath,
 				workspaceRepoPath,
 				runtimeClient,
+				threadScope: input.threadScope,
 			}),
 		);
 	}
@@ -979,6 +1029,7 @@ async function deleteTaskCommand(input: {
 	taskId?: string;
 	column?: ListTaskColumn;
 	projectPath?: string;
+	threadScope: ThreadScope;
 }): Promise<JsonRecord> {
 	const target = resolveTaskCommandTarget(input, "task delete");
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
@@ -992,9 +1043,13 @@ async function deleteTaskCommand(input: {
 						if (!record) {
 							throw new Error(`Task "${target.taskId}" was not found in workspace ${workspaceRepoPath}.`);
 						}
+						assertCardInScope(input.threadScope, target.taskId, record.task.threadId);
 						return [record];
 					})()
-				: findTasksInColumn(latestState, target.column);
+				: // A scoped column delete only removes the active lane's cards.
+					findTasksInColumn(latestState, target.column).filter(({ task }) =>
+						isCardInScope(input.threadScope, task.threadId),
+					);
 
 		if (latestTargetRecords.length === 0) {
 			return {
@@ -1112,6 +1167,9 @@ async function runTaskCommand(handler: () => Promise<JsonRecord>): Promise<void>
 	}
 }
 
+const THREAD_ID_OPTION_DESCRIPTION =
+	"Board thread (sprint lane) scope. Defaults to $KANBAN_THREAD_SCOPE. Mutating commands are walled to this lane unless $KANBAN_THREAD_ROLE=review_merge.";
+
 export function registerTaskCommand(program: Command): void {
 	const task = program.command("task").alias("tasks").description("Manage Kanban board tasks from the CLI.");
 
@@ -1124,13 +1182,15 @@ export function registerTaskCommand(program: Command): void {
 			"Filter column: backlog | in_progress | review | done. trash is also accepted.",
 			parseListColumn,
 		)
-		.action(async (options: { projectPath?: string; column?: ListTaskColumn }) => {
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
+		.action(async (options: { projectPath?: string; column?: ListTaskColumn; threadId?: string }) => {
 			await runTaskCommand(
 				async () =>
 					await listTasks({
 						cwd: process.cwd(),
 						projectPath: options.projectPath,
 						column: options.column,
+						threadScope: resolveThreadScope(options.threadId, process.env),
 					}),
 			);
 		});
@@ -1158,6 +1218,7 @@ export function registerTaskCommand(program: Command): void {
 			"--cline-reasoning-effort <level>",
 			"Cline reasoning effort override: default | low | medium | high | xhigh.",
 		)
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
 		.action(
 			async (options: {
 				title?: string;
@@ -1171,6 +1232,7 @@ export function registerTaskCommand(program: Command): void {
 				clineProvider?: string;
 				clineModel?: string;
 				clineReasoningEffort?: string;
+				threadId?: string;
 			}) => {
 				await runTaskCommand(
 					async () =>
@@ -1189,6 +1251,7 @@ export function registerTaskCommand(program: Command): void {
 								modelId: parseOptionalStringOrDefault(options.clineModel) ?? undefined,
 								reasoningEffort: parseTaskClineReasoningEffort(options.clineReasoningEffort),
 							}),
+							threadScope: resolveThreadScope(options.threadId, process.env),
 						}),
 				);
 			},
@@ -1218,6 +1281,7 @@ export function registerTaskCommand(program: Command): void {
 			"--cline-reasoning-effort <level>",
 			'Cline reasoning effort override: default | low | medium | high | xhigh. Use "inherit" to clear.',
 		)
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
 		.action(
 			async (options: {
 				taskId: string;
@@ -1232,6 +1296,7 @@ export function registerTaskCommand(program: Command): void {
 				clineProvider?: string;
 				clineModel?: string;
 				clineReasoningEffort?: string;
+				threadId?: string;
 			}) => {
 				await runTaskCommand(
 					async () =>
@@ -1249,6 +1314,7 @@ export function registerTaskCommand(program: Command): void {
 							clineProviderId: parseOptionalStringOrDefault(options.clineProvider),
 							clineModelId: parseOptionalStringOrDefault(options.clineModel),
 							clineReasoningEffort: parseTaskClineReasoningEffort(options.clineReasoningEffort),
+							threadScope: resolveThreadScope(options.threadId, process.env),
 						}),
 				);
 			},
@@ -1265,17 +1331,21 @@ export function registerTaskCommand(program: Command): void {
 			parseListColumn,
 		)
 		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
-		.action(async (options: { taskId?: string; column?: ListTaskColumn; projectPath?: string }) => {
-			await runTaskCommand(
-				async () =>
-					await trashTask({
-						cwd: process.cwd(),
-						taskId: options.taskId,
-						column: options.column,
-						projectPath: options.projectPath,
-					}),
-			);
-		});
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
+		.action(
+			async (options: { taskId?: string; column?: ListTaskColumn; projectPath?: string; threadId?: string }) => {
+				await runTaskCommand(
+					async () =>
+						await trashTask({
+							cwd: process.cwd(),
+							taskId: options.taskId,
+							column: options.column,
+							projectPath: options.projectPath,
+							threadScope: resolveThreadScope(options.threadId, process.env),
+						}),
+				);
+			},
+		);
 
 	task
 		.command("delete")
@@ -1287,17 +1357,21 @@ export function registerTaskCommand(program: Command): void {
 			parseListColumn,
 		)
 		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
-		.action(async (options: { taskId?: string; column?: ListTaskColumn; projectPath?: string }) => {
-			await runTaskCommand(
-				async () =>
-					await deleteTaskCommand({
-						cwd: process.cwd(),
-						taskId: options.taskId,
-						column: options.column,
-						projectPath: options.projectPath,
-					}),
-			);
-		});
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
+		.action(
+			async (options: { taskId?: string; column?: ListTaskColumn; projectPath?: string; threadId?: string }) => {
+				await runTaskCommand(
+					async () =>
+						await deleteTaskCommand({
+							cwd: process.cwd(),
+							taskId: options.taskId,
+							column: options.column,
+							projectPath: options.projectPath,
+							threadScope: resolveThreadScope(options.threadId, process.env),
+						}),
+				);
+			},
+		);
 
 	task
 		.command("link")
@@ -1321,7 +1395,8 @@ export function registerTaskCommand(program: Command): void {
 				"",
 			].join("\n"),
 		)
-		.action(async (options: { taskId: string; linkedTaskId: string; projectPath?: string }) => {
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
+		.action(async (options: { taskId: string; linkedTaskId: string; projectPath?: string; threadId?: string }) => {
 			await runTaskCommand(
 				async () =>
 					await linkTasks({
@@ -1329,6 +1404,7 @@ export function registerTaskCommand(program: Command): void {
 						taskId: options.taskId,
 						linkedTaskId: options.linkedTaskId,
 						projectPath: options.projectPath,
+						threadScope: resolveThreadScope(options.threadId, process.env),
 					}),
 			);
 		});
@@ -1354,13 +1430,15 @@ export function registerTaskCommand(program: Command): void {
 		.description("Start a task session and move task to in_progress.")
 		.requiredOption("--task-id <id>", "Task ID.")
 		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
-		.action(async (options: { taskId: string; projectPath?: string }) => {
+		.option("--thread-id <id>", THREAD_ID_OPTION_DESCRIPTION)
+		.action(async (options: { taskId: string; projectPath?: string; threadId?: string }) => {
 			await runTaskCommand(
 				async () =>
 					await startTask({
 						cwd: process.cwd(),
 						taskId: options.taskId,
 						projectPath: options.projectPath,
+						threadScope: resolveThreadScope(options.threadId, process.env),
 					}),
 			);
 		});

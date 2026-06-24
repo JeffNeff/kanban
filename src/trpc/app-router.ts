@@ -6,6 +6,12 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import { z } from "zod";
 
 import type {
+	RuntimeBoardThreadCreateRequest,
+	RuntimeBoardThreadDeleteRequest,
+	RuntimeBoardThreadMutationResponse,
+	RuntimeBoardThreadRenameRequest,
+	RuntimeBoardThreadReorderRequest,
+	RuntimeCardThreadSetRequest,
 	RuntimeClineAccountBalanceResponse,
 	RuntimeClineAccountOrganizationsResponse,
 	RuntimeClineAccountProfileResponse,
@@ -102,6 +108,12 @@ import type {
 	RuntimeWorktreeEnsureResponse,
 } from "../core/api-contract";
 import {
+	runtimeBoardThreadCreateRequestSchema,
+	runtimeBoardThreadDeleteRequestSchema,
+	runtimeBoardThreadMutationResponseSchema,
+	runtimeBoardThreadRenameRequestSchema,
+	runtimeBoardThreadReorderRequestSchema,
+	runtimeCardThreadSetRequestSchema,
 	runtimeClineAccountBalanceResponseSchema,
 	runtimeClineAccountOrganizationsResponseSchema,
 	runtimeClineAccountProfileResponseSchema,
@@ -359,6 +371,26 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeWorkspaceStateSaveRequest,
 		) => Promise<RuntimeWorkspaceStateResponse>;
+		createBoardThread: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeBoardThreadCreateRequest,
+		) => Promise<RuntimeBoardThreadMutationResponse>;
+		renameBoardThread: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeBoardThreadRenameRequest,
+		) => Promise<RuntimeBoardThreadMutationResponse>;
+		deleteBoardThread: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeBoardThreadDeleteRequest,
+		) => Promise<RuntimeBoardThreadMutationResponse>;
+		reorderBoardThreads: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeBoardThreadReorderRequest,
+		) => Promise<RuntimeBoardThreadMutationResponse>;
+		setCardThread: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeCardThreadSetRequest,
+		) => Promise<RuntimeBoardThreadMutationResponse>;
 		loadWorkspaceChanges: (scope: RuntimeTrpcWorkspaceScope) => Promise<RuntimeWorkspaceChangesResponse>;
 		loadGitLog: (scope: RuntimeTrpcWorkspaceScope, input: RuntimeGitLogRequest) => Promise<RuntimeGitLogResponse>;
 		loadGitRefs: (
@@ -703,6 +735,36 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeWorkspaceStateResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.workspaceApi.saveState(ctx.workspaceScope, input);
+			}),
+		createBoardThread: workspaceProcedure
+			.input(runtimeBoardThreadCreateRequestSchema)
+			.output(runtimeBoardThreadMutationResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.workspaceApi.createBoardThread(ctx.workspaceScope, input);
+			}),
+		renameBoardThread: workspaceProcedure
+			.input(runtimeBoardThreadRenameRequestSchema)
+			.output(runtimeBoardThreadMutationResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.workspaceApi.renameBoardThread(ctx.workspaceScope, input);
+			}),
+		deleteBoardThread: workspaceProcedure
+			.input(runtimeBoardThreadDeleteRequestSchema)
+			.output(runtimeBoardThreadMutationResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.workspaceApi.deleteBoardThread(ctx.workspaceScope, input);
+			}),
+		reorderBoardThreads: workspaceProcedure
+			.input(runtimeBoardThreadReorderRequestSchema)
+			.output(runtimeBoardThreadMutationResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.workspaceApi.reorderBoardThreads(ctx.workspaceScope, input);
+			}),
+		setCardThread: workspaceProcedure
+			.input(runtimeCardThreadSetRequestSchema)
+			.output(runtimeBoardThreadMutationResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.workspaceApi.setCardThread(ctx.workspaceScope, input);
 			}),
 		getWorkspaceChanges: workspaceProcedure.output(runtimeWorkspaceChangesResponseSchema).query(async ({ ctx }) => {
 			return await ctx.workspaceApi.loadWorkspaceChanges(ctx.workspaceScope);
