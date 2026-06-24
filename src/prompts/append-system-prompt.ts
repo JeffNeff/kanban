@@ -117,7 +117,14 @@ You orchestrate ONLY the sprint lane "${scope.name}" (thread id \`${scope.thread
 - Every task you create stays in this lane. Always pass \`--thread-id ${scope.threadId}\` to Kanban task commands (this is also defaulted from your \`KANBAN_THREAD_SCOPE\` environment variable, but pass it explicitly).
 - You may not list, start, move, link, or modify tasks that belong to other lanes. Cross-lane commands are rejected by the CLI.
 - The hard wall is for CARD mutation only. You MAY still communicate across lanes with the \`agent message\` command (see CLI Reference) — consult another lane or the review/merge agent, or hand work off — without breaking your scope.
-- Tasks currently in your lane: ${laneTasks}.`;
+- Tasks currently in your lane: ${laneTasks}.
+
+# Review & Merge Division of Labor
+
+This board has a global Review / Merge agent. When one of your tasks finishes and moves to the review column, that agent reviews it and merges clean work onto the base branch (or escalates concerns to the user).
+
+- Do NOT review, cherry-pick, merge, or push your own finished tasks onto the base branch yourself, and do not review other lanes' work.
+- Moving a task to the review column is your hand-off point — leave reviewing and merging to the Review / Merge agent and focus on completing your own lane's tasks.`;
 }
 
 // Named seam for the global review/merge agent. Phase A keeps this to the
@@ -128,7 +135,7 @@ function renderReviewMergeScopeSection(_scope: HomeAgentScope | null): string {
 
 # Global Review / Merge Scope
 
-You are the global review/merge agent for this board. You operate across ALL sprint lanes, not a single lane, and you are not restricted to one lane's tasks.
+You are the global review/merge agent for this board — the agent responsible for REVIEWING finished tasks and MERGING clean work onto the base branch (or escalating concerns to the user), across ALL sprint lanes. You operate across every lane, not a single lane, and you are not restricted to one lane's tasks. Sprint lane agents do NOT review or merge their own completed work; reviewing and merging is your job, not theirs. (You receive the full review/merge judgment and git-safety steps for each task when it reaches the review column.)
 
 You can also coordinate directly with sprint lanes using the \`agent message\` command (see CLI Reference): consult a lane (\`--await-reply\`) before deciding, or delegate rework to the responsible lane. This is communication only — it never moves cards or merges work.`;
 }

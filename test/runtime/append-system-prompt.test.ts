@@ -89,6 +89,7 @@ describe("renderAppendSystemPrompt", () => {
 		const rendered = renderAppendSystemPrompt("kanban");
 		expect(rendered).not.toContain("Sprint Lane Scope");
 		expect(rendered).not.toContain("Global Review / Merge Scope");
+		expect(rendered).not.toContain("Review & Merge Division of Labor");
 	});
 
 	it("appends a sprint lane hard-scope section with lane name and task ids", () => {
@@ -107,6 +108,24 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).toContain("KANBAN_THREAD_SCOPE");
 		expect(rendered).toContain("`task-1`, `task-2`");
 		expect(rendered).not.toContain("Global Review / Merge Scope");
+	});
+
+	it("tells sprint lane agents to leave reviewing and merging to the Review / Merge agent", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: {
+				role: "sprint",
+				threadId: "sprint-alpha",
+				name: "Alpha Sprint",
+				taskIds: ["task-1"],
+			},
+		});
+		expect(rendered).toContain("Review & Merge Division of Labor");
+		expect(rendered).toContain("This board has a global Review / Merge agent.");
+		expect(rendered).toContain(
+			"Do NOT review, cherry-pick, merge, or push your own finished tasks onto the base branch yourself",
+		);
+		expect(rendered).toContain("do not review other lanes' work");
 	});
 
 	it("renders 'none yet' when a sprint lane has no tasks", () => {
@@ -133,7 +152,10 @@ describe("renderAppendSystemPrompt", () => {
 		});
 		expect(rendered).toContain("Global Review / Merge Scope");
 		expect(rendered).toContain("across ALL sprint lanes");
+		expect(rendered).toContain("responsible for REVIEWING finished tasks and MERGING clean work");
+		expect(rendered).toContain("Sprint lane agents do NOT review or merge their own completed work");
 		expect(rendered).not.toContain("Sprint Lane Scope (hard boundary)");
+		expect(rendered).not.toContain("Review & Merge Division of Labor");
 	});
 });
 
