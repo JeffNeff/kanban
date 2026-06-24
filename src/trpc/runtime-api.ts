@@ -44,11 +44,15 @@ import {
 	parseTaskSessionStartRequest,
 	parseTaskSessionStopRequest,
 } from "../core/api-validation";
-import { type HomeAgentScope, resolveHomeAgentScope } from "../core/home-agent-scope";
-import { isHomeAgentSessionId } from "../core/home-agent-session";
+import { type HomeAgentScope, resolveHomeAgentScope, synthesizeHomeAgentScope } from "../core/home-agent-scope";
+import { createHomeAgentSessionId, isHomeAgentSessionId } from "../core/home-agent-session";
+import { DEFAULT_SPRINT_THREAD_ID } from "../core/task-board-mutations";
 import { resolveTaskTitle } from "../core/task-title.js";
 import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
-import { createJarvisHomeAgentQueryService } from "../jarvis/jarvis-home-agent-query-service";
+import {
+	createJarvisHomeAgentQueryService,
+	type JarvisHomeAgentQueryService,
+} from "../jarvis/jarvis-home-agent-query-service";
 import { createJarvisRealtimeService } from "../jarvis/jarvis-realtime-service";
 import { openInBrowser } from "../server/browser";
 import { loadWorkspaceBoardByIdCached } from "../state/workspace-state";
@@ -65,6 +69,10 @@ export interface CreateRuntimeApiDependencies {
 	// Reads the (thread-normalized) board for a workspace; used to resolve the
 	// home sidebar agent's lane scope. Defaults to the cached on-disk loader.
 	loadWorkspaceBoard?: (workspaceId: string) => Promise<RuntimeBoardData>;
+	// The headless Jarvis home-agent query service. Defaults to the real one;
+	// injectable so tests can assert the resolved thread/scope without launching
+	// Claude Code.
+	jarvisHomeAgentQueryService?: JarvisHomeAgentQueryService;
 	setActiveRuntimeConfig: (config: RuntimeConfigState) => void;
 	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
 	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
@@ -108,7 +116,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 	const jarvisRealtimeService = createJarvisRealtimeService({
 		credentialService: jarvisCredentialService,
 	});
-	const jarvisHomeAgentQueryService = createJarvisHomeAgentQueryService();
+	const jarvisHomeAgentQueryService = deps.jarvisHomeAgentQueryService ?? createJarvisHomeAgentQueryService();
 	const clineMcpSettingsService = createClineMcpSettingsService();
 	const clineMcpRuntimeService = createClineMcpRuntimeService({
 		onAuthStatusesChanged: (statuses) => {
@@ -236,10 +244,22 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		askJarvisHomeAgent: async (workspaceScope, input) => {
 			const body = parseJarvisHomeAgentAskRequest(input);
 			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
+			// Resolve the targeted lane (default sprint lane when none was specified)
+			// and its scope so the headless query runs against the right home-agent
+			// session and inherits the same lane-scoped prompt + KANBAN_THREAD_* env the
+			// interactive sidebar agent gets. Fall back to a board-free scope when the
+			// board can't be read so the agent is still walled to the requested lane.
+			const threadId = body.threadId ?? DEFAULT_SPRINT_THREAD_ID;
+			const homeAgentSessionId = createHomeAgentSessionId(workspaceScope.workspaceId, threadId, "claude");
+			const homeAgentScope =
+				(await resolveHomeAgentScopeForSession(workspaceScope, homeAgentSessionId)) ??
+				synthesizeHomeAgentScope(threadId);
 			return await jarvisHomeAgentQueryService.ask({
 				workspaceId: workspaceScope.workspaceId,
 				workspacePath: workspaceScope.workspacePath,
 				message: body.message,
+				threadId,
+				homeAgentScope,
 				runtimeConfig: scopedRuntimeConfig,
 			});
 		},

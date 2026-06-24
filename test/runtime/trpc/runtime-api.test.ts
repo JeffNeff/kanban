@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeConfigState } from "../../../src/config/runtime-config";
-import type { RuntimeTaskSessionSummary } from "../../../src/core/api-contract";
+import type { RuntimeBoardData, RuntimeTaskSessionSummary } from "../../../src/core/api-contract";
 import { createTempDir } from "../../utilities/temp-dir";
 
 const agentRegistryMocks = vi.hoisted(() => ({
@@ -128,6 +128,12 @@ vi.mock("../../../src/server/browser.js", () => ({
 	openInBrowser: browserMocks.openInBrowser,
 }));
 
+import { createHomeAgentSessionId } from "../../../src/core/home-agent-session";
+import { DEFAULT_SPRINT_THREAD_ID, REVIEW_MERGE_THREAD_ID } from "../../../src/core/task-board-mutations";
+import type {
+	JarvisHomeAgentQueryRequest,
+	JarvisHomeAgentQueryResult,
+} from "../../../src/jarvis/jarvis-home-agent-query-service";
 import type { RuntimeTrpcContext } from "../../../src/trpc/app-router";
 import { type CreateRuntimeApiDependencies, createRuntimeApi } from "../../../src/trpc/runtime-api";
 
@@ -3101,5 +3107,106 @@ describe("createRuntimeApi Jarvis config + realtime", () => {
 		expect(response.ok).toBe(false);
 		expect("token" in response).toBe(false);
 		expect((response as { token?: unknown }).token).toBeUndefined();
+	});
+});
+
+describe("createRuntimeApi askJarvisHomeAgent thread routing", () => {
+	const board: RuntimeBoardData = {
+		columns: [],
+		dependencies: [],
+		threads: [
+			{ id: DEFAULT_SPRINT_THREAD_ID, name: "Sprint 1", role: "sprint", color: "#000", order: 1 },
+			{ id: "thread-xyz", name: "Sprint 2", role: "sprint", color: "#111", order: 2 },
+			{ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", color: "#222", order: 0 },
+		],
+	};
+
+	function createAskApi(options: { loadWorkspaceBoard?: () => Promise<RuntimeBoardData> } = {}) {
+		const ask = vi.fn<(request: JarvisHomeAgentQueryRequest) => Promise<JarvisHomeAgentQueryResult>>(async () => ({
+			ok: true,
+			reply: "ok",
+		}));
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "ws-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			loadWorkspaceBoard: vi.fn(options.loadWorkspaceBoard ?? (async () => board)),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(),
+			getScopedClineTaskSessionService: vi.fn(),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+			jarvisHomeAgentQueryService: { ask },
+		});
+		return { api, ask };
+	}
+
+	it("routes a non-default thread to its own home-agent session and sprint scope", async () => {
+		const { api, ask } = createAskApi();
+
+		await api.askJarvisHomeAgent(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{
+				message: "How is Sprint 2 doing?",
+				threadId: "thread-xyz",
+			},
+		);
+
+		const request = ask.mock.calls[0]?.[0];
+		expect(request?.threadId).toBe("thread-xyz");
+		expect(request?.homeAgentScope).toMatchObject({ role: "sprint", threadId: "thread-xyz", name: "Sprint 2" });
+		// The minted session id targets Sprint 2's agent, NOT the sprint-default one.
+		expect(createHomeAgentSessionId("ws-1", request?.threadId ?? "", "claude")).toBe(
+			"__home_agent__:ws-1:thread-xyz:claude",
+		);
+		expect(request?.threadId).not.toBe(DEFAULT_SPRINT_THREAD_ID);
+	});
+
+	it("defaults to the primary sprint lane when no thread is specified", async () => {
+		const { api, ask } = createAskApi();
+
+		await api.askJarvisHomeAgent(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ message: "How many tasks are running?" },
+		);
+
+		const request = ask.mock.calls[0]?.[0];
+		expect(request?.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+		expect(request?.homeAgentScope).toMatchObject({ role: "sprint", threadId: DEFAULT_SPRINT_THREAD_ID });
+	});
+
+	it("resolves the review/merge lane to a global (review_merge) scope", async () => {
+		const { api, ask } = createAskApi();
+
+		await api.askJarvisHomeAgent(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ message: "Anything to merge?", threadId: REVIEW_MERGE_THREAD_ID },
+		);
+
+		const request = ask.mock.calls[0]?.[0];
+		expect(request?.threadId).toBe(REVIEW_MERGE_THREAD_ID);
+		expect(request?.homeAgentScope).toMatchObject({ role: "review_merge", threadId: REVIEW_MERGE_THREAD_ID });
+	});
+
+	it("synthesizes a lane scope when the board cannot be read", async () => {
+		const { api, ask } = createAskApi({
+			loadWorkspaceBoard: async () => {
+				throw new Error("board unavailable");
+			},
+		});
+
+		await api.askJarvisHomeAgent(
+			{ workspaceId: "ws-1", workspacePath: "/tmp/repo" },
+			{ message: "Status?", threadId: "thread-xyz" },
+		);
+
+		const request = ask.mock.calls[0]?.[0];
+		// Board-free fallback still walls the agent to the requested lane.
+		expect(request?.threadId).toBe("thread-xyz");
+		expect(request?.homeAgentScope).toMatchObject({
+			role: "sprint",
+			threadId: "thread-xyz",
+			name: "thread-xyz",
+			taskIds: [],
+		});
 	});
 });

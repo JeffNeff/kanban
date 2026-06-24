@@ -10,7 +10,8 @@
 //         reuses the chat seam (targeting that thread's synthetic home-agent
 //         session id) and waits for the settled reply.
 //       * Claude Code (and any other non-Cline terminal agent) has no chat
-//         session, so ask() calls the backend headless endpoint (primary thread).
+//         session, so ask() calls the backend headless endpoint, passing the
+//         resolved threadId so the query targets and scopes to the chosen lane.
 //   - latestPeerMessage: an UNSOLICITED message a sprint-lane agent posts on its
 //     own, tagged with its threadId, surfaced to proactive narration so Jarvis can
 //     relay it. The review/merge lane is intentionally NOT watched here — its
@@ -153,9 +154,10 @@ export function useJarvisHomeAgentChannel(options: UseJarvisHomeAgentChannelOpti
 				}
 			}
 
-			// Non-Cline terminal agent: run a headless query (primary thread only).
+			// Non-Cline terminal agent: run a headless query against the resolved thread
+			// so "ask Sprint 2" targets Sprint 2's lane agent, not the primary lane.
 			if (workspaceId && selectedAgentId) {
-				const response = await askJarvisHomeAgent(workspaceId, trimmed);
+				const response = await askJarvisHomeAgent(workspaceId, trimmed, threadId);
 				if (response.ok) {
 					return { reply: response.reply, timedOut: response.timedOut ?? false };
 				}

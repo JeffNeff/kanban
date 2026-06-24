@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeConfigState } from "../../../src/config/runtime-config";
+import { createHomeAgentSessionId } from "../../../src/core/home-agent-session";
+import { DEFAULT_SPRINT_THREAD_ID } from "../../../src/core/task-board-mutations";
 import {
 	createJarvisHomeAgentQueryService,
 	type HeadlessClaudeRunResult,
@@ -39,6 +41,7 @@ function buildRequest(overrides: Partial<JarvisHomeAgentQueryRequest> = {}): Jar
 		workspaceId: "ws-1",
 		workspacePath: "/work/ws-1",
 		message: "How many tasks are running?",
+		threadId: DEFAULT_SPRINT_THREAD_ID,
 		runtimeConfig: buildRuntimeConfig(),
 		...overrides,
 	};
@@ -157,7 +160,31 @@ describe("createJarvisHomeAgentQueryService", () => {
 		expect(runHeadlessClaude).not.toHaveBeenCalled();
 	});
 
-	it("rejects a second concurrent query for the same workspace", async () => {
+	it("forwards the requested (non-default) thread id to the headless runner", async () => {
+		const runHeadlessClaude = vi.fn(
+			async (_request: JarvisHomeAgentQueryRequest, _timeoutMs: number): Promise<HeadlessClaudeRunResult> => ({
+				stdout: successOutput("Sprint 2 has one task running."),
+				timedOut: false,
+			}),
+		);
+		const service = createJarvisHomeAgentQueryService({ runHeadlessClaude });
+
+		await service.ask(buildRequest({ threadId: "sprint-2" }));
+
+		// The runner mints the home-agent session id from request.threadId, so the
+		// queried agent is __home_agent__:ws-1:sprint-2:claude — NOT the sprint-default
+		// session that the headless path previously always hit.
+		const forwardedThreadId = runHeadlessClaude.mock.calls[0]?.[0]?.threadId;
+		expect(forwardedThreadId).toBe("sprint-2");
+		expect(createHomeAgentSessionId("ws-1", forwardedThreadId ?? "", "claude")).toBe(
+			"__home_agent__:ws-1:sprint-2:claude",
+		);
+		expect(createHomeAgentSessionId("ws-1", forwardedThreadId ?? "", "claude")).not.toContain(
+			DEFAULT_SPRINT_THREAD_ID,
+		);
+	});
+
+	it("rejects a second concurrent query for the same workspace AND thread", async () => {
 		const control: { releaseFirst?: () => void } = {};
 		let callCount = 0;
 		const runHeadlessClaude = vi.fn(
@@ -188,10 +215,37 @@ describe("createJarvisHomeAgentQueryService", () => {
 		const firstResult = await firstPromise;
 		expect(firstResult).toEqual({ ok: true, reply: "first" });
 
-		// Once the first settles, the workspace is free again.
+		// Once the first settles, the (workspace, thread) is free again.
 		const thirdResult = await service.ask(buildRequest());
 		expect(thirdResult).toEqual({ ok: true, reply: "later" });
 		expect(runHeadlessClaude).toHaveBeenCalledTimes(2);
+	});
+
+	it("runs concurrent queries to DIFFERENT threads in the same workspace", async () => {
+		// Block every runner so the two queries genuinely overlap; per-(ws,thread)
+		// keying must let both start instead of rejecting the second.
+		const releasers: Array<() => void> = [];
+		const runHeadlessClaude = vi.fn(
+			async (request: JarvisHomeAgentQueryRequest, _timeoutMs: number): Promise<HeadlessClaudeRunResult> =>
+				await new Promise<HeadlessClaudeRunResult>((resolve) => {
+					releasers.push(() => resolve({ stdout: successOutput(request.threadId), timedOut: false }));
+				}),
+		);
+		const service = createJarvisHomeAgentQueryService({ runHeadlessClaude });
+
+		const first = service.ask(buildRequest({ threadId: "sprint-1" }));
+		await Promise.resolve();
+		const second = service.ask(buildRequest({ threadId: "sprint-2" }));
+		await Promise.resolve();
+
+		// Both reached the runner — neither was rejected as in-flight.
+		expect(runHeadlessClaude).toHaveBeenCalledTimes(2);
+
+		for (const release of releasers) {
+			release();
+		}
+		expect(await first).toEqual({ ok: true, reply: "sprint-1" });
+		expect(await second).toEqual({ ok: true, reply: "sprint-2" });
 	});
 
 	it("surfaces a timeout as timedOut", async () => {

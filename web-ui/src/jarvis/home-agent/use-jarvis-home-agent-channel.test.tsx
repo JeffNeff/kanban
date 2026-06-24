@@ -7,13 +7,14 @@ import {
 } from "@/jarvis/home-agent/use-jarvis-home-agent-channel";
 import type { RuntimeAgentId, RuntimeJarvisHomeAgentAskResponse, RuntimeTaskChatMessage } from "@/runtime/types";
 import { applyTaskChatMessage, resetTaskChatStore } from "@/stores/task-chat-store";
+import type { BoardThread } from "@/types/board";
 
 const mocks = vi.hoisted(() => ({
 	sendTaskChatMessage: vi.fn(
 		async (_taskId: string, _text: string) => ({ ok: true }) as { ok: boolean; message?: string },
 	),
 	askJarvisHomeAgent: vi.fn(
-		async (_workspaceId: string | null, _message: string) =>
+		async (_workspaceId: string | null, _message: string, _threadId?: string) =>
 			({ ok: true, reply: null }) as RuntimeJarvisHomeAgentAskResponse,
 	),
 }));
@@ -42,12 +43,12 @@ interface Harness {
 	unmount: () => void;
 }
 
-function renderChannel(active = true, selectedAgentId: RuntimeAgentId = "cline"): Harness {
+function renderChannel(active = true, selectedAgentId: RuntimeAgentId = "cline", threads: BoardThread[] = []): Harness {
 	const container = document.createElement("div");
 	const root: Root = createRoot(container);
 	let channel: JarvisHomeAgentChannel | null = null;
 	function HarnessComponent() {
-		channel = useJarvisHomeAgentChannel({ workspaceId: "ws-1", selectedAgentId, active, threads: [] });
+		channel = useJarvisHomeAgentChannel({ workspaceId: "ws-1", selectedAgentId, active, threads });
 		return null;
 	}
 	act(() => {
@@ -128,12 +129,55 @@ describe("useJarvisHomeAgentChannel", () => {
 			await Promise.resolve();
 		});
 
-		expect(mocks.askJarvisHomeAgent).toHaveBeenCalledWith("ws-1", "How many tasks are running?");
+		// With no selector, the headless query targets the primary (default) lane.
+		expect(mocks.askJarvisHomeAgent).toHaveBeenCalledWith("ws-1", "How many tasks are running?", "sprint-default");
 		// Claude Code has no chat seam, so the chat-seam transport is never used.
 		expect(mocks.sendTaskChatMessage).not.toHaveBeenCalled();
 		await expect(askPromise).resolves.toEqual({ reply: "Two are running.", timedOut: false });
 		// No chat-seam session means no home-agent task id and no peer-message path.
 		expect(harness.getChannel().homeAgentTaskId).toBeNull();
+
+		harness.unmount();
+	});
+
+	it("forwards the resolved thread id when a Claude Code ask selects a thread", async () => {
+		mocks.askJarvisHomeAgent.mockResolvedValue({ ok: true, reply: "Sprint 2 is busy." });
+		const threads: BoardThread[] = [
+			{ id: "sprint-default", name: "Sprint 1", role: "sprint", color: "#000", order: 0 },
+			{ id: "thread-xyz", name: "Sprint 2", role: "sprint", color: "#111", order: 1 },
+			{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#222", order: 2 },
+		];
+		const harness = renderChannel(true, "claude", threads);
+
+		// A by-name selector resolves to that lane's thread id...
+		act(() => {
+			void harness.getChannel().ask("Status?", { sprintName: "Sprint 2" });
+		});
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(mocks.askJarvisHomeAgent).toHaveBeenLastCalledWith("ws-1", "Status?", "thread-xyz");
+
+		// ...an explicit threadId selector passes straight through...
+		act(() => {
+			void harness.getChannel().ask("Status?", { threadId: "thread-xyz" });
+		});
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(mocks.askJarvisHomeAgent).toHaveBeenLastCalledWith("ws-1", "Status?", "thread-xyz");
+
+		// ...and the review/merge role resolves to the review-merge lane.
+		act(() => {
+			void harness.getChannel().ask("Anything to merge?", { role: "review_merge" });
+		});
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(mocks.askJarvisHomeAgent).toHaveBeenLastCalledWith("ws-1", "Anything to merge?", "review-merge");
 
 		harness.unmount();
 	});

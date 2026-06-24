@@ -10,22 +10,27 @@
 // manager uses for the Claude Code home agent (`prepareAgentLaunch` for the
 // `claude` adapter, keyed by the synthetic home-agent session id): same cwd, same
 // `--settings` hooks file, same `--append-system-prompt` ("Kanban Sidebar" board
-// prompt), same `--dangerously-skip-permissions`, same env. That makes the
-// headless agent behave like the Kanban sidebar agent — it has the kanban CLI and
-// board context and can perform the board actions Jarvis asks for, then report
-// back. The only additions are the headless print flags (`--print
-// --output-format json`) plus the question as the prompt.
+// prompt), same `--dangerously-skip-permissions`, same env. The session id is
+// minted from the REQUESTED thread (sprint lane / review-merge lane), and the
+// resolved lane scope is forwarded so the headless agent gets the same
+// lane-scoped append-system-prompt and `KANBAN_THREAD_*` env the interactive
+// sidebar agent gets — i.e. "ask Sprint 2" actually targets and scopes to Sprint
+// 2's lane. That makes the headless agent behave like the Kanban sidebar agent —
+// it has the kanban CLI and board context and can perform the board actions
+// Jarvis asks for, then report back. The only additions are the headless print
+// flags (`--print --output-format json`) plus the question as the prompt.
 //
 // Robustness: a hard per-query timeout, at most one in-flight query per
-// workspace (concurrent calls are rejected, not queued), and the full transcript
-// is never logged.
+// (workspace, thread) — so different threads can be queried concurrently, but a
+// single lane is serialized (concurrent calls to the SAME lane are rejected, not
+// queued) — and the full transcript is never logged.
 import { execFile } from "node:child_process";
 
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import type { RuntimeConfigState } from "../config/runtime-config";
+import type { HomeAgentScope } from "../core/home-agent-scope";
 import { createHomeAgentSessionId } from "../core/home-agent-session";
-import { DEFAULT_SPRINT_THREAD_ID } from "../core/task-board-mutations";
 import { resolveAgentCommand } from "../terminal/agent-registry";
 import { prepareAgentLaunch } from "../terminal/agent-session-adapters";
 
@@ -36,6 +41,15 @@ export interface JarvisHomeAgentQueryRequest {
 	workspaceId: string;
 	workspacePath: string;
 	message: string;
+	/** Board-thread id (sprint lane / review-merge lane) to target and scope to. */
+	threadId: string;
+	/**
+	 * The resolved lane scope for `threadId`. Drives the lane-scoped
+	 * append-system-prompt and the `KANBAN_THREAD_*` env injected onto the headless
+	 * subprocess (review_merge role runs global/unscoped). Null only when the board
+	 * could not be read; the agent then runs without lane scoping.
+	 */
+	homeAgentScope?: HomeAgentScope | null;
 	runtimeConfig: RuntimeConfigState;
 }
 
@@ -190,7 +204,10 @@ const defaultHeadlessClaudeRunner: HeadlessClaudeRunner = async (request, timeou
 	if (!command) {
 		throw new Error("Claude Code CLI is not installed or not on PATH.");
 	}
-	const taskId = createHomeAgentSessionId(request.workspaceId, DEFAULT_SPRINT_THREAD_ID, "claude");
+	// Mint the session id from the REQUESTED thread so the query targets the right
+	// lane's home agent (e.g. __home_agent__:<ws>:<sprint-2>:claude), not always the
+	// default sprint lane.
+	const taskId = createHomeAgentSessionId(request.workspaceId, request.threadId, "claude");
 	const launch = await prepareAgentLaunch({
 		taskId,
 		agentId: "claude",
@@ -205,6 +222,10 @@ const defaultHeadlessClaudeRunner: HeadlessClaudeRunner = async (request, timeou
 		// Including workspaceId makes the adapter attach the same hooks `--settings`
 		// file and hook env the interactive home agent uses.
 		workspaceId: request.workspaceId,
+		// Forward the lane scope so prepareAgentLaunch injects the lane-scoped
+		// append-system-prompt and KANBAN_THREAD_SCOPE/KANBAN_THREAD_ROLE env, exactly
+		// as the interactive terminal/cline launch does (review_merge → global).
+		homeAgentScope: request.homeAgentScope ?? null,
 	});
 	const binary = launch.binary ?? command.binary;
 	const args = [...launch.args, "--print", "--output-format", "json", request.message];
@@ -217,8 +238,13 @@ export function createJarvisHomeAgentQueryService(
 ): JarvisHomeAgentQueryService {
 	const runHeadlessClaude = options.runHeadlessClaude ?? defaultHeadlessClaudeRunner;
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-	// At most one headless query per workspace at a time.
-	const inFlightWorkspaceIds = new Set<string>();
+	// At most one headless query per (workspace, thread) at a time. Keying on the
+	// thread (not just the workspace) lets Jarvis query different lanes concurrently
+	// — e.g. "ask Sprint 1" then immediately "ask Sprint 2" — while still serializing
+	// repeated questions to the SAME lane (a single headless agent per lane).
+	const inFlightKeys = new Set<string>();
+	// NUL can't appear in a workspace or thread id, so it's an unambiguous separator.
+	const inFlightKey = (workspaceId: string, threadId: string): string => `${workspaceId}\u0000${threadId}`;
 
 	const ask = async (request: JarvisHomeAgentQueryRequest): Promise<JarvisHomeAgentQueryResult> => {
 		if (!request.runtimeConfig.jarvisEnabled) {
@@ -228,14 +254,15 @@ export function createJarvisHomeAgentQueryService(
 		if (!message) {
 			return { ok: false, reply: null, error: "Cannot send an empty message to the Kanban agent." };
 		}
-		if (inFlightWorkspaceIds.has(request.workspaceId)) {
+		const key = inFlightKey(request.workspaceId, request.threadId);
+		if (inFlightKeys.has(key)) {
 			return {
 				ok: false,
 				reply: null,
-				error: "The Kanban sidebar agent is still answering a previous question. Try again in a moment.",
+				error: "That Kanban lane's agent is still answering a previous question. Try again in a moment.",
 			};
 		}
-		inFlightWorkspaceIds.add(request.workspaceId);
+		inFlightKeys.add(key);
 		try {
 			const run = await runHeadlessClaude({ ...request, message }, timeoutMs);
 			if (run.timedOut) {
@@ -254,7 +281,7 @@ export function createJarvisHomeAgentQueryService(
 		} catch (error) {
 			return { ok: false, reply: null, error: error instanceof Error ? error.message : String(error) };
 		} finally {
-			inFlightWorkspaceIds.delete(request.workspaceId);
+			inFlightKeys.delete(key);
 		}
 	};
 

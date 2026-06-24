@@ -311,7 +311,8 @@ export function parseJarvisHomeAgentAskRequest(value: unknown): RuntimeJarvisHom
 	if (!message) {
 		throw new Error("Kanban agent message cannot be empty.");
 	}
-	return { message };
+	const threadId = parsed.threadId?.trim();
+	return threadId ? { message, threadId } : { message };
 }
 
 export function parseTaskChatAbortRequest(value: unknown): RuntimeTaskChatAbortRequest {

@@ -1278,11 +1278,16 @@ export type RuntimeJarvisRealtimeSessionResponse = z.infer<typeof runtimeJarvisR
 
 // Solicited round-trip between Jarvis and the Kanban sidebar (home) agent when
 // that agent is Claude Code (or another non-Cline terminal agent). The request
-// carries the spoken question; the response carries the agent's final reply (or
+// carries the spoken question and the resolved board-thread (sprint lane or
+// review/merge lane) it targets; the response carries the agent's final reply (or
 // `timedOut`/`error` when it could not answer). Gated server-side by jarvisEnabled
 // and the workspace scope.
 export const runtimeJarvisHomeAgentAskRequestSchema = z.object({
 	message: z.string(),
+	// The board-thread id (sprint lane / review-merge lane) to query. Omitted →
+	// the primary (default sprint) lane. Drives which `__home_agent__:<ws>:<thread>:claude`
+	// session the headless query targets and the lane scope it runs under.
+	threadId: z.string().optional(),
 });
 export type RuntimeJarvisHomeAgentAskRequest = z.infer<typeof runtimeJarvisHomeAgentAskRequestSchema>;
 

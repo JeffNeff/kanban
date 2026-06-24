@@ -79,14 +79,16 @@ export async function mintJarvisRealtimeToken(
 
 // Solicited ask -> reply round-trip with the Kanban sidebar (home) agent when it
 // runs as a headless terminal agent (Claude Code, etc.) and has no in-browser
-// chat seam. The backend runs a one-shot headless Claude Code query and returns
-// its final reply.
+// chat seam. The backend runs a one-shot headless Claude Code query, scoped to the
+// requested board thread (sprint lane / review-merge lane), and returns its final
+// reply. `threadId` is omitted to target the primary (default sprint) lane.
 export async function askJarvisHomeAgent(
 	workspaceId: string | null,
 	message: string,
+	threadId?: string,
 ): Promise<RuntimeJarvisHomeAgentAskResponse> {
 	const trpcClient = getRuntimeTrpcClient(workspaceId);
-	return await trpcClient.runtime.askJarvisHomeAgent.mutate({ message });
+	return await trpcClient.runtime.askJarvisHomeAgent.mutate(threadId ? { message, threadId } : { message });
 }
 
 export async function saveClineProviderSettings(

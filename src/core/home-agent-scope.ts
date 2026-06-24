@@ -1,6 +1,6 @@
 import type { RuntimeBoardData, RuntimeBoardThreadRole } from "./api-contract";
 import { parseHomeAgentSessionId } from "./home-agent-session";
-import { DEFAULT_SPRINT_THREAD_ID } from "./task-board-mutations";
+import { DEFAULT_SPRINT_THREAD_ID, REVIEW_MERGE_THREAD_ID } from "./task-board-mutations";
 
 // The thread scope a home sidebar agent runs under. Sprint lanes are hard-scoped
 // to their own cards; the single review/merge lane operates globally across every
@@ -47,6 +47,16 @@ export function resolveHomeAgentScope(taskId: string, board: RuntimeBoardData): 
 		name,
 		taskIds: collectLaneTaskIds(board, parsed.threadId, role),
 	};
+}
+
+// Build a lane scope for a thread id WITHOUT consulting the board. Used when the
+// live board can't be read (e.g. a headless Jarvis query whose board load failed)
+// so the agent is still hard-scoped to the requested lane. The review/merge lane
+// is global; every other id is treated as a sprint lane. `taskIds` is empty since
+// the lane contents are unknown without the board.
+export function synthesizeHomeAgentScope(threadId: string): HomeAgentScope {
+	const role: RuntimeBoardThreadRole = threadId === REVIEW_MERGE_THREAD_ID ? "review_merge" : "sprint";
+	return { role, threadId, name: threadId, taskIds: [] };
 }
 
 // The env injected onto the home-agent session so any Kanban CLI commands it
