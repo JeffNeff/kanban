@@ -19,6 +19,7 @@ import {
 	type RuntimeProjectAddRequest,
 	type RuntimeProjectRemoveRequest,
 	type RuntimeShellSessionStartRequest,
+	type RuntimeTaskActivityRequest,
 	type RuntimeTaskChatAbortRequest,
 	type RuntimeTaskChatCancelRequest,
 	type RuntimeTaskChatMessagesRequest,
@@ -54,6 +55,7 @@ import {
 	runtimeProjectAddRequestSchema,
 	runtimeProjectRemoveRequestSchema,
 	runtimeShellSessionStartRequestSchema,
+	runtimeTaskActivityRequestSchema,
 	runtimeTaskChatAbortRequestSchema,
 	runtimeTaskChatCancelRequestSchema,
 	runtimeTaskChatMessagesRequestSchema,
@@ -286,6 +288,18 @@ export function parseTaskChatMessagesRequest(value: unknown): RuntimeTaskChatMes
 		taskId,
 		...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
 		...(before ? { before } : {}),
+	};
+}
+
+export function parseTaskActivityRequest(value: unknown): RuntimeTaskActivityRequest {
+	const parsed = parseWithSchema(runtimeTaskActivityRequestSchema, value);
+	const taskId = parsed.taskId.trim();
+	if (!taskId) {
+		throw new Error("Task activity taskId cannot be empty.");
+	}
+	return {
+		taskId,
+		...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
 	};
 }
 

@@ -366,6 +366,16 @@ export class TerminalSessionManager implements TerminalSessionService {
 		return await entry.terminalStateMirror.getSnapshot();
 	}
 
+	async getRecentOutput(taskId: string): Promise<string | null> {
+		const entry = this.entries.get(taskId);
+		if (!entry?.terminalStateMirror) {
+			// No live PTY mirror (idle, or a process that died across a restart). The
+			// caller falls back to the summary's latest hook activity.
+			return null;
+		}
+		return await entry.terminalStateMirror.getRecentOutput();
+	}
+
 	async startTaskSession(request: StartTaskSessionRequest): Promise<RuntimeTaskSessionSummary> {
 		const entry = this.ensureEntry(request.taskId);
 		entry.restartRequest = {

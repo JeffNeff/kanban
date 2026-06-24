@@ -1430,6 +1430,41 @@ export const runtimeTaskChatMessagesResponseSchema = z.object({
 });
 export type RuntimeTaskChatMessagesResponse = z.infer<typeof runtimeTaskChatMessagesResponseSchema>;
 
+// Where a task's activity (for the Jarvis `get_task_activity` read) was sourced
+// from: a native-Cline chat transcript, a terminal (PTY) agent's recent output,
+// only the latest hook activity, or nothing available.
+export const runtimeTaskActivitySourceSchema = z.enum(["cline", "terminal", "hook", "none"]);
+export type RuntimeTaskActivitySource = z.infer<typeof runtimeTaskActivitySourceSchema>;
+
+export const runtimeTaskActivityRequestSchema = z.object({
+	taskId: z.string(),
+	// Caps how many of the newest Cline chat messages are returned. Terminal
+	// agents have no chat messages, so this only bounds the native-Cline path.
+	// Omitting it returns the full transcript (legacy behavior).
+	limit: z.number().int().positive().max(2000).optional(),
+});
+export type RuntimeTaskActivityRequest = z.infer<typeof runtimeTaskActivityRequestSchema>;
+
+// A unified "what is this agent doing" read that works for BOTH native-Cline and
+// terminal (Claude Code / Codex / …) agents. Native-Cline agents return their
+// chat transcript; terminal agents — whose chat store is empty — instead return
+// the recent terminal output and the latest hook activity, so Jarvis always has
+// something concrete to summarize.
+export const runtimeTaskActivityResponseSchema = z.object({
+	ok: z.boolean(),
+	source: runtimeTaskActivitySourceSchema,
+	// Native-Cline transcript window. Empty for terminal agents.
+	messages: z.array(runtimeTaskChatMessageSchema),
+	// Recent terminal output (plain text, size-bounded) for terminal agents whose
+	// chat store is empty. Null for Cline agents or when no PTY mirror exists.
+	terminalOutput: z.string().nullable().default(null),
+	// The latest captured hook activity (current tool / final message), used to
+	// enrich a terminal agent's summary. Null when none has been captured.
+	hookActivity: runtimeTaskHookActivitySchema.nullable().default(null),
+	error: z.string().optional(),
+});
+export type RuntimeTaskActivityResponse = z.infer<typeof runtimeTaskActivityResponseSchema>;
+
 export const runtimeTaskChatSendRequestSchema = z.object({
 	taskId: z.string(),
 	text: z.string(),

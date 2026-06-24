@@ -68,6 +68,7 @@ class FakeTerminalManager implements TerminalSessionService {
 			rows: 24,
 		}),
 	);
+	getRecentOutput = vi.fn(async (): Promise<string | null> => null);
 	hasActiveSession = vi.fn(() => true);
 	recoverStaleSession = vi.fn((): RuntimeTaskSessionSummary | null => createSummary());
 	writeInput = vi.fn((): RuntimeTaskSessionSummary | null => createSummary());

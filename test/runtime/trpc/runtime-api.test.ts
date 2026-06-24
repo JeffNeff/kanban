@@ -2841,6 +2841,129 @@ describe("createRuntimeApi startTaskSession", () => {
 	});
 });
 
+describe("createRuntimeApi getTaskActivity", () => {
+	const scope = { workspaceId: "workspace-1", workspacePath: "/tmp/repo" };
+
+	function createTaskActivityApi(deps: {
+		clineTaskSessionService: ReturnType<typeof createClineTaskSessionServiceMock>;
+		terminalManager: unknown;
+	}): RuntimeTrpcContext["runtimeApi"] {
+		return createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => deps.terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => deps.clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+	}
+
+	it("returns the native-Cline transcript unchanged when a chat session exists", async () => {
+		const messages = Array.from({ length: 5 }, (_, index) => ({
+			id: `message-${index}`,
+			role: "assistant" as const,
+			content: `Message ${index}`,
+			createdAt: index,
+		}));
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(createSummary({ agentId: "cline", pid: null }));
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue(messages);
+		const terminalManager = {
+			getRecentOutput: vi.fn(async () => "should not be read"),
+			getSummary: vi.fn(() => null),
+		};
+
+		const api = createTaskActivityApi({ clineTaskSessionService, terminalManager });
+		const response = await api.getTaskActivity(scope, { taskId: "task-1", limit: 3 });
+
+		expect(response.ok).toBe(true);
+		expect(response.source).toBe("cline");
+		expect(response.messages.map((message) => message.id)).toEqual(["message-2", "message-3", "message-4"]);
+		expect(response.terminalOutput).toBeNull();
+		// The native-Cline path never consults the terminal manager.
+		expect(terminalManager.getRecentOutput).not.toHaveBeenCalled();
+	});
+
+	it("falls back to terminal output and latest hook activity for a non-Cline task", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		// No Cline chat session for a terminal-backed (Claude Code) agent.
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue([]);
+		const hookActivity = {
+			activityText: "Editing session-manager.ts",
+			toolName: "Edit",
+			toolInputSummary: "session-manager.ts",
+			finalMessage: null,
+			hookEventName: null,
+			notificationType: null,
+			source: "claude-code",
+		};
+		const terminalManager = {
+			getRecentOutput: vi.fn(async () => "Here is my plan:\n1. Add a buffer\n2. Surface it to Jarvis"),
+			getSummary: vi.fn(() => createSummary({ agentId: "claude", latestHookActivity: hookActivity })),
+		};
+
+		const api = createTaskActivityApi({ clineTaskSessionService, terminalManager });
+		const response = await api.getTaskActivity(scope, { taskId: "task-1" });
+
+		expect(response.ok).toBe(true);
+		expect(response.source).toBe("terminal");
+		expect(response.messages).toEqual([]);
+		expect(response.terminalOutput).toContain("Here is my plan");
+		expect(response.hookActivity).toEqual(hookActivity);
+		expect(terminalManager.getRecentOutput).toHaveBeenCalledWith("task-1");
+	});
+
+	it("returns hook activity alone when there is no terminal output", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue([]);
+		const hookActivity = {
+			activityText: null,
+			toolName: null,
+			toolInputSummary: null,
+			finalMessage: "Finished and awaiting review.",
+			hookEventName: null,
+			notificationType: null,
+			source: "claude-code",
+		};
+		const terminalManager = {
+			// No live PTY mirror (e.g. session died across a restart).
+			getRecentOutput: vi.fn(async () => null),
+			getSummary: vi.fn(() => createSummary({ latestHookActivity: hookActivity })),
+		};
+
+		const api = createTaskActivityApi({ clineTaskSessionService, terminalManager });
+		const response = await api.getTaskActivity(scope, { taskId: "task-1" });
+
+		expect(response.ok).toBe(true);
+		expect(response.source).toBe("hook");
+		expect(response.terminalOutput).toBeNull();
+		expect(response.hookActivity).toEqual(hookActivity);
+	});
+
+	it("reports not-available when neither terminal output nor hook activity exists", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue([]);
+		const terminalManager = {
+			getRecentOutput: vi.fn(async () => "   "),
+			getSummary: vi.fn(() => createSummary({ latestHookActivity: null })),
+		};
+
+		const api = createTaskActivityApi({ clineTaskSessionService, terminalManager });
+		const response = await api.getTaskActivity(scope, { taskId: "task-1" });
+
+		expect(response.ok).toBe(false);
+		expect(response.source).toBe("none");
+		expect(response.messages).toEqual([]);
+		expect(response.terminalOutput).toBeNull();
+		expect(response.hookActivity).toBeNull();
+		expect(response.error).toBe("Task activity is not available.");
+	});
+});
+
 describe("createRuntimeApi getFeaturebaseToken", () => {
 	beforeEach(() => {
 		oauthMocks.getProviderSettings.mockReset();

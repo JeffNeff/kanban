@@ -10,6 +10,12 @@ export interface TerminalSessionListener {
 export interface TerminalSessionService {
 	attach(taskId: string, listener: TerminalSessionListener): (() => void) | null;
 	getRestoreSnapshot(taskId: string): Promise<TerminalRestoreSnapshot | null>;
+	/**
+	 * Recent plain-text PTY output for a terminal-backed agent, or null when no
+	 * live mirror exists (e.g. a session whose process died across a restart).
+	 * Used to surface terminal-agent activity for summarization.
+	 */
+	getRecentOutput(taskId: string): Promise<string | null>;
 	hasActiveSession(taskId: string): boolean;
 	recoverStaleSession(taskId: string): RuntimeTaskSessionSummary | null;
 	writeInput(taskId: string, data: Buffer): RuntimeTaskSessionSummary | null;

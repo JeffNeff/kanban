@@ -34,6 +34,7 @@ import {
 	parseJarvisHomeAgentAskRequest,
 	parseRuntimeConfigSaveRequest,
 	parseShellSessionStartRequest,
+	parseTaskActivityRequest,
 	parseTaskChatAbortRequest,
 	parseTaskChatCancelRequest,
 	parseTaskChatMessagesRequest,
@@ -606,6 +607,63 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				return {
 					ok: false,
 					messages: [],
+					error: message,
+				};
+			}
+		},
+		getTaskActivity: async (workspaceScope, input) => {
+			try {
+				const body = parseTaskActivityRequest(input);
+				const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
+				const clineSummary = clineTaskSessionService.getSummary(body.taskId);
+				const clineMessages = await clineTaskSessionService.loadTaskSessionMessages(body.taskId);
+				// Native-Cline path: a chat transcript exists. Return the newest window
+				// (mirroring getTaskChatMessages) — UNCHANGED behavior for Cline agents.
+				if (clineSummary || clineMessages.length > 0) {
+					const messages =
+						body.limit !== undefined
+							? clineMessages.slice(Math.max(0, clineMessages.length - body.limit))
+							: clineMessages;
+					return {
+						ok: true,
+						source: "cline",
+						messages,
+						terminalOutput: null,
+						hookActivity: clineSummary?.latestHookActivity ?? null,
+					};
+				}
+				// Terminal (Claude Code / Codex / …) path: there is no Cline chat store,
+				// so surface the recent PTY output and the latest hook activity instead
+				// of the legacy "not available" error, giving Jarvis content to summarize.
+				const terminalManager = await deps.getScopedTerminalManager(workspaceScope);
+				const recentOutput = await terminalManager.getRecentOutput(body.taskId);
+				const hookActivity = terminalManager.getSummary(body.taskId)?.latestHookActivity ?? null;
+				const terminalOutput = recentOutput && recentOutput.trim().length > 0 ? recentOutput : null;
+				if (!terminalOutput && !hookActivity) {
+					return {
+						ok: false,
+						source: "none",
+						messages: [],
+						terminalOutput: null,
+						hookActivity: null,
+						error: "Task activity is not available.",
+					};
+				}
+				return {
+					ok: true,
+					source: terminalOutput ? "terminal" : "hook",
+					messages: [],
+					terminalOutput,
+					hookActivity,
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return {
+					ok: false,
+					source: "none",
+					messages: [],
+					terminalOutput: null,
+					hookActivity: null,
 					error: message,
 				};
 			}

@@ -17,6 +17,7 @@ import type {
 import { resolveCardThreadId } from "@/state/board-lanes";
 import type { BoardData, BoardThreadRole } from "@/types/board";
 import { JARVIS_ACTIVE_COLUMNS, jarvisColumnLabel, jarvisTaskStatus } from "../jarvis-column-labels";
+import { formatHookActivity } from "./hook-activity";
 
 export interface JarvisBoardSnapshot {
 	board: BoardData;
@@ -34,6 +35,10 @@ export interface JarvisBoardContextTask {
 	status: string;
 	/** Health status, only for active tasks and only when not "healthy". */
 	health?: RuntimeTaskSessionHealthStatus;
+	/** One-line "what is this agent doing now", from the latest hook activity.
+	 *  Active tasks only — gives Jarvis at-a-glance context without a per-task
+	 *  `get_task_activity` round-trip. */
+	activity?: string;
 }
 
 export interface JarvisBoardContextColumn {
@@ -85,6 +90,9 @@ export interface JarvisBoardContext {
 
 const DEFAULT_MAX_TASKS_PER_COLUMN = 12;
 const DEFAULT_MAX_TITLE_LENGTH = 60;
+// One-line activity blurb cap — long enough to convey what an agent is doing,
+// short enough that the per-column digest never balloons the realtime budget.
+const ACTIVITY_MAX_LENGTH = 140;
 
 function shortenTitle(title: string, maxLength: number): string {
 	const trimmed = title.trim();
@@ -119,6 +127,13 @@ export function buildBoardContext(
 			// Health is live-work signal only; never surface it for done/backlog tasks.
 			if (active && session?.health && session.health.status !== "healthy") {
 				task.health = session.health.status;
+			}
+			// Live activity blurb, also active-only — what the agent is doing right now.
+			if (active) {
+				const activity = formatHookActivity(session?.latestHookActivity);
+				if (activity) {
+					task.activity = shortenTitle(activity, ACTIVITY_MAX_LENGTH);
+				}
 			}
 			return task;
 		});
