@@ -3,6 +3,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, ChevronUp, Ellipsis, ExternalLink, Info, Lightbulb, Plus, X } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { canShowFeaturebaseFeedbackButton } from "@/components/featurebase-feedback-button";
+import { SidebarThreadTabStrip } from "@/components/sidebar-thread-tab-strip";
 import { Button } from "@/components/ui/button";
 import { ClineIcon } from "@/components/ui/cline-icon";
 import { cn } from "@/components/ui/cn";
@@ -27,6 +28,7 @@ import {
 	removeLocalStorageItem,
 	writeLocalStorageItem,
 } from "@/storage/local-storage-store";
+import type { BoardThread } from "@/types/board";
 import { formatPathForDisplay } from "@/utils/path-display";
 import { isMacPlatform, modifierKeyLabel } from "@/utils/platform";
 import { useUnmount, useWindowEvent } from "@/utils/react-use";
@@ -56,6 +58,12 @@ export function ProjectNavigationPanel({
 	agentSectionContent,
 	selectedAgentId,
 	clineProviderSettings,
+	threads = [],
+	activeThreadId,
+	onActiveThreadIdChange,
+	onCreateThread,
+	isCreatingThread = false,
+	threadEscalationCounts,
 	featurebaseFeedbackState,
 	onSelectProject,
 	onRemoveProject,
@@ -75,6 +83,12 @@ export function ProjectNavigationPanel({
 	agentSectionContent?: ReactNode;
 	selectedAgentId?: RuntimeAgentId | null;
 	clineProviderSettings?: RuntimeClineProviderSettings | null;
+	threads?: BoardThread[];
+	activeThreadId?: string;
+	onActiveThreadIdChange?: (threadId: string) => void;
+	onCreateThread?: () => void;
+	isCreatingThread?: boolean;
+	threadEscalationCounts?: Record<string, number>;
 	featurebaseFeedbackState?: FeaturebaseFeedbackState;
 	onSelectProject: (projectId: string) => void;
 	onRemoveProject: (projectId: string) => Promise<boolean>;
@@ -402,6 +416,16 @@ export function ProjectNavigationPanel({
 				</>
 			) : (
 				<div className="flex flex-1 min-h-0 flex-col">
+					{onActiveThreadIdChange && onCreateThread && activeThreadId ? (
+						<SidebarThreadTabStrip
+							threads={threads}
+							activeThreadId={activeThreadId}
+							onSelectThread={onActiveThreadIdChange}
+							onCreateThread={onCreateThread}
+							isCreatingThread={isCreatingThread}
+							escalationCountByThreadId={threadEscalationCounts}
+						/>
+					) : null}
 					{selectedAgentId && selectedAgentId !== "cline" ? <TerminalAgentHints /> : null}
 					<div className="flex flex-1 min-h-0 overflow-hidden bg-surface-1 px-2 pb-2 pt-1">
 						{agentSectionContent ?? (

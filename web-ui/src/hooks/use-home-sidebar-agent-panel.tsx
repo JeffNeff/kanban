@@ -15,12 +15,15 @@ import { useIsMobile } from "@/hooks/use-is-mobile";
 import { getRuntimeTrpcClient } from "@/runtime/trpc-client";
 import type { RuntimeConfigResponse, RuntimeGitRepositoryInfo, RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTerminalThemeColors } from "@/terminal/theme-colors";
+import type { BoardThread } from "@/types/board";
 
 interface UseHomeSidebarAgentPanelInput {
 	currentProjectId: string | null;
 	hasNoProjects: boolean;
 	runtimeProjectConfig: RuntimeConfigResponse | null;
 	clineSessionContextVersion: number;
+	threads: BoardThread[];
+	activeThreadId: string;
 	taskSessions: Record<string, RuntimeTaskSessionSummary>;
 	workspaceGit: RuntimeGitRepositoryInfo | null;
 }
@@ -40,6 +43,8 @@ export function useHomeSidebarAgentPanel({
 	hasNoProjects,
 	runtimeProjectConfig,
 	clineSessionContextVersion,
+	threads,
+	activeThreadId,
 	taskSessions,
 	workspaceGit,
 }: UseHomeSidebarAgentPanelInput): ReactElement | null {
@@ -74,6 +79,8 @@ export function useHomeSidebarAgentPanel({
 		runtimeProjectConfig,
 		workspaceGit,
 		clineSessionContextVersion,
+		threads,
+		activeThreadId,
 		sessionSummaries: effectiveSessionSummaries,
 		setSessionSummaries,
 		upsertSessionSummary,

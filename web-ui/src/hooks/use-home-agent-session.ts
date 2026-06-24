@@ -1,10 +1,14 @@
 // Manages the synthetic home agent session lifecycle for the sidebar.
-// It keeps one in-memory session identity stable per workspace while the app
-// stays open and rotates it only when the selected agent configuration
-// meaningfully changes.
+// It keeps one in-memory session identity stable per (workspace, sprint-lane
+// thread) while the app stays open and rotates it only when the selected agent
+// configuration meaningfully changes. Each thread tab owns its own descriptor;
+// switching tabs must never tear down another tab's session.
 
-import { createHomeAgentSessionId, isHomeAgentSessionIdForWorkspace } from "@runtime-home-agent-session";
-import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
+import {
+	createHomeAgentSessionId,
+	isHomeAgentSessionIdForWorkspace,
+	parseHomeAgentSessionId,
+} from "@runtime-home-agent-session";
 import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useMemo, useRef } from "react";
 
@@ -13,6 +17,7 @@ import { getRuntimeClineProviderSettings, isNativeClineAgentSelected } from "@/r
 import { estimateTaskSessionGeometry } from "@/runtime/task-session-geometry";
 import { getRuntimeTrpcClient } from "@/runtime/trpc-client";
 import type { RuntimeConfigResponse, RuntimeGitRepositoryInfo, RuntimeTaskSessionSummary } from "@/runtime/types";
+import type { BoardThread } from "@/types/board";
 
 type HomeAgentPanelMode = "chat" | "terminal";
 
@@ -20,6 +25,7 @@ interface HomeAgentDescriptor {
 	panelMode: HomeAgentPanelMode;
 	descriptorKey: string;
 	taskId: string;
+	threadId: string;
 }
 
 interface UseHomeAgentSessionInput {
@@ -27,6 +33,10 @@ interface UseHomeAgentSessionInput {
 	runtimeProjectConfig: RuntimeConfigResponse | null;
 	workspaceGit: RuntimeGitRepositoryInfo | null;
 	clineSessionContextVersion: number;
+	// All sprint-lane threads on the board and the tab the sidebar is showing.
+	// Only the active tab eager-starts; inactive tabs cold-start lazily on focus.
+	threads: BoardThread[];
+	activeThreadId: string;
 	sessionSummaries: Record<string, RuntimeTaskSessionSummary>;
 	setSessionSummaries: Dispatch<SetStateAction<Record<string, RuntimeTaskSessionSummary>>>;
 	upsertSessionSummary: (summary: RuntimeTaskSessionSummary) => void;
@@ -46,6 +56,7 @@ interface HomeAgentWorkspaceDescriptor {
 	descriptorKey: string;
 	panelMode: HomeAgentPanelMode;
 	taskId: string;
+	threadId: string;
 }
 
 function buildClineDescriptor(config: RuntimeConfigResponse): string {
@@ -70,9 +81,13 @@ function resolveHomeAgentBaseRef(workspaceGit: RuntimeGitRepositoryInfo | null):
 	return workspaceGit?.currentBranch ?? workspaceGit?.defaultBranch ?? "HEAD";
 }
 
-function pruneWorkspaceHomeAgentSessions(
+// Drop only the stale home sessions for ONE thread (superseded by a fresh
+// descriptor key within that same thread). Every other thread's sessions are
+// left untouched so the persistent tabs never kill each other.
+function pruneSupersededThreadHomeAgentSessions(
 	setSessionSummaries: Dispatch<SetStateAction<Record<string, RuntimeTaskSessionSummary>>>,
 	workspaceId: string,
+	threadId: string,
 	keepTaskId: string | null,
 ): void {
 	setSessionSummaries((currentSessions) => {
@@ -81,8 +96,36 @@ function pruneWorkspaceHomeAgentSessions(
 
 		for (const [taskId, summary] of Object.entries(currentSessions)) {
 			if (isHomeAgentSessionIdForWorkspace(taskId, workspaceId) && taskId !== keepTaskId) {
-				didChange = true;
-				continue;
+				const parsed = parseHomeAgentSessionId(taskId);
+				if (parsed?.threadId === threadId) {
+					didChange = true;
+					continue;
+				}
+			}
+			nextSessions[taskId] = summary;
+		}
+
+		return didChange ? nextSessions : currentSessions;
+	});
+}
+
+// Drop home sessions whose thread no longer exists on the board (lane deleted).
+function pruneRemovedThreadHomeAgentSessions(
+	setSessionSummaries: Dispatch<SetStateAction<Record<string, RuntimeTaskSessionSummary>>>,
+	workspaceId: string,
+	liveThreadIds: Set<string>,
+): void {
+	setSessionSummaries((currentSessions) => {
+		let didChange = false;
+		const nextSessions: Record<string, RuntimeTaskSessionSummary> = {};
+
+		for (const [taskId, summary] of Object.entries(currentSessions)) {
+			if (isHomeAgentSessionIdForWorkspace(taskId, workspaceId)) {
+				const parsed = parseHomeAgentSessionId(taskId);
+				if (parsed && !liveThreadIds.has(parsed.threadId)) {
+					didChange = true;
+					continue;
+				}
 			}
 			nextSessions[taskId] = summary;
 		}
@@ -93,6 +136,10 @@ function pruneWorkspaceHomeAgentSessions(
 
 function buildHomeAgentSessionKey(session: HomeAgentSessionIdentity): string {
 	return `${session.workspaceId}:${session.taskId}`;
+}
+
+function buildWorkspaceThreadKey(workspaceId: string, threadId: string): string {
+	return `${workspaceId}:${threadId}`;
 }
 
 async function stopHomeAgentSession(session: HomeAgentSessionIdentity | null): Promise<void> {
@@ -113,16 +160,20 @@ export function useHomeAgentSession({
 	runtimeProjectConfig,
 	workspaceGit,
 	clineSessionContextVersion,
+	threads,
+	activeThreadId,
 	sessionSummaries,
 	setSessionSummaries,
 	upsertSessionSummary,
 }: UseHomeAgentSessionInput): UseHomeAgentSessionResult {
 	const latestBaseRefRef = useRef("HEAD");
-	const homeDescriptorByWorkspaceRef = useRef(new Map<string, HomeAgentWorkspaceDescriptor>());
-	const desiredTaskIdByWorkspaceRef = useRef(new Map<string, string>());
+	// Descriptors are keyed by workspace -> thread so each tab keeps its own
+	// stable session identity across tab switches.
+	const homeDescriptorByWorkspaceRef = useRef(new Map<string, Map<string, HomeAgentWorkspaceDescriptor>>());
+	const desiredTaskIdByWorkspaceThreadRef = useRef(new Map<string, string>());
 	const startedSessionKeysRef = useRef(new Set<string>());
 	const pendingStartRequestIdsRef = useRef(new Map<string, number>());
-	const previousClineSessionContextVersionByWorkspaceRef = useRef(new Map<string, number>());
+	const previousClineSessionContextVersionByWorkspaceThreadRef = useRef(new Map<string, number>());
 	const nextStartRequestIdRef = useRef(0);
 	const disposedRef = useRef(false);
 	const clineProviderSettings = getRuntimeClineProviderSettings(runtimeProjectConfig);
@@ -149,7 +200,8 @@ export function useHomeAgentSession({
 			descriptorKey = buildTerminalDescriptor(runtimeProjectConfig);
 		}
 
-		const existingDescriptor = homeDescriptorByWorkspaceRef.current.get(currentProjectId);
+		let workspaceDescriptors = homeDescriptorByWorkspaceRef.current.get(currentProjectId);
+		const existingDescriptor = workspaceDescriptors?.get(activeThreadId);
 		if (
 			existingDescriptor &&
 			existingDescriptor.descriptorKey === descriptorKey &&
@@ -159,26 +211,30 @@ export function useHomeAgentSession({
 				panelMode,
 				descriptorKey,
 				taskId: existingDescriptor.taskId,
+				threadId: activeThreadId,
 			};
 		}
 
-		const taskId = createHomeAgentSessionId(
-			currentProjectId,
-			DEFAULT_SPRINT_THREAD_ID,
-			runtimeProjectConfig.selectedAgentId,
-		);
-		homeDescriptorByWorkspaceRef.current.set(currentProjectId, {
+		const taskId = createHomeAgentSessionId(currentProjectId, activeThreadId, runtimeProjectConfig.selectedAgentId);
+		if (!workspaceDescriptors) {
+			workspaceDescriptors = new Map<string, HomeAgentWorkspaceDescriptor>();
+			homeDescriptorByWorkspaceRef.current.set(currentProjectId, workspaceDescriptors);
+		}
+		workspaceDescriptors.set(activeThreadId, {
 			descriptorKey,
 			panelMode,
 			taskId,
+			threadId: activeThreadId,
 		});
 		return {
 			panelMode,
 			descriptorKey,
 			taskId,
+			threadId: activeThreadId,
 		};
 	}, [
 		currentProjectId,
+		activeThreadId,
 		clineProviderSettings.baseUrl,
 		clineProviderSettings.modelId,
 		clineProviderSettings.reasoningEffort,
@@ -196,22 +252,23 @@ export function useHomeAgentSession({
 			return;
 		}
 
-		const previousTaskId = desiredTaskIdByWorkspaceRef.current.get(currentProjectId) ?? null;
+		const workspaceThreadKey = buildWorkspaceThreadKey(currentProjectId, activeThreadId);
+		const previousTaskId = desiredTaskIdByWorkspaceThreadRef.current.get(workspaceThreadKey) ?? null;
 
 		if (!descriptorTaskId) {
 			if (!previousTaskId) {
 				return;
 			}
 
-			homeDescriptorByWorkspaceRef.current.delete(currentProjectId);
-			desiredTaskIdByWorkspaceRef.current.delete(currentProjectId);
+			homeDescriptorByWorkspaceRef.current.get(currentProjectId)?.delete(activeThreadId);
+			desiredTaskIdByWorkspaceThreadRef.current.delete(workspaceThreadKey);
 			startedSessionKeysRef.current.delete(
 				buildHomeAgentSessionKey({
 					workspaceId: currentProjectId,
 					taskId: previousTaskId,
 				}),
 			);
-			pruneWorkspaceHomeAgentSessions(setSessionSummaries, currentProjectId, null);
+			pruneSupersededThreadHomeAgentSessions(setSessionSummaries, currentProjectId, activeThreadId, null);
 			void stopHomeAgentSession({
 				workspaceId: currentProjectId,
 				taskId: previousTaskId,
@@ -223,13 +280,15 @@ export function useHomeAgentSession({
 			return;
 		}
 
-		desiredTaskIdByWorkspaceRef.current.set(currentProjectId, descriptorTaskId);
-		pruneWorkspaceHomeAgentSessions(setSessionSummaries, currentProjectId, descriptorTaskId);
+		desiredTaskIdByWorkspaceThreadRef.current.set(workspaceThreadKey, descriptorTaskId);
+		// Only this thread's stale ids are dropped; sibling tabs stay alive.
+		pruneSupersededThreadHomeAgentSessions(setSessionSummaries, currentProjectId, activeThreadId, descriptorTaskId);
 
 		if (!previousTaskId) {
 			return;
 		}
 
+		// Same thread, the agent config rotated — retire the superseded session.
 		startedSessionKeysRef.current.delete(
 			buildHomeAgentSessionKey({
 				workspaceId: currentProjectId,
@@ -240,18 +299,53 @@ export function useHomeAgentSession({
 			workspaceId: currentProjectId,
 			taskId: previousTaskId,
 		});
-	}, [currentProjectId, descriptorTaskId, hasLoadedRuntimeProjectConfig, setSessionSummaries]);
+	}, [currentProjectId, activeThreadId, descriptorTaskId, hasLoadedRuntimeProjectConfig, setSessionSummaries]);
+
+	// When a sprint lane is deleted from the board, tear down its descriptors and
+	// drop its now-orphaned home sessions. Skipped until threads have loaded so an
+	// empty initial board never wipes live sessions.
+	useEffect(() => {
+		if (!currentProjectId || threads.length === 0) {
+			return;
+		}
+		const liveThreadIds = new Set(threads.map((thread) => thread.id));
+		liveThreadIds.add(activeThreadId);
+
+		const workspaceDescriptors = homeDescriptorByWorkspaceRef.current.get(currentProjectId);
+		if (workspaceDescriptors) {
+			for (const [threadId, removedDescriptor] of [...workspaceDescriptors]) {
+				if (liveThreadIds.has(threadId)) {
+					continue;
+				}
+				workspaceDescriptors.delete(threadId);
+				desiredTaskIdByWorkspaceThreadRef.current.delete(buildWorkspaceThreadKey(currentProjectId, threadId));
+				previousClineSessionContextVersionByWorkspaceThreadRef.current.delete(
+					buildWorkspaceThreadKey(currentProjectId, threadId),
+				);
+				startedSessionKeysRef.current.delete(
+					buildHomeAgentSessionKey({ workspaceId: currentProjectId, taskId: removedDescriptor.taskId }),
+				);
+				void stopHomeAgentSession({ workspaceId: currentProjectId, taskId: removedDescriptor.taskId });
+			}
+		}
+
+		pruneRemovedThreadHomeAgentSessions(setSessionSummaries, currentProjectId, liveThreadIds);
+	}, [currentProjectId, activeThreadId, threads, setSessionSummaries]);
 
 	// When MCP settings or auth change, the runtime bumps the Cline session context version.
-	// Reload the existing home chat in place so it keeps the same sidebar task id and messages,
-	// but restarts the underlying Cline session with a fresh MCP tool bundle.
+	// Reload the active thread's home chat in place so it keeps the same sidebar task id and
+	// messages, but restarts the underlying Cline session with a fresh MCP tool bundle.
 	useEffect(() => {
 		if (!currentProjectId || !descriptor || descriptor.panelMode !== "chat") {
 			return;
 		}
 
-		const previousVersion = previousClineSessionContextVersionByWorkspaceRef.current.get(currentProjectId);
-		previousClineSessionContextVersionByWorkspaceRef.current.set(currentProjectId, clineSessionContextVersion);
+		const workspaceThreadKey = buildWorkspaceThreadKey(currentProjectId, descriptor.threadId);
+		const previousVersion = previousClineSessionContextVersionByWorkspaceThreadRef.current.get(workspaceThreadKey);
+		previousClineSessionContextVersionByWorkspaceThreadRef.current.set(
+			workspaceThreadKey,
+			clineSessionContextVersion,
+		);
 
 		if (previousVersion === undefined || previousVersion === clineSessionContextVersion) {
 			return;
@@ -298,8 +392,9 @@ export function useHomeAgentSession({
 			taskId: descriptor.taskId,
 		} satisfies HomeAgentSessionIdentity;
 		const sessionKey = buildHomeAgentSessionKey(session);
+		const workspaceThreadKey = buildWorkspaceThreadKey(session.workspaceId, descriptor.threadId);
 
-		if (desiredTaskIdByWorkspaceRef.current.get(session.workspaceId) !== session.taskId) {
+		if (desiredTaskIdByWorkspaceThreadRef.current.get(workspaceThreadKey) !== session.taskId) {
 			return;
 		}
 
@@ -336,7 +431,7 @@ export function useHomeAgentSession({
 				}
 				pendingStartRequestIdsRef.current.delete(sessionKey);
 
-				if (desiredTaskIdByWorkspaceRef.current.get(session.workspaceId) !== session.taskId) {
+				if (desiredTaskIdByWorkspaceThreadRef.current.get(workspaceThreadKey) !== session.taskId) {
 					await stopHomeAgentSession(session);
 					return;
 				}
@@ -354,7 +449,7 @@ export function useHomeAgentSession({
 				pendingStartRequestIdsRef.current.delete(sessionKey);
 				if (
 					disposedRef.current ||
-					desiredTaskIdByWorkspaceRef.current.get(session.workspaceId) !== session.taskId
+					desiredTaskIdByWorkspaceThreadRef.current.get(workspaceThreadKey) !== session.taskId
 				) {
 					return;
 				}
@@ -367,11 +462,11 @@ export function useHomeAgentSession({
 	useEffect(() => {
 		return () => {
 			disposedRef.current = true;
-			desiredTaskIdByWorkspaceRef.current.clear();
+			desiredTaskIdByWorkspaceThreadRef.current.clear();
 			homeDescriptorByWorkspaceRef.current.clear();
 			startedSessionKeysRef.current.clear();
 			pendingStartRequestIdsRef.current.clear();
-			previousClineSessionContextVersionByWorkspaceRef.current.clear();
+			previousClineSessionContextVersionByWorkspaceThreadRef.current.clear();
 		};
 	}, []);
 

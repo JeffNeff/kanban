@@ -1,9 +1,10 @@
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
 import { act, useCallback, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { useHomeAgentSession } from "@/hooks/use-home-agent-session";
 import type { RuntimeConfigResponse, RuntimeGitRepositoryInfo, RuntimeTaskSessionSummary } from "@/runtime/types";
+import type { BoardThread } from "@/types/board";
 
 const startTaskSessionMutateMock = vi.hoisted(() => vi.fn());
 const stopTaskSessionMutateMock = vi.hoisted(() => vi.fn());
@@ -176,6 +177,8 @@ function HookHarness({
 	onSnapshot,
 	workspaceGit = DEFAULT_WORKSPACE_GIT,
 	seedSessionSummary = false,
+	threads = [],
+	activeThreadId = DEFAULT_SPRINT_THREAD_ID,
 }: {
 	config: RuntimeConfigResponse | null;
 	clineSessionContextVersion?: number;
@@ -183,6 +186,8 @@ function HookHarness({
 	onSnapshot: (snapshot: HookSnapshot) => void;
 	workspaceGit?: RuntimeGitRepositoryInfo | null;
 	seedSessionSummary?: boolean;
+	threads?: BoardThread[];
+	activeThreadId?: string;
 }): null {
 	const [sessionSummaries, setSessionSummaries] = useState<Record<string, RuntimeTaskSessionSummary>>({});
 	const upsertSessionSummary = useCallback((summary: RuntimeTaskSessionSummary) => {
@@ -196,6 +201,8 @@ function HookHarness({
 		runtimeProjectConfig: config,
 		workspaceGit,
 		clineSessionContextVersion,
+		threads,
+		activeThreadId,
 		sessionSummaries,
 		setSessionSummaries,
 		upsertSessionSummary,
@@ -711,6 +718,110 @@ describe("useHomeAgentSession", () => {
 		expect(returnedSnapshot.taskId).toBe(firstTaskId);
 		expect([...returnedSnapshot.sessionKeys].sort()).toEqual([firstTaskId, secondSnapshot.taskId].sort());
 		expect(startTaskSessionMutateMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a sibling thread's session alive when activating another tab", async () => {
+		const threads: BoardThread[] = [
+			{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+			{ id: "sprint-default", name: "Default Sprint", role: "sprint", color: "#4C9AFF", order: 1 },
+			{ id: "sprint-b", name: "Sprint B", role: "sprint", color: "#3FB950", order: 2 },
+		];
+		let latestSnapshot: HookSnapshot | null = null;
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					config={createRuntimeConfig()}
+					currentProjectId="workspace-1"
+					threads={threads}
+					activeThreadId="sprint-default"
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+			await createFlushPromises();
+		});
+
+		const threadATaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
+		expect(threadATaskId).toMatch(/^__home_agent__:workspace-1:sprint-default:codex$/);
+		expect(requireSnapshot(latestSnapshot).sessionKeys).toEqual([threadATaskId]);
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					config={createRuntimeConfig()}
+					currentProjectId="workspace-1"
+					threads={threads}
+					activeThreadId="sprint-b"
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+			await createFlushPromises();
+		});
+
+		const threadBSnapshot = requireSnapshot(latestSnapshot);
+		expect(threadBSnapshot.taskId).toMatch(/^__home_agent__:workspace-1:sprint-b:codex$/);
+		// Thread A's session must survive activating thread B (non-destructive prune).
+		expect([...threadBSnapshot.sessionKeys].sort()).toEqual(
+			[threadATaskId, requireTaskId(threadBSnapshot.taskId)].sort(),
+		);
+		expect(stopTaskSessionMutateMock).not.toHaveBeenCalled();
+		expect(startTaskSessionMutateMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("drops and stops a thread's session once its lane is removed from the board", async () => {
+		const threadsWithB: BoardThread[] = [
+			{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+			{ id: "sprint-default", name: "Default Sprint", role: "sprint", color: "#4C9AFF", order: 1 },
+			{ id: "sprint-b", name: "Sprint B", role: "sprint", color: "#3FB950", order: 2 },
+		];
+		let latestSnapshot: HookSnapshot | null = null;
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					config={createRuntimeConfig()}
+					currentProjectId="workspace-1"
+					threads={threadsWithB}
+					activeThreadId="sprint-b"
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+			await createFlushPromises();
+		});
+
+		const threadBTaskId = requireTaskId(requireSnapshot(latestSnapshot).taskId);
+		expect(threadBTaskId).toMatch(/^__home_agent__:workspace-1:sprint-b:codex$/);
+
+		const threadsWithoutB: BoardThread[] = threadsWithB.filter((thread) => thread.id !== "sprint-b");
+		await act(async () => {
+			root.render(
+				<HookHarness
+					config={createRuntimeConfig()}
+					currentProjectId="workspace-1"
+					threads={threadsWithoutB}
+					activeThreadId="sprint-default"
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+			await createFlushPromises();
+		});
+
+		const finalSnapshot = requireSnapshot(latestSnapshot);
+		expect(finalSnapshot.sessionKeys).not.toContain(threadBTaskId);
+		expect(stopTaskSessionMutateMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				workspaceId: "workspace-1",
+				taskId: threadBTaskId,
+			}),
+		);
 	});
 
 	it("reuses an in-flight project terminal start when switching away and back", async () => {

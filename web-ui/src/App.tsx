@@ -1,10 +1,11 @@
 // Main React composition root for the browser app.
 // Keep this file focused on wiring top-level hooks and surfaces together, and
 // push runtime-specific orchestration down into hooks and service modules.
+
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
 import { FolderOpen } from "lucide-react";
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-
 import { AddProjectDialog } from "@/components/add-project-dialog";
 import { notifyError, showAppToast } from "@/components/app-toaster";
 import { CardDetailView } from "@/components/card-detail-view";
@@ -65,7 +66,7 @@ import type { RuntimeClineReasoningEffort, RuntimeTaskSessionSummary } from "@/r
 import { useRuntimeProjectConfig } from "@/runtime/use-runtime-project-config";
 import { useTerminalConnectionReady } from "@/runtime/use-terminal-connection-ready";
 import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
-import { saveWorkspaceState } from "@/runtime/workspace-state-query";
+import { createBoardThread, saveWorkspaceState } from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
 import { LocalStorageKey } from "@/storage/local-storage-store";
 import {
@@ -76,13 +77,17 @@ import {
 } from "@/stores/workspace-metadata-store";
 import { useTerminalThemeColors } from "@/terminal/theme-colors";
 import type { BoardData } from "@/types";
-import { useBooleanLocalStorageValue } from "@/utils/react-use";
+import { useBooleanLocalStorageValue, useRawLocalStorageValue } from "@/utils/react-use";
 
 // How many failed reconnect attempts to ride out behind the non-blocking
 // "Reconnecting" banner before falling back to the full-screen dead end. The
 // stream hook caps its backoff at 5s, so this is ~22s of silent retries — long
 // enough to survive sleep/tunnel blips, short enough to surface a real outage.
 const STREAM_HARD_FALLBACK_ATTEMPTS = 8;
+
+// Palette for newly-created sprint lanes, cycled by current sprint count. Mirrors
+// the status-* design tokens (blue / green / purple / orange / red).
+const SPRINT_LANE_COLORS = ["#4C9AFF", "#3FB950", "#A371F7", "#D29922", "#F85149"];
 
 export default function App(): ReactElement {
 	const terminalThemeColors = useTerminalThemeColors();
@@ -92,6 +97,12 @@ export default function App(): ReactElement {
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 	const [settingsInitialSection, setSettingsInitialSection] = useState<RuntimeSettingsSection | null>(null);
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
+	const [activeThreadId, setActiveThreadId] = useRawLocalStorageValue(
+		LocalStorageKey.ActiveSidebarThreadId,
+		DEFAULT_SPRINT_THREAD_ID,
+		(value) => value.trim() || null,
+	);
+	const [isCreatingThread, setIsCreatingThread] = useState(false);
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
 	const [isJarvisEnabled, setIsJarvisEnabled] = useBooleanLocalStorageValue(LocalStorageKey.JarvisEnabled, false);
@@ -435,11 +446,41 @@ export default function App(): ReactElement {
 		sendTaskSessionInput,
 	});
 	const homeTerminalSummary = sessions[homeTerminalTaskId] ?? null;
+	// Fall back to the default lane when the persisted tab is not on this board
+	// (e.g. after switching to a workspace without that sprint lane).
+	const effectiveActiveThreadId = useMemo(
+		() => (board.threads.some((thread) => thread.id === activeThreadId) ? activeThreadId : DEFAULT_SPRINT_THREAD_ID),
+		[board.threads, activeThreadId],
+	);
+	const handleCreateThread = useCallback(async () => {
+		if (!currentProjectId) {
+			return;
+		}
+		setIsCreatingThread(true);
+		try {
+			const sprintCount = board.threads.filter((thread) => thread.role === "sprint").length;
+			const color = SPRINT_LANE_COLORS[sprintCount % SPRINT_LANE_COLORS.length] ?? "#4C9AFF";
+			const response = await createBoardThread(currentProjectId, {
+				name: `Sprint ${sprintCount + 1}`,
+				color,
+			});
+			if (response.thread) {
+				setActiveThreadId(response.thread.id);
+				setHomeSidebarSection("agent");
+			}
+		} catch (error) {
+			notifyError(error instanceof Error ? error.message : String(error));
+		} finally {
+			setIsCreatingThread(false);
+		}
+	}, [board.threads, currentProjectId, setActiveThreadId]);
 	const homeSidebarAgentPanel = useHomeSidebarAgentPanel({
 		currentProjectId,
 		hasNoProjects,
 		runtimeProjectConfig,
 		clineSessionContextVersion,
+		threads: board.threads,
+		activeThreadId: effectiveActiveThreadId,
 		taskSessions: sessions,
 		workspaceGit,
 	});
@@ -852,6 +893,13 @@ export default function App(): ReactElement {
 						agentSectionContent={homeSidebarAgentPanel}
 						selectedAgentId={settingsRuntimeProjectConfig?.selectedAgentId ?? null}
 						clineProviderSettings={settingsRuntimeProjectConfig?.clineProviderSettings ?? null}
+						threads={board.threads}
+						activeThreadId={effectiveActiveThreadId}
+						onActiveThreadIdChange={setActiveThreadId}
+						onCreateThread={() => {
+							void handleCreateThread();
+						}}
+						isCreatingThread={isCreatingThread}
 						featurebaseFeedbackState={featurebaseFeedbackState}
 						onSelectProject={(projectId) => {
 							void handleSelectProject(projectId);
