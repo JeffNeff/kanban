@@ -62,6 +62,9 @@ export function ProjectNavigationPanel({
 	activeThreadId,
 	onActiveThreadIdChange,
 	onCreateThread,
+	onRenameThread,
+	autoEditThreadId,
+	onAutoEditConsumed,
 	isCreatingThread = false,
 	threadEscalationCounts,
 	featurebaseFeedbackState,
@@ -87,6 +90,9 @@ export function ProjectNavigationPanel({
 	activeThreadId?: string;
 	onActiveThreadIdChange?: (threadId: string) => void;
 	onCreateThread?: () => void;
+	onRenameThread?: (threadId: string, name: string) => void;
+	autoEditThreadId?: string | null;
+	onAutoEditConsumed?: () => void;
 	isCreatingThread?: boolean;
 	threadEscalationCounts?: Record<string, number>;
 	featurebaseFeedbackState?: FeaturebaseFeedbackState;
@@ -422,6 +428,9 @@ export function ProjectNavigationPanel({
 							activeThreadId={activeThreadId}
 							onSelectThread={onActiveThreadIdChange}
 							onCreateThread={onCreateThread}
+							onRenameThread={onRenameThread}
+							autoEditThreadId={autoEditThreadId}
+							onAutoEditConsumed={onAutoEditConsumed}
 							isCreatingThread={isCreatingThread}
 							escalationCountByThreadId={threadEscalationCounts}
 						/>

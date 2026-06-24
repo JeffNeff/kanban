@@ -12,6 +12,16 @@ function renderStrip(root: Root, element: React.ReactElement): void {
 	});
 }
 
+function setInputValue(input: HTMLInputElement, value: string): void {
+	const descriptor = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+	descriptor?.set?.call(input, value);
+	input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function dispatchKeyDown(target: HTMLElement, key: string): void {
+	target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+
 const THREADS: BoardThread[] = [
 	{ id: "sprint-b", name: "Sprint B", role: "sprint", color: "#3FB950", order: 2 },
 	{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
@@ -49,6 +59,22 @@ describe("SidebarThreadTabStrip", () => {
 		return [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
 			(button) => button.getAttribute("aria-label") !== "New sprint lane",
 		);
+	}
+
+	function getNameEditor(): HTMLInputElement | null {
+		return container.querySelector<HTMLInputElement>('input[aria-label="Thread name"]');
+	}
+
+	function startRenamingTab(label: string): HTMLInputElement {
+		const tab = getTabButtons().find((button) => button.textContent?.startsWith(label));
+		act(() => {
+			tab?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+		});
+		const editor = getNameEditor();
+		if (!editor) {
+			throw new Error(`Expected an inline name editor after double-clicking "${label}".`);
+		}
+		return editor;
 	}
 
 	it("renders the review/merge lane first, then sprint lanes in board order", () => {
@@ -118,5 +144,155 @@ describe("SidebarThreadTabStrip", () => {
 			addButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		});
 		expect(onCreateThread).toHaveBeenCalledTimes(1);
+	});
+
+	it("renames a thread (calls renameBoardThread handler) when committed with Enter", () => {
+		const onRenameThread = vi.fn();
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onRenameThread={onRenameThread}
+			/>,
+		);
+
+		const editor = startRenamingTab("Sprint B");
+		act(() => {
+			setInputValue(editor, "Renamed Sprint");
+		});
+		act(() => {
+			dispatchKeyDown(editor, "Enter");
+		});
+
+		expect(onRenameThread).toHaveBeenCalledWith("sprint-b", "Renamed Sprint");
+		expect(getNameEditor()).toBeNull();
+	});
+
+	it("trims the committed name before renaming", () => {
+		const onRenameThread = vi.fn();
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onRenameThread={onRenameThread}
+			/>,
+		);
+
+		const editor = startRenamingTab("Sprint B");
+		act(() => {
+			setInputValue(editor, "  Spaced Name  ");
+		});
+		act(() => {
+			dispatchKeyDown(editor, "Enter");
+		});
+
+		expect(onRenameThread).toHaveBeenCalledWith("sprint-b", "Spaced Name");
+	});
+
+	it("cancels a rename on Escape without calling renameBoardThread", () => {
+		const onRenameThread = vi.fn();
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onRenameThread={onRenameThread}
+			/>,
+		);
+
+		const editor = startRenamingTab("Sprint B");
+		act(() => {
+			setInputValue(editor, "Discarded");
+		});
+		act(() => {
+			dispatchKeyDown(editor, "Escape");
+		});
+
+		expect(onRenameThread).not.toHaveBeenCalled();
+		expect(getNameEditor()).toBeNull();
+		// The original tab is restored after cancelling.
+		expect(getTabButtons().some((button) => button.textContent?.startsWith("Sprint B"))).toBe(true);
+	});
+
+	it("rejects an empty name (no rename, edit mode closes)", () => {
+		const onRenameThread = vi.fn();
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onRenameThread={onRenameThread}
+			/>,
+		);
+
+		const editor = startRenamingTab("Sprint B");
+		act(() => {
+			setInputValue(editor, "   ");
+		});
+		act(() => {
+			dispatchKeyDown(editor, "Enter");
+		});
+
+		expect(onRenameThread).not.toHaveBeenCalled();
+		expect(getNameEditor()).toBeNull();
+	});
+
+	it("drops a freshly created tab into edit mode and reports the request consumed", () => {
+		const onRenameThread = vi.fn();
+		const onAutoEditConsumed = vi.fn();
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-b"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onRenameThread={onRenameThread}
+				autoEditThreadId="sprint-b"
+				onAutoEditConsumed={onAutoEditConsumed}
+			/>,
+		);
+
+		// The targeted tab is already in edit mode without any double-click.
+		const editor = getNameEditor();
+		expect(editor).not.toBeNull();
+		expect(onAutoEditConsumed).toHaveBeenCalledTimes(1);
+
+		// The default name can be overwritten and committed like a normal rename.
+		act(() => {
+			setInputValue(editor as HTMLInputElement, "My Sprint");
+		});
+		act(() => {
+			dispatchKeyDown(editor as HTMLInputElement, "Enter");
+		});
+		expect(onRenameThread).toHaveBeenCalledWith("sprint-b", "My Sprint");
+	});
+
+	it("does not enable rename when no handler is provided", () => {
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+			/>,
+		);
+
+		const tab = getTabButtons().find((button) => button.textContent?.startsWith("Sprint B"));
+		act(() => {
+			tab?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+		});
+		expect(getNameEditor()).toBeNull();
 	});
 });

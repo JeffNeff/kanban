@@ -66,7 +66,7 @@ import type { RuntimeClineReasoningEffort, RuntimeTaskSessionSummary } from "@/r
 import { useRuntimeProjectConfig } from "@/runtime/use-runtime-project-config";
 import { useTerminalConnectionReady } from "@/runtime/use-terminal-connection-ready";
 import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
-import { createBoardThread, saveWorkspaceState } from "@/runtime/workspace-state-query";
+import { createBoardThread, renameBoardThread, saveWorkspaceState } from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
 import { LocalStorageKey } from "@/storage/local-storage-store";
 import { reconcileReviewEscalations, useReviewEscalationByTaskId } from "@/stores/review-escalation-store";
@@ -107,6 +107,8 @@ export default function App(): ReactElement {
 		(value) => value.trim() || null,
 	);
 	const [isCreatingThread, setIsCreatingThread] = useState(false);
+	// Thread id whose tab should auto-open in rename mode (name-on-create flow).
+	const [threadPendingRename, setThreadPendingRename] = useState<string | null>(null);
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
 	const [isJarvisEnabled, setIsJarvisEnabled] = useBooleanLocalStorageValue(LocalStorageKey.JarvisEnabled, false);
@@ -477,6 +479,9 @@ export default function App(): ReactElement {
 			if (response.thread) {
 				setActiveThreadId(response.thread.id);
 				setHomeSidebarSection("agent");
+				// Open the fresh tab in rename mode so the user can name the sprint;
+				// the auto-generated "Sprint N" stays if they just confirm.
+				setThreadPendingRename(response.thread.id);
 			}
 		} catch (error) {
 			notifyError(error instanceof Error ? error.message : String(error));
@@ -484,6 +489,24 @@ export default function App(): ReactElement {
 			setIsCreatingThread(false);
 		}
 	}, [board.threads, currentProjectId, setActiveThreadId]);
+	const handleRenameThread = useCallback(
+		(threadId: string, name: string) => {
+			if (!currentProjectId) {
+				return;
+			}
+			void (async () => {
+				try {
+					await renameBoardThread(currentProjectId, { threadId, name });
+				} catch (error) {
+					notifyError(error instanceof Error ? error.message : String(error));
+				}
+			})();
+		},
+		[currentProjectId],
+	);
+	const handleThreadRenameEditConsumed = useCallback(() => {
+		setThreadPendingRename(null);
+	}, []);
 	const homeSidebarAgentPanel = useHomeSidebarAgentPanel({
 		currentProjectId,
 		hasNoProjects,
@@ -912,6 +935,9 @@ export default function App(): ReactElement {
 						onCreateThread={() => {
 							void handleCreateThread();
 						}}
+						onRenameThread={handleRenameThread}
+						autoEditThreadId={threadPendingRename}
+						onAutoEditConsumed={handleThreadRenameEditConsumed}
 						isCreatingThread={isCreatingThread}
 						threadEscalationCounts={{ [REVIEW_MERGE_THREAD_ID]: escalatedTaskIds.size }}
 						featurebaseFeedbackState={featurebaseFeedbackState}
