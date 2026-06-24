@@ -403,7 +403,7 @@ describe("RuntimeSettingsDialog", () => {
 		expect(handleSaved).toHaveBeenCalledTimes(1);
 	});
 
-	it("reflects reviewMergeEnabled and forwards toggle changes immediately", async () => {
+	it("enables Save when the review/merge toggle changes without applying immediately", async () => {
 		const handleReviewMergeEnabledChange = vi.fn();
 		await act(async () => {
 			root.render(
@@ -418,6 +418,8 @@ describe("RuntimeSettingsDialog", () => {
 			);
 		});
 
+		expect(findButtonByText(document.body, "Save")?.disabled).toBe(true);
+
 		const toggle = findButtonByAriaLabel(document.body, "Toggle review/merge agent");
 		expect(toggle).toBeInstanceOf(HTMLButtonElement);
 		expect(toggle?.getAttribute("aria-checked")).toBe("false");
@@ -426,8 +428,81 @@ describe("RuntimeSettingsDialog", () => {
 			toggle?.click();
 		});
 
+		// Draft-then-Save: the change is staged (toggle reflects it) and Save is
+		// enabled, but nothing is persisted until Save is clicked.
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		expect(handleReviewMergeEnabledChange).not.toHaveBeenCalled();
+		expect(findButtonByText(document.body, "Save")?.disabled).toBe(false);
+	});
+
+	it("commits the review/merge toggle only when Save is clicked", async () => {
+		const handleReviewMergeEnabledChange = vi.fn();
+		const handleOpenChange = vi.fn();
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedClineOauthConfig}
+					reviewMergeEnabled={false}
+					onReviewMergeEnabledChange={handleReviewMergeEnabledChange}
+					onOpenChange={handleOpenChange}
+				/>,
+			);
+		});
+
+		const toggle = findButtonByAriaLabel(document.body, "Toggle review/merge agent");
+		await act(async () => {
+			toggle?.click();
+		});
+
+		expect(handleReviewMergeEnabledChange).not.toHaveBeenCalled();
+
+		await act(async () => {
+			findButtonByText(document.body, "Save")?.click();
+		});
+
 		expect(handleReviewMergeEnabledChange).toHaveBeenCalledTimes(1);
 		expect(handleReviewMergeEnabledChange).toHaveBeenCalledWith(true);
+		expect(handleOpenChange).toHaveBeenCalledWith(false);
+	});
+
+	it("reverts the review/merge draft when reopened without saving", async () => {
+		const handleReviewMergeEnabledChange = vi.fn();
+		const renderDialog = (open: boolean) =>
+			root.render(
+				<RuntimeSettingsDialog
+					open={open}
+					workspaceId={"workspace-1"}
+					initialConfig={savedClineOauthConfig}
+					reviewMergeEnabled={false}
+					onReviewMergeEnabledChange={handleReviewMergeEnabledChange}
+					onOpenChange={() => {}}
+				/>,
+			);
+
+		await act(async () => {
+			renderDialog(true);
+		});
+
+		const toggle = findButtonByAriaLabel(document.body, "Toggle review/merge agent");
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+		await act(async () => {
+			toggle?.click();
+		});
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+
+		// Close without saving, then reopen: the draft resets to the prop value.
+		await act(async () => {
+			renderDialog(false);
+		});
+		await act(async () => {
+			renderDialog(true);
+		});
+
+		const reopenedToggle = findButtonByAriaLabel(document.body, "Toggle review/merge agent");
+		expect(reopenedToggle?.getAttribute("aria-checked")).toBe("false");
+		expect(handleReviewMergeEnabledChange).not.toHaveBeenCalled();
 	});
 
 	it("renders the review/merge toggle in the checked state when enabled", async () => {

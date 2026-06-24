@@ -370,8 +370,8 @@ export function RuntimeSettingsDialog({
 	onAccountSwitched?: () => void;
 	initialSection?: RuntimeSettingsSection | null;
 	// Client-side preference (localStorage-backed in App) toggling the global
-	// review/merge agent. Applied immediately on change rather than gated behind
-	// Save, mirroring the navbar Jarvis toggle.
+	// review/merge agent. Edited as a draft in this dialog and committed on Save,
+	// consistent with the other controls here.
 	reviewMergeEnabled: boolean;
 	onReviewMergeEnabledChange: (enabled: boolean) => void;
 }): React.ReactElement {
@@ -380,6 +380,7 @@ export function RuntimeSettingsDialog({
 	const [selectedAgentId, setSelectedAgentId] = useState<RuntimeAgentId>("claude");
 	const [agentAutonomousModeEnabled, setAgentAutonomousModeEnabled] = useState(true);
 	const [readyForReviewNotificationsEnabled, setReadyForReviewNotificationsEnabled] = useState(true);
+	const [draftReviewMergeEnabled, setDraftReviewMergeEnabled] = useState(reviewMergeEnabled);
 	const [initialThemeId, setInitialThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [draftThemeId, setDraftThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>("unsupported");
@@ -486,6 +487,9 @@ export function RuntimeSettingsDialog({
 		if (readyForReviewNotificationsEnabled !== initialReadyForReviewNotificationsEnabled) {
 			return true;
 		}
+		if (draftReviewMergeEnabled !== reviewMergeEnabled) {
+			return true;
+		}
 		if (clineSettings.hasUnsavedChanges) {
 			return true;
 		}
@@ -518,6 +522,7 @@ export function RuntimeSettingsDialog({
 		jarvisSettings.hasUnsavedChanges,
 		commitPromptTemplate,
 		config,
+		draftReviewMergeEnabled,
 		draftThemeId,
 		initialAgentAutonomousModeEnabled,
 		initialCommitPromptTemplate,
@@ -528,6 +533,7 @@ export function RuntimeSettingsDialog({
 		initialThemeId,
 		openPrPromptTemplate,
 		readyForReviewNotificationsEnabled,
+		reviewMergeEnabled,
 		selectedAgentId,
 		shortcuts,
 	]);
@@ -539,6 +545,7 @@ export function RuntimeSettingsDialog({
 		setSelectedAgentId(configuredAgentId ?? fallbackAgentId);
 		setAgentAutonomousModeEnabled(config?.agentAutonomousModeEnabled ?? true);
 		setReadyForReviewNotificationsEnabled(config?.readyForReviewNotificationsEnabled ?? true);
+		setDraftReviewMergeEnabled(reviewMergeEnabled);
 		setShortcuts(config?.shortcuts ?? []);
 		setCommitPromptTemplate(config?.commitPromptTemplate ?? "");
 		setOpenPrPromptTemplate(config?.openPrPromptTemplate ?? "");
@@ -552,6 +559,7 @@ export function RuntimeSettingsDialog({
 		config?.shortcuts,
 		fallbackAgentId,
 		open,
+		reviewMergeEnabled,
 	]);
 
 	useEffect(() => {
@@ -747,6 +755,9 @@ export function RuntimeSettingsDialog({
 			saveThemeId(draftThemeId);
 			setInitialThemeId(draftThemeId);
 		}
+		if (draftReviewMergeEnabled !== reviewMergeEnabled) {
+			onReviewMergeEnabledChange(draftReviewMergeEnabled);
+		}
 		onSaved?.();
 		handleDialogOpenChange(false);
 	};
@@ -855,8 +866,8 @@ export function RuntimeSettingsDialog({
 						<div className="flex items-center gap-2">
 							<RadixSwitch.Root
 								aria-label="Toggle review/merge agent"
-								checked={reviewMergeEnabled}
-								onCheckedChange={onReviewMergeEnabledChange}
+								checked={draftReviewMergeEnabled}
+								onCheckedChange={setDraftReviewMergeEnabled}
 								className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer disabled:opacity-40"
 							>
 								<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
@@ -868,7 +879,7 @@ export function RuntimeSettingsDialog({
 						<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
 							When a task with auto-review reaches Review, the agent judges the diff and — when there is no major
 							point of contention — merges the work to its base ref and moves the task to done. On real
-							contention it leaves the task in Review and raises an escalation badge. Applied immediately.
+							contention it leaves the task in Review and raises an escalation badge.
 						</p>
 					</div>
 
