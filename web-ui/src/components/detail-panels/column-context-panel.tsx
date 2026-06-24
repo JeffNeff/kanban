@@ -26,10 +26,13 @@ function ColumnSection({
 	onSaveTitle,
 	onCommitTask,
 	onOpenPrTask,
+	onReviewMergeNowTask,
 	onMoveToTrashTask,
 	onRestoreFromTrashTask,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
+	reviewMergeTaskLoadingById,
+	reviewMergeEnabled,
 	moveToTrashLoadingById,
 	activeDragSourceColumnId,
 	workspacePath,
@@ -50,10 +53,13 @@ function ColumnSection({
 	onSaveTitle?: (taskId: string, title: string) => void;
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
+	onReviewMergeNowTask?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
 	onRestoreFromTrashTask?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
+	reviewMergeTaskLoadingById?: Record<string, boolean>;
+	reviewMergeEnabled?: boolean;
 	moveToTrashLoadingById?: Record<string, boolean>;
 	activeDragSourceColumnId?: BoardColumnId | null;
 	workspacePath?: string | null;
@@ -206,8 +212,11 @@ function ColumnSection({
 												onRestoreFromTrash={onRestoreFromTrashTask}
 												onCommit={onCommitTask}
 												onOpenPr={onOpenPrTask}
+												onReviewMergeNow={onReviewMergeNowTask}
 												isCommitLoading={commitTaskLoadingById?.[card.id] ?? false}
 												isOpenPrLoading={openPrTaskLoadingById?.[card.id] ?? false}
+												isReviewMergeLoading={reviewMergeTaskLoadingById?.[card.id] ?? false}
+												reviewMergeEnabled={reviewMergeEnabled ?? false}
 												isMoveToTrashLoading={moveToTrashLoadingById?.[card.id] ?? false}
 												workspacePath={workspacePath}
 												defaultClineModelId={defaultClineModelId}
@@ -249,10 +258,13 @@ export function ColumnContextPanel({
 	onSaveTaskTitle,
 	onCommitTask,
 	onOpenPrTask,
+	onReviewMergeNowTask,
 	onMoveToTrashTask,
 	onRestoreFromTrashTask,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
+	reviewMergeTaskLoadingById,
+	reviewMergeEnabled,
 	moveToTrashLoadingById,
 	panelWidth,
 }: {
@@ -271,10 +283,13 @@ export function ColumnContextPanel({
 	onSaveTaskTitle?: (taskId: string, title: string) => void;
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
+	onReviewMergeNowTask?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
 	onRestoreFromTrashTask?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
+	reviewMergeTaskLoadingById?: Record<string, boolean>;
+	reviewMergeEnabled?: boolean;
 	moveToTrashLoadingById?: Record<string, boolean>;
 	panelWidth?: string;
 	defaultClineModelId?: string | null;
@@ -360,10 +375,13 @@ export function ColumnContextPanel({
 							onSaveTitle={column.id !== "trash" ? onSaveTaskTitle : undefined}
 							onCommitTask={column.id === "review" ? onCommitTask : undefined}
 							onOpenPrTask={column.id === "review" ? onOpenPrTask : undefined}
+							onReviewMergeNowTask={column.id === "review" ? onReviewMergeNowTask : undefined}
 							onMoveToTrashTask={column.id === "review" ? onMoveToTrashTask : undefined}
 							onRestoreFromTrashTask={column.id === "trash" ? onRestoreFromTrashTask : undefined}
 							commitTaskLoadingById={column.id === "review" ? commitTaskLoadingById : undefined}
 							openPrTaskLoadingById={column.id === "review" ? openPrTaskLoadingById : undefined}
+							reviewMergeTaskLoadingById={column.id === "review" ? reviewMergeTaskLoadingById : undefined}
+							reviewMergeEnabled={reviewMergeEnabled}
 							moveToTrashLoadingById={column.id === "review" ? moveToTrashLoadingById : undefined}
 							activeDragSourceColumnId={activeDragSourceColumnId}
 							workspacePath={workspacePath}

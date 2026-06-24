@@ -212,6 +212,79 @@ describe("BoardCard", () => {
 		expect(trashButton?.querySelector("svg.animate-spin")).toBeTruthy();
 	});
 
+	it("offers Review & merge now on a review card and routes it even when auto-review is off", async () => {
+		mockWorkspaceSnapshot = {
+			taskId: "task-1",
+			path: "/tmp/worktrees/task-1",
+			branch: "task-1",
+			isDetached: false,
+			headCommit: "abc1234567",
+			changedFiles: 2,
+			additions: 4,
+			deletions: 1,
+		};
+		const onReviewMergeNow = vi.fn();
+
+		await act(async () => {
+			root.render(
+				<BoardCard
+					card={createCard({ autoReviewEnabled: false })}
+					index={0}
+					columnId="review"
+					reviewMergeEnabled
+					onReviewMergeNow={onReviewMergeNow}
+				/>,
+			);
+		});
+
+		const button = Array.from(container.querySelectorAll("button")).find(
+			(candidate) => candidate.textContent?.trim() === "Review & merge now",
+		);
+		expect(button).toBeDefined();
+
+		await act(async () => {
+			button?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+			button?.click();
+		});
+
+		expect(onReviewMergeNow).toHaveBeenCalledWith("task-1");
+	});
+
+	it("hides Review & merge now when the review/merge agent is disabled", async () => {
+		mockWorkspaceSnapshot = {
+			taskId: "task-1",
+			path: "/tmp/worktrees/task-1",
+			branch: "task-1",
+			isDetached: false,
+			headCommit: "abc1234567",
+			changedFiles: 2,
+			additions: 4,
+			deletions: 1,
+		};
+
+		await act(async () => {
+			root.render(
+				<BoardCard
+					card={createCard({ autoReviewEnabled: false })}
+					index={0}
+					columnId="review"
+					reviewMergeEnabled={false}
+					onReviewMergeNow={vi.fn()}
+				/>,
+			);
+		});
+
+		const button = Array.from(container.querySelectorAll("button")).find(
+			(candidate) => candidate.textContent?.trim() === "Review & merge now",
+		);
+		expect(button).toBeUndefined();
+		// The per-task commit/PR fallback buttons are still present.
+		const commitButton = Array.from(container.querySelectorAll("button")).find(
+			(candidate) => candidate.textContent?.trim() === "Commit",
+		);
+		expect(commitButton).toBeDefined();
+	});
+
 	it("shows inline see more and less controls for long descriptions", async () => {
 		const description =
 			"Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau final hidden segment";

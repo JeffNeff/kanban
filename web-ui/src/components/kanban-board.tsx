@@ -44,11 +44,14 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 	onSaveTaskTitle,
 	onCommitTask,
 	onOpenPrTask,
+	onReviewMergeNowTask,
 	onCancelAutomaticTaskAction,
 	onMoveToTrashTask,
 	onRestoreFromTrashTask,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
+	reviewMergeTaskLoadingById,
+	reviewMergeEnabled,
 	moveToTrashLoadingById,
 	dependencies,
 	onCreateDependency,
@@ -71,11 +74,14 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 	onSaveTaskTitle?: (taskId: string, title: string) => void;
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
+	onReviewMergeNowTask?: (taskId: string) => void;
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
 	onRestoreFromTrashTask?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
+	reviewMergeTaskLoadingById?: Record<string, boolean>;
+	reviewMergeEnabled?: boolean;
 	moveToTrashLoadingById?: Record<string, boolean>;
 	dependencies: BoardDependency[];
 	onCreateDependency?: (fromTaskId: string, toTaskId: string) => void;
@@ -443,11 +449,14 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 						onSaveTitle={column.id !== "trash" ? onSaveTaskTitle : undefined}
 						onCommitTask={column.id === "review" ? onCommitTask : undefined}
 						onOpenPrTask={column.id === "review" ? onOpenPrTask : undefined}
+						onReviewMergeNowTask={column.id === "review" ? onReviewMergeNowTask : undefined}
 						onCancelAutomaticTaskAction={onCancelAutomaticTaskAction}
 						onMoveToTrashTask={column.id === "review" ? onMoveToTrashTask : undefined}
 						onRestoreFromTrashTask={column.id === "trash" ? onRestoreFromTrashTask : undefined}
 						commitTaskLoadingById={column.id === "review" ? commitTaskLoadingById : undefined}
 						openPrTaskLoadingById={column.id === "review" ? openPrTaskLoadingById : undefined}
+						reviewMergeTaskLoadingById={column.id === "review" ? reviewMergeTaskLoadingById : undefined}
+						reviewMergeEnabled={reviewMergeEnabled}
 						moveToTrashLoadingById={column.id === "review" ? moveToTrashLoadingById : undefined}
 						activeDragTaskId={activeDragTaskId}
 						activeDragSourceColumnId={activeDragSourceColumnId}

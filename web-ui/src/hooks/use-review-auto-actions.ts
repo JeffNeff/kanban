@@ -136,6 +136,15 @@ export function useReviewAutoActions({
 
 	const evaluateAutoReview = useCallback(
 		(_trigger: { source: string; taskId?: string }) => {
+			// When the global review/merge agent is enabled, EVERY card in review with
+			// changed files is routed to it; the per-card `autoReviewEnabled` flag is
+			// only required for the commit/PR fallback used when review/merge is off.
+			// Both reads stay live (refs) so the deferred execute callbacks below honor
+			// a toggle flip that lands during their delay window.
+			const reviewMergeRouting = reviewMergeEnabledRef.current && runReviewMergeActionRef.current != null;
+			const isReviewTaskAutomationEnabled = (task: BoardCard): boolean =>
+				isTaskAutoReviewEnabled(task) || (reviewMergeEnabledRef.current && runReviewMergeActionRef.current != null);
+
 			const columnByTaskId = new Map<string, BoardColumnId>();
 			const reviewCardsForAutomation: BoardCard[] = [];
 			for (const column of boardRef.current.columns) {
@@ -170,8 +179,8 @@ export function useReviewAutoActions({
 			}
 
 			for (const reviewTask of reviewCardsForAutomation) {
-				const autoReviewEnabled = isTaskAutoReviewEnabled(reviewTask);
-				if (!autoReviewEnabled) {
+				const automationEnabled = isReviewTaskAutomationEnabled(reviewTask);
+				if (!automationEnabled) {
 					delete awaitingCleanActionByTaskIdRef.current[reviewTask.id];
 					clearAutoReviewTimer(reviewTask.id);
 					continue;
@@ -187,8 +196,12 @@ export function useReviewAutoActions({
 
 				const autoReviewMode = resolveTaskAutoReviewMode(reviewTask.autoReviewMode);
 				const loadingState = taskGitActionLoadingByTaskId[reviewTask.id];
-				const isGitActionInFlight =
-					autoReviewMode === "commit"
+				// The review/merge agent dispatch occupies the commit loading slot (source
+				// "review_agent"), so when routing to it the in-flight guard keys off
+				// commitSource regardless of the card's commit/PR mode.
+				const isGitActionInFlight = reviewMergeRouting
+					? loadingState?.commitSource !== null && loadingState?.commitSource !== undefined
+					: autoReviewMode === "commit"
 						? loadingState?.commitSource !== null && loadingState?.commitSource !== undefined
 						: autoReviewMode === "pr"
 							? loadingState?.prSource !== null && loadingState?.prSource !== undefined
@@ -211,7 +224,7 @@ export function useReviewAutoActions({
 							if (!latestSelection || latestSelection.column.id !== "review") {
 								return;
 							}
-							if (!isTaskAutoReviewEnabled(latestSelection.card)) {
+							if (!isReviewTaskAutomationEnabled(latestSelection.card)) {
 								return;
 							}
 							const latestMode = resolveTaskAutoReviewMode(latestSelection.card.autoReviewMode);
@@ -244,7 +257,7 @@ export function useReviewAutoActions({
 					if (!latestSelection || latestSelection.column.id !== "review") {
 						return;
 					}
-					if (!isTaskAutoReviewEnabled(latestSelection.card)) {
+					if (!isReviewTaskAutomationEnabled(latestSelection.card)) {
 						return;
 					}
 					const latestMode = resolveTaskAutoReviewMode(latestSelection.card.autoReviewMode);
@@ -275,6 +288,16 @@ export function useReviewAutoActions({
 			source: "board_or_loading_change",
 		});
 	}, [board, evaluateAutoReview, taskGitActionLoadingByTaskId]);
+
+	// Flipping the review/merge toggle must re-evaluate cards already sitting in
+	// review (route-all turning on for non-auto-review cards, or off to stand them
+	// down). The ref-sync effect above is declared first, so by the time this runs
+	// reviewMergeEnabledRef.current already reflects the new value.
+	useEffect(() => {
+		evaluateAutoReview({
+			source: "review_merge_enabled_change",
+		});
+	}, [reviewMergeEnabled, evaluateAutoReview]);
 
 	useEffect(() => {
 		return subscribeToAnyTaskMetadata((taskId) => {

@@ -410,6 +410,7 @@ export default function App(): ReactElement {
 		handleAgentOpenPrTask,
 		runAutoReviewGitAction,
 		runReviewMergeAction,
+		reviewMergeTaskLoadingById,
 		resetGitActionState,
 	} = useGitActions({
 		currentProjectId,
@@ -423,6 +424,14 @@ export default function App(): ReactElement {
 		isGitHistoryOpen,
 		refreshWorkspaceState,
 	});
+	// Stable wrapper so the memoized board cards keep a stable `onReviewMergeNow`
+	// identity; drops the action's boolean result the cards don't consume.
+	const handleReviewMergeNow = useCallback(
+		(taskId: string) => {
+			void runReviewMergeAction(taskId);
+		},
+		[runReviewMergeAction],
+	);
 	const agentCommand = runtimeProjectConfig?.effectiveCommand ?? null;
 	const {
 		homeTerminalTaskId,
@@ -739,6 +748,7 @@ export default function App(): ReactElement {
 		onLinkTasks: handleCreateDependency,
 		onUnlinkTasks: handleDeleteDependency,
 		onSendAgentMessage: sendJarvisAgentMessage,
+		onReviewMergeTask: runReviewMergeAction,
 	});
 
 	useAppHotkeys({
@@ -1086,9 +1096,12 @@ export default function App(): ReactElement {
 												onSaveTaskTitle={handleSaveTaskTitle}
 												onCommitTask={handleCommitTask}
 												onOpenPrTask={handleOpenPrTask}
+												onReviewMergeNowTask={handleReviewMergeNow}
 												onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
 												commitTaskLoadingById={commitTaskLoadingById}
 												openPrTaskLoadingById={openPrTaskLoadingById}
+												reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
+												reviewMergeEnabled={reviewMergeEnabled}
 												moveToTrashLoadingById={moveToTrashLoadingById}
 												onMoveToTrashTask={handleMoveReviewCardToTrash}
 												onRestoreFromTrashTask={handleRestoreTaskFromTrash}
@@ -1171,10 +1184,13 @@ export default function App(): ReactElement {
 									onSaveTaskTitle={handleSaveTaskTitle}
 									onCommitTask={handleCommitTask}
 									onOpenPrTask={handleOpenPrTask}
+									onReviewMergeNowTask={handleReviewMergeNow}
 									onAgentCommitTask={handleAgentCommitTask}
 									onAgentOpenPrTask={handleAgentOpenPrTask}
 									commitTaskLoadingById={commitTaskLoadingById}
 									openPrTaskLoadingById={openPrTaskLoadingById}
+									reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
+									reviewMergeEnabled={reviewMergeEnabled}
 									agentCommitTaskLoadingById={agentCommitTaskLoadingById}
 									agentOpenPrTaskLoadingById={agentOpenPrTaskLoadingById}
 									moveToTrashLoadingById={moveToTrashLoadingById}

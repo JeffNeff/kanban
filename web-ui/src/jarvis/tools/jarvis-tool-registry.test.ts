@@ -79,6 +79,7 @@ function context(actions: Partial<JarvisBoardActions> = {}): JarvisToolContext {
 			askKanbanAgent: vi.fn(async () => ({ reply: "On it.", timedOut: false })),
 			listThreads: vi.fn(() => []),
 			askThreadAgent: vi.fn(async () => ({ reply: "On it.", timedOut: false })),
+			reviewMergeTask: vi.fn(async () => undefined),
 			approveMerge: vi.fn(async () => undefined),
 			...actions,
 		},
@@ -211,6 +212,28 @@ describe("jarvis-tool-registry", () => {
 		expect(askThreadAgent).toHaveBeenCalledWith({ threadId: "sprint-b" }, "go");
 		await definition?.handler({ thread: "Alpha", message: "go" }, ctx);
 		expect(askThreadAgent).toHaveBeenCalledWith({ sprintName: "Alpha" }, "go");
+	});
+
+	it("classifies review_merge_task as a safe routing tool", () => {
+		const definition = getJarvisToolDefinition("review_merge_task");
+		expect(definition?.classification).toBe("safe");
+	});
+
+	it("review_merge_task routes a review task to the review/merge agent", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("review_merge_task");
+		// Task "b" is in the review column in the shared snapshot.
+		const result = await definition?.handler({ taskId: "b" }, ctx);
+		expect(ctx.actions.reviewMergeTask).toHaveBeenCalledWith("b");
+		expect(result).toMatchObject({ ok: true, taskId: "b" });
+	});
+
+	it("review_merge_task refuses a task that is not in review", async () => {
+		const ctx = context();
+		const definition = getJarvisToolDefinition("review_merge_task");
+		// Task "a" exists but is in_progress, not review.
+		await expect(definition?.handler({ taskId: "a" }, ctx)).rejects.toThrow();
+		expect(ctx.actions.reviewMergeTask).not.toHaveBeenCalled();
 	});
 
 	it("approve_merge calls the injected approve action", async () => {

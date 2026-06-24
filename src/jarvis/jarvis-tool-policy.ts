@@ -26,6 +26,7 @@ export const JARVIS_TOOL_NAMES = [
 	"ask_kanban_agent",
 	"list_threads",
 	"ask_thread_agent",
+	"review_merge_task",
 	"mark_task_done",
 	"stop_task",
 	"delete_task",

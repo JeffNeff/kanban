@@ -2,7 +2,18 @@ import { Draggable } from "@hello-pangea/dnd";
 import { getRuntimeAgentCatalogEntry } from "@runtime-agent-catalog";
 import { formatClineToolCallLabel } from "@runtime-cline-tool-call-display";
 import { buildTaskWorktreeDisplayPath } from "@runtime-task-worktree-path";
-import { AlertCircle, AlertTriangle, Bot, Clock, GitBranch, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
+import {
+	AlertCircle,
+	AlertTriangle,
+	Bot,
+	Clock,
+	GitBranch,
+	GitMerge,
+	Pencil,
+	Play,
+	RotateCcw,
+	Trash2,
+} from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -286,9 +297,12 @@ export const BoardCard = React.memo(function BoardCard({
 	onSaveTitle,
 	onCommit,
 	onOpenPr,
+	onReviewMergeNow,
 	onCancelAutomaticAction,
 	isCommitLoading = false,
 	isOpenPrLoading = false,
+	isReviewMergeLoading = false,
+	reviewMergeEnabled = false,
 	isMoveToTrashLoading = false,
 	onDependencyPointerDown,
 	onDependencyPointerEnter,
@@ -310,9 +324,14 @@ export const BoardCard = React.memo(function BoardCard({
 	onSaveTitle?: (taskId: string, title: string) => void;
 	onCommit?: (taskId: string) => void;
 	onOpenPr?: (taskId: string) => void;
+	/** Hand this review card to the global review/merge agent on demand. */
+	onReviewMergeNow?: (taskId: string) => void;
 	onCancelAutomaticAction?: (taskId: string) => void;
 	isCommitLoading?: boolean;
 	isOpenPrLoading?: boolean;
+	isReviewMergeLoading?: boolean;
+	/** Whether the global review/merge agent is enabled (gates the route button). */
+	reviewMergeEnabled?: boolean;
 	isMoveToTrashLoading?: boolean;
 	onDependencyPointerDown?: (taskId: string, event: MouseEvent<HTMLElement>) => void;
 	onDependencyPointerEnter?: (taskId: string) => void;
@@ -524,7 +543,10 @@ export const BoardCard = React.memo(function BoardCard({
 				}
 		: null;
 	const showReviewGitActions = columnId === "review" && (reviewWorkspaceSnapshot?.changedFiles ?? 0) > 0;
-	const isAnyGitActionLoading = isCommitLoading || isOpenPrLoading;
+	// The on-demand route to the review/merge agent is only offered when that agent
+	// is enabled and the card is in review with changed files to review.
+	const showReviewMergeNow = reviewMergeEnabled && showReviewGitActions && Boolean(onReviewMergeNow);
+	const isAnyGitActionLoading = isCommitLoading || isOpenPrLoading || isReviewMergeLoading;
 	const cancelAutomaticActionLabel =
 		!isTrashCard && card.autoReviewEnabled ? getTaskAutoReviewCancelButtonLabel(card.autoReviewMode) : null;
 	const agentOverrideLabel = useMemo(
@@ -893,6 +915,23 @@ export const BoardCard = React.memo(function BoardCard({
 										</>
 									) : null}
 								</p>
+							) : null}
+							{showReviewMergeNow ? (
+								<Button
+									variant="primary"
+									size="sm"
+									fill
+									className="mt-1.5"
+									icon={isReviewMergeLoading ? <Spinner size={12} /> : <GitMerge size={14} />}
+									disabled={isAnyGitActionLoading}
+									onMouseDown={stopEvent}
+									onClick={(event) => {
+										stopEvent(event);
+										onReviewMergeNow?.(card.id);
+									}}
+								>
+									Review &amp; merge now
+								</Button>
 							) : null}
 							{showReviewGitActions ? (
 								<div className="flex gap-1.5 mt-1.5">

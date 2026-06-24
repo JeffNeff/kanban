@@ -56,6 +56,8 @@ export interface UseJarvisPanelInput {
 	onLinkTasks: (blockerTaskId: string, blockedTaskId: string) => void;
 	onUnlinkTasks: (dependencyId: string) => void;
 	onSendAgentMessage: (taskId: string, message: string) => Promise<ClineChatActionResult>;
+	/** Route a review task to the global review/merge agent (powers `review_merge_task`). */
+	onReviewMergeTask: (taskId: string) => Promise<boolean>;
 }
 
 export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null {
@@ -77,6 +79,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		onLinkTasks,
 		onUnlinkTasks,
 		onSendAgentMessage,
+		onReviewMergeTask,
 	} = input;
 
 	const featureEnabled = runtimeConfig?.jarvisEnabled ?? false;
@@ -113,6 +116,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		onUnlinkTasks,
 		onSendAgentMessage,
 		onAskThreadAgent: homeAgentChannel.ask,
+		onReviewMergeTask,
 		onClearReviewEscalation: clearReviewEscalation,
 	});
 

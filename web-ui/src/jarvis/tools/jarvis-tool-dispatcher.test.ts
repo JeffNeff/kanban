@@ -68,6 +68,7 @@ function buildActions(): JarvisBoardActions {
 		askKanbanAgent: vi.fn(async () => ({ reply: "ok", timedOut: false })),
 		listThreads: vi.fn(() => []),
 		askThreadAgent: vi.fn(async () => ({ reply: "ok", timedOut: false })),
+		reviewMergeTask: vi.fn(async () => undefined),
 		approveMerge: vi.fn(async () => undefined),
 	};
 }

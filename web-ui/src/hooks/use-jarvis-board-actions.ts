@@ -38,6 +38,8 @@ export interface UseJarvisBoardActionsOptions {
 	onSendAgentMessage: (taskId: string, message: string) => Promise<ClineChatActionResult>;
 	/** Ask a board agent thread and await its reply (home-agent channel ask). */
 	onAskThreadAgent: (message: string, selector?: JarvisThreadSelector) => Promise<JarvisHomeAgentReply>;
+	/** Route a review task to the global review/merge agent (App's git-action dispatch). */
+	onReviewMergeTask: (taskId: string) => Promise<boolean>;
 	/** Clear a resolved review/merge escalation (review-escalation store). */
 	onClearReviewEscalation: (taskId: string) => void;
 }
@@ -54,6 +56,7 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		onUnlinkTasks,
 		onSendAgentMessage,
 		onAskThreadAgent,
+		onReviewMergeTask,
 		onClearReviewEscalation,
 	} = options;
 
@@ -164,6 +167,16 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 		[onAskThreadAgent],
 	);
 
+	const reviewMergeTask = useCallback(
+		async (taskId: string): Promise<void> => {
+			const routed = await onReviewMergeTask(taskId);
+			if (!routed) {
+				throw new Error(`Could not route task ${taskId} to the review/merge agent.`);
+			}
+		},
+		[onReviewMergeTask],
+	);
+
 	const approveMerge = useCallback(
 		async (taskId: string): Promise<void> => {
 			await onAskThreadAgent(
@@ -189,6 +202,7 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 			askKanbanAgent,
 			listThreads,
 			askThreadAgent,
+			reviewMergeTask,
 			approveMerge,
 		}),
 		[
@@ -204,6 +218,7 @@ export function useJarvisBoardActions(options: UseJarvisBoardActionsOptions): Ja
 			askKanbanAgent,
 			listThreads,
 			askThreadAgent,
+			reviewMergeTask,
 			approveMerge,
 		],
 	);

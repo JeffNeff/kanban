@@ -32,11 +32,14 @@ export const BoardColumn = React.memo(function BoardColumn({
 	onSaveTitle,
 	onCommitTask,
 	onOpenPrTask,
+	onReviewMergeNowTask,
 	onCancelAutomaticTaskAction,
 	onMoveToTrashTask,
 	onRestoreFromTrashTask,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
+	reviewMergeTaskLoadingById,
+	reviewMergeEnabled,
 	moveToTrashLoadingById,
 	onCardClick,
 	activeDragTaskId,
@@ -63,11 +66,14 @@ export const BoardColumn = React.memo(function BoardColumn({
 	onSaveTitle?: (taskId: string, title: string) => void;
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
+	onReviewMergeNowTask?: (taskId: string) => void;
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
 	onRestoreFromTrashTask?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
+	reviewMergeTaskLoadingById?: Record<string, boolean>;
+	reviewMergeEnabled?: boolean;
 	moveToTrashLoadingById?: Record<string, boolean>;
 	onCardClick?: (card: BoardCardModel) => void;
 	activeDragTaskId?: string | null;
@@ -125,9 +131,12 @@ export const BoardColumn = React.memo(function BoardColumn({
 				onRestoreFromTrash={onRestoreFromTrashTask}
 				onCommit={onCommitTask}
 				onOpenPr={onOpenPrTask}
+				onReviewMergeNow={onReviewMergeNowTask}
 				onCancelAutomaticAction={onCancelAutomaticTaskAction}
 				isCommitLoading={commitTaskLoadingById?.[card.id] ?? false}
 				isOpenPrLoading={openPrTaskLoadingById?.[card.id] ?? false}
+				isReviewMergeLoading={reviewMergeTaskLoadingById?.[card.id] ?? false}
+				reviewMergeEnabled={reviewMergeEnabled ?? false}
 				isMoveToTrashLoading={moveToTrashLoadingById?.[card.id] ?? false}
 				onDependencyPointerDown={onDependencyPointerDown}
 				onDependencyPointerEnter={onDependencyPointerEnter}

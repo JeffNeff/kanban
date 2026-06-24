@@ -353,6 +353,7 @@ export function CardDetailView({
 	onSaveTaskTitle,
 	onCommitTask,
 	onOpenPrTask,
+	onReviewMergeNowTask,
 	onAgentCommitTask,
 	onAgentOpenPrTask,
 	onMoveReviewCardToTrash,
@@ -361,6 +362,8 @@ export function CardDetailView({
 	onCancelAutomaticTaskAction,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
+	reviewMergeTaskLoadingById,
+	reviewMergeEnabled,
 	agentCommitTaskLoadingById,
 	agentOpenPrTaskLoadingById,
 	moveToTrashLoadingById,
@@ -410,6 +413,7 @@ export function CardDetailView({
 	onSaveTaskTitle?: (taskId: string, title: string) => void;
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
+	onReviewMergeNowTask?: (taskId: string) => void;
 	onAgentCommitTask?: (taskId: string) => void;
 	onAgentOpenPrTask?: (taskId: string) => void;
 	onMoveReviewCardToTrash?: (taskId: string) => void;
@@ -418,6 +422,8 @@ export function CardDetailView({
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
+	reviewMergeTaskLoadingById?: Record<string, boolean>;
+	reviewMergeEnabled?: boolean;
 	agentCommitTaskLoadingById?: Record<string, boolean>;
 	agentOpenPrTaskLoadingById?: Record<string, boolean>;
 	moveToTrashLoadingById?: Record<string, boolean>;
@@ -855,10 +861,13 @@ export function CardDetailView({
 							onSaveTaskTitle={onSaveTaskTitle}
 							onCommitTask={onCommitTask}
 							onOpenPrTask={onOpenPrTask}
+							onReviewMergeNowTask={onReviewMergeNowTask}
 							onMoveToTrashTask={onMoveReviewCardToTrash}
 							onRestoreFromTrashTask={onRestoreTaskFromTrash}
 							commitTaskLoadingById={commitTaskLoadingById}
 							openPrTaskLoadingById={openPrTaskLoadingById}
+							reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
+							reviewMergeEnabled={reviewMergeEnabled}
 							moveToTrashLoadingById={moveToTrashLoadingById}
 							panelWidth="100%"
 							defaultClineModelId={runtimeConfig?.clineProviderSettings?.modelId ?? null}

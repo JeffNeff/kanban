@@ -32,6 +32,7 @@ describe("jarvis-tool-policy", () => {
 			"ask_kanban_agent",
 			"list_threads",
 			"ask_thread_agent",
+			"review_merge_task",
 		] as const) {
 			expect(isDestructiveJarvisTool(tool)).toBe(false);
 			expect(classifyJarvisTool(tool)).toBe("safe");

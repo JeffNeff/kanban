@@ -56,6 +56,7 @@ function HookHarness({
 	runReviewMergeAction,
 	escalatedTaskIds,
 	changedFiles = 3,
+	taskGitActionLoadingByTaskId = {},
 }: {
 	board: BoardData;
 	runAutoReviewGitAction: (taskId: string, action: TaskGitAction) => Promise<boolean>;
@@ -64,12 +65,13 @@ function HookHarness({
 	runReviewMergeAction?: (taskId: string) => Promise<boolean>;
 	escalatedTaskIds?: ReadonlySet<string>;
 	changedFiles?: number;
+	taskGitActionLoadingByTaskId?: Record<string, { commitSource: string | null; prSource: string | null }>;
 }): null {
 	const baseSnapshot = workspaceSnapshots["task-1"];
 	setTaskWorkspaceSnapshot(baseSnapshot ? { ...baseSnapshot, changedFiles } : null);
 	useReviewAutoActions({
 		board,
-		taskGitActionLoadingByTaskId: {},
+		taskGitActionLoadingByTaskId,
 		runAutoReviewGitAction,
 		requestMoveTaskToTrash,
 		reviewMergeEnabled,
@@ -163,6 +165,77 @@ describe("useReviewAutoActions", () => {
 
 		expect(runReviewMergeAction).toHaveBeenCalledWith("task-1");
 		expect(runAutoReviewGitAction).not.toHaveBeenCalled();
+	});
+
+	it("route-all: routes a NON-auto-review card to the review/merge agent when reviewMergeEnabled is true", async () => {
+		const runAutoReviewGitAction = vi.fn(async () => true);
+		const runReviewMergeAction = vi.fn(async () => true);
+		const requestMoveTaskToTrash = vi.fn(async () => {});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(false)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					reviewMergeEnabled
+					runReviewMergeAction={runReviewMergeAction}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+
+		expect(runReviewMergeAction).toHaveBeenCalledWith("task-1");
+		expect(runAutoReviewGitAction).not.toHaveBeenCalled();
+	});
+
+	it("route-all: does NOT route a non-auto-review card when reviewMergeEnabled is false", async () => {
+		const runAutoReviewGitAction = vi.fn(async () => true);
+		const runReviewMergeAction = vi.fn(async () => true);
+		const requestMoveTaskToTrash = vi.fn(async () => {});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(false)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					runReviewMergeAction={runReviewMergeAction}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+
+		expect(runReviewMergeAction).not.toHaveBeenCalled();
+		expect(runAutoReviewGitAction).not.toHaveBeenCalled();
+	});
+
+	it("route-all: does not route a card with a review/merge dispatch already in flight", async () => {
+		const runAutoReviewGitAction = vi.fn(async () => true);
+		const runReviewMergeAction = vi.fn(async () => true);
+		const requestMoveTaskToTrash = vi.fn(async () => {});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={createBoard(false)}
+					runAutoReviewGitAction={runAutoReviewGitAction}
+					requestMoveTaskToTrash={requestMoveTaskToTrash}
+					reviewMergeEnabled
+					runReviewMergeAction={runReviewMergeAction}
+					taskGitActionLoadingByTaskId={{ "task-1": { commitSource: "review_agent", prSource: null } }}
+				/>,
+			);
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(1000);
+		});
+
+		expect(runReviewMergeAction).not.toHaveBeenCalled();
 	});
 
 	it("does not fire or auto-move an escalated task", async () => {

@@ -73,6 +73,16 @@ function requireExistingTask(snapshot: JarvisBoardSnapshot, taskId: string): Boa
 	return column;
 }
 
+/** Validate that a task exists AND is in the review column (the review/merge agent only acts there). */
+function requireReviewTask(snapshot: JarvisBoardSnapshot, taskId: string): void {
+	const column = requireExistingTask(snapshot, taskId);
+	if (column !== "review") {
+		throw new JarvisToolArgumentError(
+			`Task "${taskId}" is in ${jarvisColumnLabel(column)}, not Review; only review tasks can be handed to the review/merge agent.`,
+		);
+	}
+}
+
 // Session states where a live agent is actually working and can be stopped.
 const STOPPABLE_SESSION_STATES: ReadonlySet<RuntimeTaskSessionState> = new Set<RuntimeTaskSessionState>([
 	"running",
@@ -463,6 +473,24 @@ export const JARVIS_TOOL_DEFINITIONS: JarvisToolDefinition[] = [
 				};
 			}
 			return { ok: true, reply };
+		},
+	),
+	defineTool(
+		"review_merge_task",
+		"Hand a task that's in Review to the global review/merge agent so it reviews the changes and either auto-merges them if clean or flags concerns. Safe — you are only requesting a review; the merge-or-escalate decision is the review/merge agent's. Use when the user asks to review, merge, or 'ship' a finished review task.",
+		{
+			type: "object",
+			properties: {
+				taskId: { type: "string", description: "The task in Review to route to the review/merge agent." },
+			},
+			required: ["taskId"],
+		},
+		async (args, context) => {
+			const taskId = requireString(args, "taskId");
+			const snapshot = context.reads.getBoardSnapshot();
+			requireReviewTask(snapshot, taskId);
+			await context.actions.reviewMergeTask(taskId);
+			return { ok: true, taskId, title: taskTitle(snapshot, taskId) };
 		},
 	),
 	defineTool(

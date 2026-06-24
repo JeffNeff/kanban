@@ -83,6 +83,11 @@ export interface JarvisBoardActions {
 	/** Ask a specific thread's sidebar agent (sprint lane or review/merge) and wait. */
 	askThreadAgent: (selector: JarvisThreadSelector, message: string) => Promise<JarvisHomeAgentReply>;
 	/**
+	 * Safe routing: hand a task in review to the global review/merge agent, which
+	 * then makes its own merge-clean-or-escalate judgment. Does not itself merge.
+	 */
+	reviewMergeTask: (taskId: string) => Promise<void>;
+	/**
 	 * Destructive: tell the review/merge agent to integrate a task the user has
 	 * approved despite flagged points, and clear that escalation.
 	 */
