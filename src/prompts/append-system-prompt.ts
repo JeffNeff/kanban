@@ -8,6 +8,7 @@ import { isHomeAgentSessionId, parseHomeAgentSessionId } from "../core/home-agen
 import { resolveKanbanCommandParts } from "../core/kanban-command";
 import { buildShellCommandLine } from "../core/shell";
 import { detectAutoUpdateInstallation, UpdatePackageManager } from "../update/update";
+import { resolveLanePersona } from "./lane-personas";
 
 const DEFAULT_COMMAND_PREFIX = "kanban";
 const KANBAN_VERSION = typeof packageJson.version === "string" ? packageJson.version : "0.1.0";
@@ -105,9 +106,13 @@ export function resolveAppendSystemPromptCommandPrefix(
 	return fallbackCommandPrefix;
 }
 
-// Hard scope wall for a sprint lane agent: it may only touch its own lane.
+// Hard scope wall for a sprint lane agent: it may only touch its own lane. When
+// the lane name matches a curated role (DevOps, QA, Documentation, Compliance
+// Audit), its persona section is layered on after the division-of-labor block.
 function renderSprintScopeSection(scope: HomeAgentScope): string {
 	const laneTasks = scope.taskIds.length > 0 ? scope.taskIds.map((id) => `\`${id}\``).join(", ") : "none yet";
+	const persona = resolveLanePersona(scope.name);
+	const personaSection = persona ? `\n\n${persona.section}` : "";
 	return `
 
 # Sprint Lane Scope (hard boundary)
@@ -124,7 +129,7 @@ You orchestrate ONLY the sprint lane "${scope.name}" (thread id \`${scope.thread
 This board has a global Review / Merge agent. When one of your tasks finishes and moves to the review column, that agent reviews it and merges clean work onto the base branch (or escalates concerns to the user).
 
 - Do NOT review, cherry-pick, merge, or push your own finished tasks onto the base branch yourself, and do not review other lanes' work.
-- Moving a task to the review column is your hand-off point — leave reviewing and merging to the Review / Merge agent and focus on completing your own lane's tasks.`;
+- Moving a task to the review column is your hand-off point — leave reviewing and merging to the Review / Merge agent and focus on completing your own lane's tasks.${personaSection}`;
 }
 
 // Named seam for the global review/merge agent. Phase A keeps this to the
@@ -340,6 +345,18 @@ Parameters:
 Notes:
 - Consult (\`--await-reply\`) is read-only and returns \`{ reply }\`. Delegate (default) is fire-and-forget and returns an ack \`{ booted }\`.
 - This is for coordination only; it never moves cards or merges work, and it does not bypass any lane's own scope.
+
+## compliance
+
+Purpose: read the bundled Nevada-gaming compliance corpus (a snapshot of the a4mr \`Documentation/docs/compliance/\` gap analyses). Used by the Compliance Audit lane to ground findings in a specific rule/citation. Read-only; no runtime or workspace needed.
+
+Commands:
+\`${kanbanCommand} compliance list\`
+\`${kanbanCommand} compliance show --doc <key> [--json]\`
+
+Parameters:
+- \`list\` returns the corpus index as JSON: each doc's \`key\`, \`title\`, \`domains\`, \`summary\`, and \`source\`.
+- \`show --doc <key>\` prints the full markdown of one doc (e.g. \`--doc slot-monitoring\`). Add \`--json\` to wrap it as \`{ key, title, source, markdown }\` instead of raw markdown.
 
 # Workflow Notes
 

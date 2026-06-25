@@ -128,6 +128,82 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).toContain("do not review other lanes' work");
 	});
 
+	it("layers a curated persona section onto a sprint lane whose name matches a role", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: {
+				role: "sprint",
+				threadId: "sprint-qa",
+				name: "QA",
+				taskIds: ["task-1"],
+			},
+		});
+		// The generic sprint scope still renders...
+		expect(rendered).toContain("Sprint Lane Scope (hard boundary)");
+		expect(rendered).toContain("Review & Merge Division of Labor");
+		// ...with the QA persona layered after the division-of-labor block.
+		expect(rendered).toContain("# Lane Specialty: QA & Test Engineering");
+		expect(rendered).toContain("verification-first");
+		// The persona comes after the division-of-labor block, not before it.
+		expect(rendered.indexOf("Review & Merge Division of Labor")).toBeLessThan(
+			rendered.indexOf("# Lane Specialty: QA & Test Engineering"),
+		);
+	});
+
+	it.each([
+		["DevOps", "# Lane Specialty: DevOps & Infrastructure"],
+		["Documentation", "# Lane Specialty: Documentation & Technical Writing"],
+		["Compliance Audit", "# Lane Specialty: Compliance & Security Audit"],
+	])("renders the curated persona for the %s lane", (name, heading) => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: { role: "sprint", threadId: "lane", name, taskIds: [] },
+		});
+		expect(rendered).toContain(heading);
+	});
+
+	it("injects the compliance corpus index and documents the compliance command for a Compliance Audit lane", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: { role: "sprint", threadId: "lane-ca", name: "Compliance Audit", taskIds: [] },
+		});
+		// Persona injects the corpus index + grounding discipline.
+		expect(rendered).toContain("Compliance corpus");
+		expect(rendered).toContain("`slot-monitoring`");
+		// The compliance command is documented in the CLI Reference with the prefix.
+		expect(rendered).toContain("kanban compliance show --doc <key>");
+		expect(rendered).toContain("kanban compliance list");
+	});
+
+	it("does not document the compliance command's corpus index for a generic lane", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: { role: "sprint", threadId: "sprint-1", name: "Sprint 1", taskIds: [] },
+		});
+		// The CLI Reference still lists the command for every home agent...
+		expect(rendered).toContain("kanban compliance list");
+		// ...but the heavy corpus index is only injected for the compliance lane.
+		expect(rendered).not.toContain("Compliance corpus (ground every finding in it)");
+	});
+
+	it("renders no persona section for a generic sprint lane", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: { role: "sprint", threadId: "sprint-1", name: "Sprint 1", taskIds: [] },
+		});
+		expect(rendered).toContain("Sprint Lane Scope (hard boundary)");
+		expect(rendered).not.toContain("# Lane Specialty:");
+	});
+
+	it("does not layer a persona onto the review/merge lane even if named like a role", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "review_merge",
+			scope: { role: "review_merge", threadId: "review-merge", name: "Compliance Audit", taskIds: [] },
+		});
+		expect(rendered).toContain("Global Review / Merge Scope");
+		expect(rendered).not.toContain("# Lane Specialty:");
+	});
+
 	it("renders 'none yet' when a sprint lane has no tasks", () => {
 		const rendered = renderAppendSystemPrompt("kanban", {
 			scope: {

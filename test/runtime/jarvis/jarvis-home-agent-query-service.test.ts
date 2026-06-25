@@ -391,6 +391,19 @@ describe("buildJarvisAskSystemPrompt", () => {
 		}
 	});
 
+	it("names the curated specialty in the identity for a role-matched lane", () => {
+		const prompt = buildJarvisAskSystemPrompt({ scope: sprintScope("sprint-qa", "QA"), board: buildBoard() });
+
+		expect(prompt).toContain('"QA" sprint-lane agent (QA & Test Engineering specialist)');
+	});
+
+	it("keeps the plain identity for a generic lane name", () => {
+		const prompt = buildJarvisAskSystemPrompt({ scope: sprintScope("sprint-2", "Sprint 2"), board: buildBoard() });
+
+		expect(prompt).toContain('"Sprint 2" sprint-lane agent');
+		expect(prompt).not.toContain("specialist)");
+	});
+
 	it("inlines the target lane's tasks grouped by column plus a digest of the other lanes", () => {
 		const prompt = buildJarvisAskSystemPrompt({ scope: sprintScope("sprint-2", "Sprint 2"), board: buildBoard() });
 
