@@ -88,12 +88,29 @@ interface DetectedApiError {
 	at: number | null;
 }
 
+// Detect a transient provider rate-limit / overload from the adapter-normalized
+// summary fields. The event adapter tags these with `notificationType: "rate_limit"`
+// (and keeps the session running rather than parking it in Review), so detection
+// here is a simple marker read. Returns null when the session is not rate-limited.
+function detectRateLimit(summary: RuntimeTaskSessionSummary): DetectedApiError | null {
+	const hookActivity = summary.latestHookActivity;
+	if (hookActivity?.notificationType !== "rate_limit") {
+		return null;
+	}
+	const message =
+		normalizeErrorText(hookActivity.finalMessage) ??
+		normalizeErrorText(summary.warningMessage) ??
+		normalizeErrorText(hookActivity.activityText);
+	const at = summary.lastHookAt ?? summary.lastOutputAt ?? summary.updatedAt ?? null;
+	return { message, at };
+}
+
 // Detect an API/agent error from the adapter-normalized summary fields. Returns
-// null when there is no error or when the error is a credit-limit (already
-// surfaced + auto-handled elsewhere).
+// null when there is no error, when the error is a credit-limit (already surfaced +
+// auto-handled elsewhere), or when it is a rate-limit (handled as its own status).
 function detectApiError(summary: RuntimeTaskSessionSummary): DetectedApiError | null {
 	const hookActivity = summary.latestHookActivity;
-	if (hookActivity?.notificationType === "credit_limit") {
+	if (hookActivity?.notificationType === "credit_limit" || hookActivity?.notificationType === "rate_limit") {
 		return null;
 	}
 	const hasAgentError = hookActivity?.hookEventName === "agent_error";
@@ -120,6 +137,20 @@ export function evaluateSessionHealth(
 	stuckThresholdMs: number = DEFAULT_SESSION_STUCK_THRESHOLD_MS,
 ): RuntimeTaskSessionHealth {
 	const lastActivityAt = getSessionLastActivityAt(summary);
+
+	// Rate limits are checked first: they are transient and auto-continued, so they
+	// must win over both api_error and stuck (a rate-limited session sits idle
+	// between retries and would otherwise read as stuck).
+	const rateLimit = detectRateLimit(summary);
+	if (rateLimit) {
+		return {
+			status: "rate_limited",
+			lastError: rateLimit.message,
+			lastErrorAt: rateLimit.at,
+			lastActivityAt,
+			checkedAt: nowMs,
+		};
+	}
 
 	const apiError = detectApiError(summary);
 	if (apiError) {

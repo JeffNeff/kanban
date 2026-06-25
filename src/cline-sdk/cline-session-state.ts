@@ -37,6 +37,40 @@ export function isCreditLimitError(errorMessage: string | null): boolean {
 	return normalized.includes("402") && (normalized.includes("balance") || normalized.includes("credit"));
 }
 
+/**
+ * Detect a transient provider rate-limit / overload error from an error message
+ * string (HTTP 429 "too many requests", Anthropic "overloaded" / 529). Unlike
+ * credit-limit detection this is NOT gated on the Cline provider: rate limits come
+ * from the underlying model provider and apply to any configured model.
+ *
+ * Rate limits clear on their own, so Kanban treats them as a recoverable condition
+ * and keeps the session In Progress while it auto-continues (see
+ * src/core/session-health.ts → "rate_limited" and the recovery escalation), rather
+ * than parking the card in Review like a fatal error.
+ *
+ * NOTE: like isCreditLimitError, this relies on string matching because the SDK
+ * surfaces a plain Error with no structured status/code. If the SDK adds a
+ * structured rate-limit code, prefer checking it and keep this as a fallback.
+ */
+const RATE_LIMIT_PATTERNS = [
+	"rate limit",
+	"rate_limit",
+	"ratelimit",
+	"too many requests",
+	"overloaded_error",
+	"overloaded",
+	"429",
+	"529",
+] as const;
+
+export function isRateLimitError(errorMessage: string | null): boolean {
+	if (!errorMessage) {
+		return false;
+	}
+	const normalized = errorMessage.toLowerCase();
+	return RATE_LIMIT_PATTERNS.some((pattern) => normalized.includes(pattern));
+}
+
 const WINDOWS_INVALID_SESSION_ID_CHARS = /[<>:"/\\|?*]/g;
 
 export interface ClineTaskSessionEntry {

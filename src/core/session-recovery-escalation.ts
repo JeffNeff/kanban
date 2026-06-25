@@ -139,11 +139,17 @@ function isRecoveryCandidateState(state: RuntimeTaskSessionSummary["state"]): bo
 }
 
 export function isRecoverableHealthStatus(status: RuntimeTaskSessionHealthStatus): boolean {
-	return status === "api_error" || status === "stuck";
+	return status === "api_error" || status === "stuck" || status === "rate_limited";
 }
 
 function describeStatus(status: RuntimeTaskSessionHealthStatus): string {
-	return status === "stuck" ? "a stall" : "an API error";
+	if (status === "stuck") {
+		return "a stall";
+	}
+	if (status === "rate_limited") {
+		return "a rate limit";
+	}
+	return "an API error";
 }
 
 // Backoff window before the next action, given how many actions have already been
@@ -247,7 +253,13 @@ export function decideSessionRecoveryAction(input: SessionRecoveryDecisionInput)
 		}
 	}
 
-	if (continueAttempts < config.maxContinueAttempts) {
+	// Rate limits are transient and provider-wide: respawning the agent (replace) just
+	// hits the same shared limit, and giving up is wrong for a condition that clears on
+	// its own. So a rate-limited session is continue-only and never gives up — it keeps
+	// nudging "continue" indefinitely (the backoff below is capped, so the cadence
+	// plateaus rather than growing without bound). Every other status keeps the bounded
+	// continue → replace → mark_failed escalation.
+	if (status === "rate_limited" || continueAttempts < config.maxContinueAttempts) {
 		const nextAttempt = continueAttempts + 1;
 		return {
 			action: "continue",

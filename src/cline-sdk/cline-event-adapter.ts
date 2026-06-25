@@ -15,6 +15,7 @@ import {
 	finishToolCallMessage,
 	isClineUserAttentionTool,
 	isCreditLimitError,
+	isRateLimitError,
 	latestAssistantMessageMatches,
 	now,
 	setOrCreateAssistantMessage,
@@ -275,10 +276,19 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 		const errorMessage = "error" in agentEvent ? extractAgentErrorMessage(agentEvent.error) : null;
 		const eventRecord = asRecord(agentEvent);
 		const rawMessage = typeof eventRecord?.message === "string" ? eventRecord.message.trim() || null : null;
-		const creditLimitSource = errorMessage ?? rawMessage;
+		const errorSource = errorMessage ?? rawMessage;
 		const sdkRecoverable = typeof agentEvent.recoverable === "boolean" ? agentEvent.recoverable : false;
-		const creditLimitError = input.isClineProvider && isCreditLimitError(creditLimitSource);
-		const recoverable = sdkRecoverable && !creditLimitError;
+		const creditLimitError = input.isClineProvider && isCreditLimitError(errorSource);
+		// Rate limits are transient and provider-wide (any model), so they are detected
+		// regardless of the SDK `recoverable` flag or the Cline provider. They keep the
+		// card In Progress and drive the auto-continue recovery loop (see
+		// session-health "rate_limited") instead of parking it in Review.
+		const rateLimitError = !creditLimitError && isRateLimitError(errorSource);
+		const recoverable = sdkRecoverable && !creditLimitError && !rateLimitError;
+		// A non-recoverable error ends the turn. A rate limit ends the turn too (the SDK
+		// does not retry it for us), so the next auto-injected "continue" starts fresh;
+		// only an SDK-recoverable retry leaves the in-flight turn intact.
+		const keepRunning = recoverable || rateLimitError;
 		const retainedToolActivity = getRetainedClineToolActivity(entry);
 		if (!recoverable) {
 			clearActiveTurnState(entry);
@@ -287,9 +297,17 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 			const retryMsg = createMessage(taskId, "system", `Retrying: ${errorMessage}`);
 			entry.messages.push(retryMsg);
 			input.emitMessage(taskId, retryMsg);
+		} else if (rateLimitError) {
+			const noticeMsg = createMessage(
+				taskId,
+				"system",
+				`Rate limited — auto-retrying shortly: ${errorMessage ?? "rate limit"}`,
+			);
+			entry.messages.push(noticeMsg);
+			input.emitMessage(taskId, noticeMsg);
 		}
 		emitSummary(input, {
-			...(recoverable
+			...(keepRunning
 				? {}
 				: {
 						state: "awaiting_review",
@@ -299,14 +317,20 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 			lastOutputAt: now(),
 			lastHookAt: now(),
 			latestHookActivity: {
-				activityText: recoverable
-					? `Retrying after error: ${errorMessage ?? "Unknown agent error"}`
-					: `Agent error: ${errorMessage ?? "Unknown agent error"}`,
+				activityText: rateLimitError
+					? `Rate limited — auto-retrying: ${errorMessage ?? "rate limit"}`
+					: recoverable
+						? `Retrying after error: ${errorMessage ?? "Unknown agent error"}`
+						: `Agent error: ${errorMessage ?? "Unknown agent error"}`,
 				toolName: retainedToolActivity.toolName,
 				toolInputSummary: retainedToolActivity.toolInputSummary,
-				finalMessage: recoverable ? null : (errorMessage ?? "Unknown agent error"),
+				// Carry the error text on rate limits so the health monitor can surface it
+				// as `lastError`; an SDK-recoverable retry intentionally clears it.
+				finalMessage: recoverable
+					? null
+					: (errorMessage ?? (rateLimitError ? "rate limit" : "Unknown agent error")),
 				hookEventName: "agent_error",
-				notificationType: creditLimitError ? "credit_limit" : null,
+				notificationType: creditLimitError ? "credit_limit" : rateLimitError ? "rate_limit" : null,
 				source: "cline-sdk",
 			},
 		});
@@ -319,21 +343,41 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 			return;
 		}
 		const errorMessage = "error" in agentEvent ? extractAgentErrorMessage(agentEvent.error) : null;
+		const creditLimitError = input.isClineProvider && isCreditLimitError(errorMessage);
+		// A rate limit surfaced as a terminal run failure is still transient — keep the
+		// card In Progress and let the auto-continue loop restart the run, rather than
+		// parking it in Review.
+		const rateLimitError = !creditLimitError && isRateLimitError(errorMessage);
 		const retainedToolActivity = getRetainedClineToolActivity(entry);
 		clearActiveTurnState(entry);
+		if (rateLimitError) {
+			const noticeMsg = createMessage(
+				taskId,
+				"system",
+				`Rate limited — auto-retrying shortly: ${errorMessage ?? "rate limit"}`,
+			);
+			entry.messages.push(noticeMsg);
+			input.emitMessage(taskId, noticeMsg);
+		}
 		emitSummary(input, {
-			state: "awaiting_review",
-			reviewReason: "error",
-			warningMessage: errorMessage ?? "Unknown agent error",
+			...(rateLimitError
+				? {}
+				: {
+						state: "awaiting_review",
+						reviewReason: "error",
+						warningMessage: errorMessage ?? "Unknown agent error",
+					}),
 			lastOutputAt: now(),
 			lastHookAt: now(),
 			latestHookActivity: {
-				activityText: `Agent error: ${errorMessage ?? "Unknown agent error"}`,
+				activityText: rateLimitError
+					? `Rate limited — auto-retrying: ${errorMessage ?? "rate limit"}`
+					: `Agent error: ${errorMessage ?? "Unknown agent error"}`,
 				toolName: retainedToolActivity.toolName,
 				toolInputSummary: retainedToolActivity.toolInputSummary,
-				finalMessage: errorMessage ?? "Unknown agent error",
+				finalMessage: errorMessage ?? (rateLimitError ? "rate limit" : "Unknown agent error"),
 				hookEventName: "agent_error",
-				notificationType: input.isClineProvider && isCreditLimitError(errorMessage) ? "credit_limit" : null,
+				notificationType: creditLimitError ? "credit_limit" : rateLimitError ? "rate_limit" : null,
 				source: "cline-sdk",
 			},
 		});

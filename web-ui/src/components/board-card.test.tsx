@@ -806,7 +806,7 @@ describe("BoardCard", () => {
 						sessionSummary={createSummary("running", {
 							health: {
 								status: "api_error",
-								lastError: "529 overloaded",
+								lastError: "stream connection reset",
 								lastErrorAt: Date.now(),
 								lastActivityAt: Date.now(),
 								checkedAt: Date.now(),
@@ -818,6 +818,33 @@ describe("BoardCard", () => {
 		});
 
 		expect(container.querySelector("svg.text-status-red")).toBeTruthy();
+		expect(container.querySelector("svg.animate-spin")).toBeNull();
+	});
+
+	it("surfaces a rate_limited health badge (gold, replaces the spinner) on in-progress cards", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="in_progress"
+						sessionSummary={createSummary("running", {
+							health: {
+								status: "rate_limited",
+								lastError: "429 too many requests",
+								lastErrorAt: Date.now(),
+								lastActivityAt: Date.now(),
+								checkedAt: Date.now(),
+							},
+						})}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.querySelector("svg.text-status-gold")).toBeTruthy();
+		expect(container.querySelector("svg.text-status-red")).toBeNull();
 		expect(container.querySelector("svg.animate-spin")).toBeNull();
 	});
 
@@ -875,7 +902,7 @@ describe("BoardCard", () => {
 						sessionSummary={createSummary("running", {
 							health: {
 								status: "api_error",
-								lastError: "529 overloaded",
+								lastError: "stream connection reset",
 								lastErrorAt: Date.now(),
 								lastActivityAt: Date.now(),
 								checkedAt: Date.now(),

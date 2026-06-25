@@ -255,6 +255,82 @@ describe("decideSessionRecoveryAction", () => {
 		const decision = decide({ health: health("api_error"), autoRecovery: pending }, NOW, zeroConfig);
 		expect(decision.action).toBe("mark_failed");
 	});
+
+	// Rate limits are transient and provider-wide: the policy is continue-only and
+	// never gives up (no replace, no mark_failed), since respawning hits the same
+	// shared limit and the limit clears on its own.
+	describe("rate-limited sessions (continue-only, never give up)", () => {
+		it("injects the first continue after grace and labels it a rate limit", () => {
+			const pending = autoRecovery({ phase: "pending", unhealthySince: NOW - 10_000 });
+			const decision = decide({ health: health("rate_limited", "429 too many requests"), autoRecovery: pending });
+			expect(decision.action).toBe("continue");
+			expect(decision.next?.continueAttempts).toBe(1);
+			expect(decision.next?.lastReason).toContain("rate limit");
+		});
+
+		it("holds a fresh rate-limited episode through the initial grace window", () => {
+			const decision = decide({ health: health("rate_limited") });
+			expect(decision.action).toBe("none");
+			expect(decision.next?.phase).toBe("pending");
+		});
+
+		it("respects the backoff window between rate-limit continues", () => {
+			const recovering = autoRecovery({
+				phase: "recovering",
+				continueAttempts: 1,
+				lastAction: "continue",
+				lastActionAt: NOW - 10_000, // < settle window (45s)
+			});
+			const decision = decide({ health: health("rate_limited"), autoRecovery: recovering });
+			expect(decision.action).toBe("none");
+			expect(decision.next).toBeNull();
+		});
+
+		it("keeps injecting continue past the normal continue budget (never escalates to replace)", () => {
+			const recovering = autoRecovery({
+				phase: "recovering",
+				continueAttempts: CONFIG.maxContinueAttempts, // budget already spent for a normal status
+				lastAction: "continue",
+				lastActionAt: NOW - 200_000, // > settle window for 2 actions (90s)
+			});
+			const decision = decide({ health: health("rate_limited"), autoRecovery: recovering });
+			expect(decision.action).toBe("continue");
+			expect(decision.next?.continueAttempts).toBe(CONFIG.maxContinueAttempts + 1);
+			expect(decision.next?.replaceAttempts).toBe(0);
+		});
+
+		it("never marks a rate-limited session failed, even after many attempts (capped backoff)", () => {
+			const recovering = autoRecovery({
+				phase: "recovering",
+				continueAttempts: 50,
+				lastAction: "continue",
+				lastActionAt: NOW - (CONFIG.maxSettleMs + 10_000), // past the capped backoff
+			});
+			const decision = decide({ health: health("rate_limited"), autoRecovery: recovering });
+			expect(decision.action).toBe("continue");
+			expect(decision.next?.continueAttempts).toBe(51);
+		});
+
+		it("ignores a zero continue budget for rate limits (still continues, never respawns)", () => {
+			const zeroContinueConfig: SessionRecoveryConfig = { ...CONFIG, maxContinueAttempts: 0 };
+			const pending = autoRecovery({ phase: "pending", unhealthySince: NOW - 10_000 });
+			const decision = decide({ health: health("rate_limited"), autoRecovery: pending }, NOW, zeroContinueConfig);
+			expect(decision.action).toBe("continue");
+		});
+
+		it("winds down to recovered once the rate limit clears", () => {
+			const recovering = autoRecovery({
+				phase: "recovering",
+				continueAttempts: 5,
+				lastAction: "continue",
+				lastActionAt: NOW - 10_000,
+			});
+			const decision = decide({ health: health("healthy"), autoRecovery: recovering });
+			expect(decision.action).toBe("none");
+			expect(decision.next?.phase).toBe("recovered");
+			expect(decision.next?.lastReason).toContain("resume");
+		});
+	});
 });
 
 describe("resolveSessionRecoveryConfig", () => {

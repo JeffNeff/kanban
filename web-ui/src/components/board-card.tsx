@@ -12,6 +12,7 @@ import {
 	Pencil,
 	Play,
 	RotateCcw,
+	Timer,
 	Trash2,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
@@ -154,18 +155,28 @@ function isCardCreditLimitError(summary: RuntimeTaskSessionSummary | undefined):
 }
 
 interface CardHealthIndicator {
-	kind: "api_error" | "stuck";
+	kind: "rate_limited" | "api_error" | "stuck";
 	iconClassName: string;
 	tooltip: string;
 }
 
 // Map an unhealthy session-health state (set by the server-side health monitor)
-// to a card badge: red for API/agent errors, orange for stalled sessions. Returns
-// null for healthy sessions so no badge renders.
+// to a card badge: gold for a transient rate limit being auto-retried, red for
+// API/agent errors, orange for stalled sessions. Returns null for healthy sessions
+// so no badge renders.
 function getCardHealthIndicator(summary: RuntimeTaskSessionSummary | undefined): CardHealthIndicator | null {
 	const health = summary?.health;
 	if (!health) {
 		return null;
+	}
+	if (health.status === "rate_limited") {
+		return {
+			kind: "rate_limited",
+			iconClassName: "text-status-gold",
+			tooltip: health.lastError
+				? `Rate limited — auto-retrying… (${health.lastError})`
+				: "Rate limited — auto-retrying…",
+		};
 	}
 	if (health.status === "api_error") {
 		return {
@@ -509,7 +520,12 @@ export const BoardCard = React.memo(function BoardCard({
 				);
 			}
 			if (healthIndicator) {
-				const HealthIcon = healthIndicator.kind === "api_error" ? AlertCircle : Clock;
+				const HealthIcon =
+					healthIndicator.kind === "api_error"
+						? AlertCircle
+						: healthIndicator.kind === "rate_limited"
+							? Timer
+							: Clock;
 				return (
 					<Tooltip side="bottom" content={healthIndicator.tooltip}>
 						<span className="inline-flex items-center">

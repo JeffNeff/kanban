@@ -80,12 +80,12 @@ describe("evaluateSessionHealth", () => {
 			state: "running",
 			latestHookActivity: hookActivity({
 				hookEventName: "agent_error",
-				activityText: "Retrying after error: 529 overloaded",
+				activityText: "Retrying after error: stream connection reset",
 			}),
 		});
 		const health = evaluateSessionHealth(summary, NOW);
 		expect(health.status).toBe("api_error");
-		expect(health.lastError).toBe("Retrying after error: 529 overloaded");
+		expect(health.lastError).toBe("Retrying after error: stream connection reset");
 	});
 
 	it("detects an API error from a non-recoverable failure (reviewReason error)", () => {
@@ -108,11 +108,11 @@ describe("evaluateSessionHealth", () => {
 		const summary = makeSummary({
 			latestHookActivity: hookActivity({
 				hookEventName: "agent_error",
-				finalMessage: "rate limit exceeded",
-				activityText: "Agent error: rate limit exceeded",
+				finalMessage: "model stream failed",
+				activityText: "Agent error: model stream failed",
 			}),
 		});
-		expect(evaluateSessionHealth(summary, NOW).lastError).toBe("rate limit exceeded");
+		expect(evaluateSessionHealth(summary, NOW).lastError).toBe("model stream failed");
 	});
 
 	it("does NOT flag credit-limit errors as api_error (handled elsewhere)", () => {
@@ -126,6 +126,50 @@ describe("evaluateSessionHealth", () => {
 			}),
 		});
 		expect(evaluateSessionHealth(summary, NOW).status).toBe("healthy");
+	});
+
+	it("flags a rate_limit notificationType as rate_limited and carries the error text", () => {
+		const summary = makeSummary({
+			state: "running",
+			latestHookActivity: hookActivity({
+				hookEventName: "agent_error",
+				notificationType: "rate_limit",
+				finalMessage: "429 too many requests",
+				activityText: "Rate limited — auto-retrying: 429 too many requests",
+			}),
+		});
+		const health = evaluateSessionHealth(summary, NOW);
+		expect(health.status).toBe("rate_limited");
+		expect(health.lastError).toBe("429 too many requests");
+	});
+
+	it("prioritizes rate_limited over stuck (a rate-limited session sits idle between retries)", () => {
+		const lastActivity = NOW - (DEFAULT_SESSION_STUCK_THRESHOLD_MS + 30_000);
+		const summary = makeSummary({
+			state: "running",
+			startedAt: lastActivity,
+			lastOutputAt: lastActivity,
+			lastHookAt: lastActivity,
+			latestHookActivity: hookActivity({
+				hookEventName: "agent_error",
+				notificationType: "rate_limit",
+				finalMessage: "overloaded",
+			}),
+		});
+		expect(evaluateSessionHealth(summary, NOW).status).toBe("rate_limited");
+	});
+
+	it("prioritizes rate_limited over api_error", () => {
+		const summary = makeSummary({
+			state: "awaiting_review",
+			reviewReason: "error",
+			latestHookActivity: hookActivity({
+				hookEventName: "agent_error",
+				notificationType: "rate_limit",
+				finalMessage: "529 overloaded",
+			}),
+		});
+		expect(evaluateSessionHealth(summary, NOW).status).toBe("rate_limited");
 	});
 
 	it("detects a stuck session: running but idle beyond the threshold", () => {

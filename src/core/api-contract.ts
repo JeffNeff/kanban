@@ -362,15 +362,20 @@ export type RuntimeTaskSessionRecovery = z.infer<typeof runtimeTaskSessionRecove
 // monitor (see src/core/session-health.ts). This is the contract the follow-on
 // recovery task consumes: it can read `summary.health` to decide whether to
 // continue/respawn a session without re-running detection.
-//   - "healthy"   : running normally, or no problem detected.
-//   - "api_error" : the agent/SDK surfaced an API/agent error (rate limit, auth,
-//                   overload, stream failure, run failure). Credit-limit errors
-//                   are intentionally excluded — they already have dedicated
-//                   surfacing + auto-abort handling.
-//   - "stuck"     : the session is supposedly running but has produced no
-//                   activity (tokens, tool calls, hooks) for longer than the
-//                   configured threshold.
-export const runtimeTaskSessionHealthStatusSchema = z.enum(["healthy", "api_error", "stuck"]);
+//   - "healthy"      : running normally, or no problem detected.
+//   - "rate_limited" : a transient provider rate-limit / overload (HTTP 429,
+//                      Anthropic "overloaded" / 529). These clear on their own, so
+//                      the session stays In Progress and is auto-continued
+//                      indefinitely by the recovery loop (never respawned, never
+//                      failed) rather than parked in Review.
+//   - "api_error"    : the agent/SDK surfaced a non-rate-limit API/agent error
+//                      (auth, validation, stream failure, run failure). Credit-limit
+//                      errors are intentionally excluded — they already have
+//                      dedicated surfacing + auto-abort handling.
+//   - "stuck"        : the session is supposedly running but has produced no
+//                      activity (tokens, tool calls, hooks) for longer than the
+//                      configured threshold.
+export const runtimeTaskSessionHealthStatusSchema = z.enum(["healthy", "rate_limited", "api_error", "stuck"]);
 export type RuntimeTaskSessionHealthStatus = z.infer<typeof runtimeTaskSessionHealthStatusSchema>;
 
 export const runtimeTaskSessionHealthSchema = z.object({

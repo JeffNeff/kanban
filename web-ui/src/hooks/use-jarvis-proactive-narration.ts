@@ -79,6 +79,9 @@ function resolveTaskTitle(board: BoardData, taskId: string): string {
 }
 
 function describeHealth(status: NonNullable<RuntimeTaskSessionSummary["health"]>["status"], title: string): string {
+	if (status === "rate_limited") {
+		return `Task "${title}" is rate limited — auto-retrying.`;
+	}
 	if (status === "stuck") {
 		return `Task "${title}" looks stuck — no activity for a while.`;
 	}

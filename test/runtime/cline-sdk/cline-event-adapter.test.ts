@@ -621,6 +621,87 @@ describe("applyClineSessionEvent", () => {
 		expect(result.messages).toHaveLength(0);
 	});
 
+	it("keeps a rate-limited session In Progress and tags it for auto-continue (non-recoverable error)", () => {
+		const entry = createEntry("task-1");
+		entry.summary.state = "running";
+
+		const result = applyEvent({
+			entry,
+			event: {
+				type: "agent_event",
+				payload: {
+					sessionId: "session-1",
+					event: {
+						type: "error",
+						error: new Error("429 Too Many Requests - rate limit exceeded"),
+						recoverable: false,
+						iteration: 1,
+					},
+				},
+			},
+		});
+
+		// Stays In Progress instead of parking in Review, so the recovery loop can nudge it.
+		expect(result.entry.summary.state).toBe("running");
+		expect(result.entry.summary.reviewReason).toBeNull();
+		expect(result.entry.summary.latestHookActivity?.notificationType).toBe("rate_limit");
+		expect(result.entry.summary.latestHookActivity?.hookEventName).toBe("agent_error");
+		expect(result.entry.summary.latestHookActivity?.finalMessage).toContain("rate limit exceeded");
+		expect(result.messages).toHaveLength(1);
+		expect(result.messages[0]?.role).toBe("system");
+		expect(result.messages[0]?.content).toContain("Rate limited");
+	});
+
+	it("treats a rate limit as recoverable even for a non-Cline provider", () => {
+		const entry = createEntry("task-1");
+		entry.summary.state = "running";
+
+		const result = applyEvent({
+			entry,
+			isClineProvider: false,
+			event: {
+				type: "agent_event",
+				payload: {
+					sessionId: "session-1",
+					event: {
+						type: "error",
+						error: new Error("overloaded_error: the model is overloaded"),
+						recoverable: false,
+						iteration: 1,
+					},
+				},
+			},
+		});
+
+		expect(result.entry.summary.state).toBe("running");
+		expect(result.entry.summary.latestHookActivity?.notificationType).toBe("rate_limit");
+	});
+
+	it("keeps a rate-limited run-failed In Progress for auto-continue", () => {
+		const entry = createEntry("task-1");
+		entry.summary.state = "running";
+
+		const result = applyEvent({
+			entry,
+			event: {
+				type: "agent_event",
+				payload: {
+					sessionId: "session-1",
+					event: {
+						type: "run-failed",
+						error: new Error("529 overloaded"),
+						iteration: 1,
+					},
+				},
+			},
+		});
+
+		expect(result.entry.summary.state).toBe("running");
+		expect(result.entry.summary.reviewReason).toBeNull();
+		expect(result.entry.summary.latestHookActivity?.notificationType).toBe("rate_limit");
+		expect(result.messages.at(-1)?.content).toContain("Rate limited");
+	});
+
 	it("preserves credit-limit metadata when a later done event closes the turn", () => {
 		const entry = createEntry("task-1");
 		entry.summary.state = "awaiting_review";
