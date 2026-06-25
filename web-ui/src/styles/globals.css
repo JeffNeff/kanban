@@ -59,7 +59,7 @@
 
 /* --- Dark themes ----------------------------------------------------- */
 
-/* VibeMogMaxxer — old-school Windows Media Player 8/9: glossy blue-black
+/* VibeMoggingMaxxer5000 — old-school Windows Media Player 8/9: glossy blue-black
    chrome, aqua/cyan glow, silver bevels, gel buttons, rounder corners.
    This is the default look; the glossy chrome skin lives in the scoped
    section further down so the other themes stay flat and correct. */
@@ -449,7 +449,7 @@ body,
 	box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
-/* -- VibeMogMaxxer (WMP 8/9) glossy chrome skin ------------------------- */
+/* -- VibeMoggingMaxxer5000 (WMP 8/9) glossy chrome skin ----------------- */
 /* Every selector is scoped to the theme so the other themes stay flat. */
 
 [data-theme="vibemogmaxxer"] body {

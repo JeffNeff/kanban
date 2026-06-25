@@ -13,7 +13,7 @@ import "@/styles/globals.css";
 initializeSentry();
 
 // Apply the persisted theme synchronously before first paint to prevent a flash.
-// A fresh install (nothing saved) resolves to the VibeMogMaxxer default look.
+// A fresh install (nothing saved) resolves to the VibeMoggingMaxxer5000 default look.
 try {
 	const _savedTheme = localStorage.getItem("kanban.theme");
 	const _theme = isThemeId(_savedTheme) ? _savedTheme : "vibemogmaxxer";
@@ -24,7 +24,7 @@ try {
 	}
 } catch {
 	// Storage unreadable (sandboxed iframe / privacy mode): apply the
-	// VibeMogMaxxer default explicitly so the DOM matches the theme store,
+	// VibeMoggingMaxxer5000 default explicitly so the DOM matches the theme store,
 	// which also resolves to "vibemogmaxxer" when storage can't be read.
 	document.documentElement.setAttribute("data-theme", "vibemogmaxxer");
 }

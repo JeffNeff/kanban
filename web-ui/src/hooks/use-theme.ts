@@ -42,7 +42,7 @@ export const THEMES: readonly ThemeDefinition[] = [
 	/* Dark */
 	{
 		id: "vibemogmaxxer",
-		label: "VibeMogMaxxer",
+		label: "VibeMoggingMaxxer5000",
 		group: "dark",
 		accent: "#2FB7FF",
 		accent2: "#44E0B0",

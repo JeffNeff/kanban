@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
-import { VibeMogMaxxerLogo } from "@/components/ui/vibemogmaxxer-logo";
+import { BrandLogo } from "@/components/ui/brand-logo";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import type { RuntimeAgentId, RuntimeProjectSummary } from "@/runtime/types";
 import type { LaneStatusMap } from "@/state/lane-health";
@@ -312,8 +312,8 @@ export function ProjectNavigationPanel({
 			<div style={{ padding: "12px 12px 8px" }}>
 				<div className="flex items-center justify-between">
 					<div className="font-semibold text-base flex items-baseline gap-1.5">
-						<VibeMogMaxxerLogo size={18} className="shrink-0 self-center" />
-						VibeMogMaxxer <span className="text-text-secondary font-normal text-xs">v{__APP_VERSION__}</span>
+						<BrandLogo size={18} className="shrink-0 self-center" />
+						VibeMoggingMaxxer5000 <span className="text-text-secondary font-normal text-xs">v{__APP_VERSION__}</span>
 					</div>
 					{isMobile ? (
 						<Button

@@ -1166,7 +1166,7 @@ export default function App(): ReactElement {
 										<FolderOpen size={48} strokeWidth={1} />
 										<h3 className="text-sm font-semibold text-text-primary">No projects yet</h3>
 										<p className="text-[13px] text-text-secondary">
-											Add a git repository to start using VibeMogMaxxer.
+											Add a git repository to start using VibeMoggingMaxxer5000.
 										</p>
 										<Button
 											variant="primary"

@@ -340,7 +340,7 @@ describe("RuntimeSettingsDialog", () => {
 
 		expect(handleOpenChange).toHaveBeenCalledWith(false);
 		expect(window.localStorage.getItem("kanban.theme")).toBeNull();
-		// Reverting restores the default theme, which is now VibeMogMaxxer (a
+		// Reverting restores the default theme, which is now VibeMoggingMaxxer5000 (a
 		// named theme that sets the data-theme attribute, rather than clearing it).
 		expect(document.documentElement.getAttribute("data-theme")).toBe("vibemogmaxxer");
 	});
