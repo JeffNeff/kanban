@@ -26,6 +26,7 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { NYAN_CAT_FREQUENCIES, type NyanCatFrequency } from "@/components/nyan-cat/nyan-cat-frequency";
 import { AccountOrganizationSection } from "@/components/shared/account-organization-section";
 import { ClineSetupSection } from "@/components/shared/cline-setup-section";
 import { CodeServerSettingsSection } from "@/components/shared/code-server-settings-section";
@@ -371,6 +372,8 @@ export function RuntimeSettingsDialog({
 	initialSection,
 	reviewMergeEnabled,
 	onReviewMergeEnabledChange,
+	nyanCatFrequency,
+	onNyanCatFrequencyChange,
 }: {
 	open: boolean;
 	workspaceId: string | null;
@@ -385,6 +388,11 @@ export function RuntimeSettingsDialog({
 	// consistent with the other controls here.
 	reviewMergeEnabled: boolean;
 	onReviewMergeEnabledChange: (enabled: boolean) => void;
+	// Client-side preference (localStorage-backed in App) controlling the Nyan Cat
+	// easter-egg cadence. Edited as a draft here and committed on Save, like the
+	// other appearance controls.
+	nyanCatFrequency: NyanCatFrequency;
+	onNyanCatFrequencyChange: (frequency: NyanCatFrequency) => void;
 }): React.ReactElement {
 	const { config, isLoading, isSaving, save, refresh } = useRuntimeConfig(open, workspaceId, initialConfig);
 	const { resetLayoutCustomizations } = useLayoutCustomizations();
@@ -392,6 +400,7 @@ export function RuntimeSettingsDialog({
 	const [agentAutonomousModeEnabled, setAgentAutonomousModeEnabled] = useState(true);
 	const [readyForReviewNotificationsEnabled, setReadyForReviewNotificationsEnabled] = useState(true);
 	const [draftReviewMergeEnabled, setDraftReviewMergeEnabled] = useState(reviewMergeEnabled);
+	const [draftNyanCatFrequency, setDraftNyanCatFrequency] = useState(nyanCatFrequency);
 	const [initialThemeId, setInitialThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [draftThemeId, setDraftThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>("unsupported");
@@ -501,6 +510,9 @@ export function RuntimeSettingsDialog({
 		if (draftReviewMergeEnabled !== reviewMergeEnabled) {
 			return true;
 		}
+		if (draftNyanCatFrequency !== nyanCatFrequency) {
+			return true;
+		}
 		if (clineSettings.hasUnsavedChanges) {
 			return true;
 		}
@@ -534,6 +546,7 @@ export function RuntimeSettingsDialog({
 		commitPromptTemplate,
 		config,
 		draftReviewMergeEnabled,
+		draftNyanCatFrequency,
 		draftThemeId,
 		initialAgentAutonomousModeEnabled,
 		initialCommitPromptTemplate,
@@ -545,6 +558,7 @@ export function RuntimeSettingsDialog({
 		openPrPromptTemplate,
 		readyForReviewNotificationsEnabled,
 		reviewMergeEnabled,
+		nyanCatFrequency,
 		selectedAgentId,
 		shortcuts,
 	]);
@@ -557,6 +571,7 @@ export function RuntimeSettingsDialog({
 		setAgentAutonomousModeEnabled(config?.agentAutonomousModeEnabled ?? true);
 		setReadyForReviewNotificationsEnabled(config?.readyForReviewNotificationsEnabled ?? true);
 		setDraftReviewMergeEnabled(reviewMergeEnabled);
+		setDraftNyanCatFrequency(nyanCatFrequency);
 		setShortcuts(config?.shortcuts ?? []);
 		setCommitPromptTemplate(config?.commitPromptTemplate ?? "");
 		setOpenPrPromptTemplate(config?.openPrPromptTemplate ?? "");
@@ -571,6 +586,7 @@ export function RuntimeSettingsDialog({
 		fallbackAgentId,
 		open,
 		reviewMergeEnabled,
+		nyanCatFrequency,
 	]);
 
 	useEffect(() => {
@@ -768,6 +784,9 @@ export function RuntimeSettingsDialog({
 		}
 		if (draftReviewMergeEnabled !== reviewMergeEnabled) {
 			onReviewMergeEnabledChange(draftReviewMergeEnabled);
+		}
+		if (draftNyanCatFrequency !== nyanCatFrequency) {
+			onNyanCatFrequencyChange(draftNyanCatFrequency);
 		}
 		onSaved?.();
 		handleDialogOpenChange(false);
@@ -1138,6 +1157,53 @@ export function RuntimeSettingsDialog({
 								</RadixSelect.Portal>
 							</RadixSelect.Root>
 						</div>
+
+						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">
+							Nyan Cat
+						</h6>
+						<div className="min-w-0 w-1/2 max-w-full">
+							<RadixSelect.Root
+								value={draftNyanCatFrequency}
+								onValueChange={(value) => setDraftNyanCatFrequency(value as NyanCatFrequency)}
+							>
+								<RadixSelect.Trigger
+									className="flex h-9 w-full cursor-pointer items-center justify-between rounded-md border border-border-bright bg-surface-2 px-3 text-[13px] text-text-primary outline-none hover:bg-surface-3 hover:border-border-bright focus:border-border-focus focus:outline-none"
+									aria-label="Nyan Cat frequency"
+								>
+									<RadixSelect.Value />
+									<RadixSelect.Icon>
+										<ChevronDown size={14} className="text-text-tertiary" />
+									</RadixSelect.Icon>
+								</RadixSelect.Trigger>
+								<RadixSelect.Portal>
+									<RadixSelect.Content
+										className="z-50 max-h-72 w-(--radix-select-trigger-width) overflow-auto rounded-lg border border-border bg-surface-1 p-1 shadow-xl"
+										position="popper"
+										sideOffset={4}
+										align="start"
+									>
+										<RadixSelect.Viewport>
+											{NYAN_CAT_FREQUENCIES.map((preset) => (
+												<RadixSelect.Item
+													key={preset.id}
+													value={preset.id}
+													className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] text-text-secondary outline-none data-highlighted:bg-surface-3 data-highlighted:text-text-primary data-[state=checked]:text-text-primary"
+												>
+													<RadixSelect.ItemText>{preset.label}</RadixSelect.ItemText>
+													<span className="text-[11px] text-text-tertiary">{preset.description}</span>
+													<RadixSelect.ItemIndicator className="ml-auto">
+														<Check size={14} className="text-accent-2" />
+													</RadixSelect.ItemIndicator>
+												</RadixSelect.Item>
+											))}
+										</RadixSelect.Viewport>
+									</RadixSelect.Content>
+								</RadixSelect.Portal>
+							</RadixSelect.Root>
+						</div>
+						<p className="text-text-secondary text-[13px] mt-2 mb-0">
+							How often a Nyan Cat flies across the screen. Set to Off to disable the easter egg.
+						</p>
 
 						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">
 							Layout

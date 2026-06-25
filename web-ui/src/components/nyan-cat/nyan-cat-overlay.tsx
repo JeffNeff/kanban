@@ -1,6 +1,7 @@
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 
 import { NyanCat } from "@/components/nyan-cat/nyan-cat";
+import { NYAN_CAT_SPAWN_CONFIG, type NyanCatFrequency } from "@/components/nyan-cat/nyan-cat-frequency";
 import { useMedia } from "@/utils/react-use";
 
 /**
@@ -8,7 +9,9 @@ import { useMedia } from "@/utils/react-use";
  * a random height/speed/size, then removes itself. Pointer-events are disabled
  * so it never interferes with the board, and it bails out entirely when the user
  * prefers reduced motion — re-checked live, so toggling the OS setting
- * mid-session immediately stops (or resumes) the cats.
+ * mid-session immediately stops (or resumes) the cats. The spawn cadence is
+ * user-configurable via the {@link NyanCatFrequency} preference; `"off"` is
+ * treated exactly like reduced motion.
  */
 interface FlyingCat {
 	readonly id: number;
@@ -18,14 +21,14 @@ interface FlyingCat {
 	readonly scale: number;
 }
 
-const FIRST_DELAY_MIN_MS = 2_000;
-const FIRST_DELAY_JITTER_MS = 3_000;
-const GAP_MIN_MS = 7_000;
-const GAP_JITTER_MS = 16_000;
 const FLIGHT_MIN_MS = 5_000;
 const FLIGHT_JITTER_MS = 4_000;
 
-export function NyanCatOverlay(): React.ReactElement | null {
+interface NyanCatOverlayProps {
+	readonly frequency: NyanCatFrequency;
+}
+
+export function NyanCatOverlay({ frequency }: NyanCatOverlayProps): React.ReactElement | null {
 	const [cats, setCats] = useState<readonly FlyingCat[]>([]);
 	const reducedMotion = useMedia("(prefers-reduced-motion: reduce)", false);
 
@@ -33,13 +36,15 @@ export function NyanCatOverlay(): React.ReactElement | null {
 		if (typeof window === "undefined") {
 			return;
 		}
-		// Re-runs whenever reduced-motion toggles: when it turns on, stop
-		// spawning and clear any cats currently in flight.
-		if (reducedMotion) {
+		// Re-runs whenever reduced-motion or the frequency preset changes: when
+		// motion is off or the preset is "off", stop spawning and clear any cats
+		// currently in flight.
+		if (reducedMotion || frequency === "off") {
 			setCats([]);
 			return;
 		}
 
+		const timing = NYAN_CAT_SPAWN_CONFIG[frequency];
 		let cancelled = false;
 		let timer = 0;
 		let nextId = 0;
@@ -57,15 +62,15 @@ export function NyanCatOverlay(): React.ReactElement | null {
 					scale: 0.6 + Math.random() * 0.6,
 				},
 			]);
-			timer = window.setTimeout(spawn, GAP_MIN_MS + Math.random() * GAP_JITTER_MS);
+			timer = window.setTimeout(spawn, timing.gapMinMs + Math.random() * timing.gapJitterMs);
 		};
 
-		timer = window.setTimeout(spawn, FIRST_DELAY_MIN_MS + Math.random() * FIRST_DELAY_JITTER_MS);
+		timer = window.setTimeout(spawn, timing.firstDelayMinMs + Math.random() * timing.firstDelayJitterMs);
 		return () => {
 			cancelled = true;
 			window.clearTimeout(timer);
 		};
-	}, [reducedMotion]);
+	}, [reducedMotion, frequency]);
 
 	const remove = useCallback((id: number) => {
 		setCats((current) => current.filter((cat) => cat.id !== id));

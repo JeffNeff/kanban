@@ -156,10 +156,12 @@ vi.mock("@/utils/notification-permission", () => ({
 }));
 
 // Required client-preference props shared by every render. Tests that exercise
-// the toggle override them explicitly.
-const defaultReviewMergeProps = {
+// a specific control override the relevant ones explicitly.
+const defaultClientPreferenceProps = {
 	reviewMergeEnabled: false,
 	onReviewMergeEnabledChange: () => {},
+	nyanCatFrequency: "occasional" as const,
+	onNyanCatFrequencyChange: () => {},
 };
 
 function findButtonByText(container: ParentNode, text: string): HTMLButtonElement | null {
@@ -260,7 +262,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
-					{...defaultReviewMergeProps}
+					{...defaultClientPreferenceProps}
 					onOpenChange={() => {}}
 				/>,
 			);
@@ -277,7 +279,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
-					{...defaultReviewMergeProps}
+					{...defaultClientPreferenceProps}
 					onOpenChange={() => {}}
 				/>,
 			);
@@ -301,7 +303,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
-					{...defaultReviewMergeProps}
+					{...defaultClientPreferenceProps}
 					onOpenChange={handleOpenChange}
 				/>,
 			);
@@ -351,7 +353,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
-					{...defaultReviewMergeProps}
+					{...defaultClientPreferenceProps}
 					onOpenChange={handleOpenChange}
 				/>,
 			);
@@ -389,7 +391,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
-					{...defaultReviewMergeProps}
+					{...defaultClientPreferenceProps}
 					onOpenChange={() => {}}
 					onSaved={handleSaved}
 				/>,
@@ -413,6 +415,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultClientPreferenceProps}
 					reviewMergeEnabled={false}
 					onReviewMergeEnabledChange={handleReviewMergeEnabledChange}
 					onOpenChange={() => {}}
@@ -446,6 +449,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultClientPreferenceProps}
 					reviewMergeEnabled={false}
 					onReviewMergeEnabledChange={handleReviewMergeEnabledChange}
 					onOpenChange={handleOpenChange}
@@ -477,6 +481,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={open}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultClientPreferenceProps}
 					reviewMergeEnabled={false}
 					onReviewMergeEnabledChange={handleReviewMergeEnabledChange}
 					onOpenChange={() => {}}
@@ -514,6 +519,7 @@ describe("RuntimeSettingsDialog", () => {
 					open={true}
 					workspaceId={"workspace-1"}
 					initialConfig={savedClineOauthConfig}
+					{...defaultClientPreferenceProps}
 					reviewMergeEnabled={true}
 					onReviewMergeEnabledChange={() => {}}
 					onOpenChange={() => {}}

@@ -17,6 +17,11 @@ import { FeedbackDialog } from "@/components/feedback-dialog";
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { LanePersonaPickerDialog } from "@/components/lane-persona-picker-dialog";
+import {
+	DEFAULT_NYAN_CAT_FREQUENCY,
+	isNyanCatFrequency,
+	type NyanCatFrequency,
+} from "@/components/nyan-cat/nyan-cat-frequency";
 import { NyanCatOverlay } from "@/components/nyan-cat/nyan-cat-overlay";
 import { ProjectNavigationPanel } from "@/components/project-navigation-panel";
 import { RuntimeReconnectingBanner } from "@/components/runtime-reconnecting-banner";
@@ -108,6 +113,11 @@ export default function App(): ReactElement {
 	const [reviewMergeEnabled, setReviewMergeEnabled] = useBooleanLocalStorageValue(
 		LocalStorageKey.ReviewMergeEnabled,
 		false,
+	);
+	const [nyanCatFrequency, setNyanCatFrequency] = useRawLocalStorageValue<NyanCatFrequency>(
+		LocalStorageKey.NyanCatFrequency,
+		DEFAULT_NYAN_CAT_FREQUENCY,
+		(value) => (isNyanCatFrequency(value) ? value : null),
 	);
 	const reviewEscalationByTaskId = useReviewEscalationByTaskId();
 	const escalatedTaskIds = useMemo(() => new Set(Object.keys(reviewEscalationByTaskId)), [reviewEscalationByTaskId]);
@@ -1291,6 +1301,8 @@ export default function App(): ReactElement {
 					initialSection={settingsInitialSection}
 					reviewMergeEnabled={reviewMergeEnabled}
 					onReviewMergeEnabledChange={setReviewMergeEnabled}
+					nyanCatFrequency={nyanCatFrequency}
+					onNyanCatFrequencyChange={setNyanCatFrequency}
 					onOpenChange={(nextOpen) => {
 						setIsSettingsOpen(nextOpen);
 						if (!nextOpen) {
@@ -1414,7 +1426,7 @@ export default function App(): ReactElement {
 					</AlertDialogFooter>
 				</AlertDialog>
 			</div>
-			<NyanCatOverlay />
+			<NyanCatOverlay frequency={nyanCatFrequency} />
 		</LayoutCustomizationsProvider>
 	);
 }
