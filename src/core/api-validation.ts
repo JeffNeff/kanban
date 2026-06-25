@@ -19,6 +19,7 @@ import {
 	type RuntimeProjectAddRequest,
 	type RuntimeProjectRemoveRequest,
 	type RuntimeShellSessionStartRequest,
+	type RuntimeSubmitFeedbackRequest,
 	type RuntimeTaskActivityRequest,
 	type RuntimeTaskChatAbortRequest,
 	type RuntimeTaskChatCancelRequest,
@@ -55,6 +56,7 @@ import {
 	runtimeProjectAddRequestSchema,
 	runtimeProjectRemoveRequestSchema,
 	runtimeShellSessionStartRequestSchema,
+	runtimeSubmitFeedbackRequestSchema,
 	runtimeTaskActivityRequestSchema,
 	runtimeTaskChatAbortRequestSchema,
 	runtimeTaskChatCancelRequestSchema,
@@ -346,6 +348,27 @@ export function parseThreadAgentMessageRequest(value: unknown): RuntimeThreadAge
 		throw new Error("Kanban agent message cannot be empty.");
 	}
 	return { threadId, message };
+}
+
+export function parseSubmitFeedbackRequest(value: unknown): RuntimeSubmitFeedbackRequest {
+	const parsed = parseWithSchema(runtimeSubmitFeedbackRequestSchema, value);
+	const body = parsed.body.trim();
+	if (!body) {
+		throw new Error("Feedback cannot be empty.");
+	}
+	const title = parsed.title?.trim();
+	const taskId = parsed.taskId?.trim();
+	const projectId = parsed.projectId?.trim();
+	const boardColumn = parsed.boardColumn?.trim();
+	return {
+		source: parsed.source,
+		type: parsed.type,
+		body,
+		...(title ? { title } : {}),
+		...(taskId ? { taskId } : {}),
+		...(projectId ? { projectId } : {}),
+		...(boardColumn ? { boardColumn } : {}),
+	};
 }
 
 export function parseTaskChatAbortRequest(value: unknown): RuntimeTaskChatAbortRequest {

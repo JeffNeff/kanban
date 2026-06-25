@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { TRPCError } from "@trpc/server";
+import packageJson from "../../package.json" with { type: "json" };
 import { createClineMcpRuntimeService } from "../cline-sdk/cline-mcp-runtime-service";
 import { createClineMcpSettingsService } from "../cline-sdk/cline-mcp-settings-service";
 import { createClineProviderService } from "../cline-sdk/cline-provider-service";
@@ -34,6 +35,7 @@ import {
 	parseJarvisHomeAgentAskRequest,
 	parseRuntimeConfigSaveRequest,
 	parseShellSessionStartRequest,
+	parseSubmitFeedbackRequest,
 	parseTaskActivityRequest,
 	parseTaskChatAbortRequest,
 	parseTaskChatCancelRequest,
@@ -50,6 +52,7 @@ import { type HomeAgentScope, resolveHomeAgentScope, synthesizeHomeAgentScope } 
 import { createHomeAgentSessionId, isHomeAgentSessionId } from "../core/home-agent-session";
 import { DEFAULT_SPRINT_THREAD_ID } from "../core/task-board-mutations";
 import { resolveTaskTitle } from "../core/task-title.js";
+import { submitFeedback } from "../feedback/feedback-service";
 import { createJarvisCredentialService } from "../jarvis/jarvis-credential-service";
 import {
 	createJarvisHomeAgentQueryService,
@@ -89,6 +92,8 @@ export interface CreateRuntimeApiDependencies {
 	getUpdateStatus: () => RuntimeUpdateStatusResponse;
 	runUpdateNow: () => Promise<RuntimeRunUpdateResponse>;
 }
+
+const KANBAN_VERSION = typeof packageJson.version === "string" ? packageJson.version : "0.1.0";
 
 async function resolveExistingTaskCwdOrEnsure(options: {
 	cwd: string;
@@ -319,6 +324,43 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				};
 			}
 			return { ok: true, threadId: body.threadId, sessionId, booted: true };
+		},
+		submitFeedback: async (workspaceScope, input) => {
+			const body = parseSubmitFeedbackRequest(input);
+			// Best-effort: when an agent passes a taskId but no column, resolve the
+			// card's current board column for richer issue context.
+			let boardColumn = body.boardColumn ?? null;
+			if (!boardColumn && body.taskId) {
+				try {
+					const board = await loadWorkspaceBoard(workspaceScope.workspaceId);
+					const column = board.columns.find((col) => col.cards.some((card) => card.id === body.taskId));
+					boardColumn = column ? column.title : null;
+				} catch {
+					boardColumn = null;
+				}
+			}
+			const result = await submitFeedback({
+				workspacePath: workspaceScope.workspacePath,
+				source: body.source,
+				type: body.type,
+				title: body.title,
+				body: body.body,
+				context: {
+					appVersion: KANBAN_VERSION,
+					platform: process.platform,
+					workspacePath: workspaceScope.workspacePath,
+					projectId: body.projectId ?? null,
+					boardColumn,
+					taskId: body.taskId ?? null,
+				},
+			});
+			return {
+				ok: result.ok,
+				...(result.issueUrl ? { issueUrl: result.issueUrl } : {}),
+				...(result.repo ? { repo: result.repo } : {}),
+				...(result.via ? { via: result.via } : {}),
+				...(result.error ? { error: result.error } : {}),
+			};
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);

@@ -1,8 +1,7 @@
 import * as Collapsible from "@radix-ui/react-collapsible";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ChevronDown, ChevronUp, Ellipsis, ExternalLink, Info, Lightbulb, Plus, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Ellipsis, Info, Lightbulb, MessageSquarePlus, Plus, X } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { canShowFeaturebaseFeedbackButton } from "@/components/featurebase-feedback-button";
 import { SidebarThreadTabStrip } from "@/components/sidebar-thread-tab-strip";
 import { Button } from "@/components/ui/button";
 import { ClineIcon } from "@/components/ui/cline-icon";
@@ -19,9 +18,8 @@ import {
 } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
-import type { FeaturebaseFeedbackState } from "@/hooks/use-featurebase-feedback-widget";
 import { useIsMobile } from "@/hooks/use-is-mobile";
-import type { RuntimeAgentId, RuntimeClineProviderSettings, RuntimeProjectSummary } from "@/runtime/types";
+import type { RuntimeAgentId, RuntimeProjectSummary } from "@/runtime/types";
 import type { LaneStatusMap } from "@/state/lane-health";
 import {
 	LocalStorageKey,
@@ -38,7 +36,6 @@ const COLLAPSED_WIDTH = 48;
 const SIDEBAR_COLLAPSE_THRESHOLD = 120;
 const SIDEBAR_MIN_EXPANDED_WIDTH = 200;
 const SIDEBAR_MAX_EXPANDED_WIDTH = 600;
-const GITHUB_ISSUES_URL = "https://github.com/cline/kanban/issues";
 
 interface TaskCountBadge {
 	id: string;
@@ -58,7 +55,6 @@ export function ProjectNavigationPanel({
 	canShowAgentSection,
 	agentSectionContent,
 	selectedAgentId,
-	clineProviderSettings,
 	threads = [],
 	activeThreadId,
 	onActiveThreadIdChange,
@@ -68,7 +64,7 @@ export function ProjectNavigationPanel({
 	onAutoEditConsumed,
 	isCreatingThread = false,
 	laneStatusByThreadId,
-	featurebaseFeedbackState,
+	onSendFeedback,
 	onSelectProject,
 	onRemoveProject,
 	onAddProject,
@@ -86,7 +82,6 @@ export function ProjectNavigationPanel({
 	canShowAgentSection: boolean;
 	agentSectionContent?: ReactNode;
 	selectedAgentId?: RuntimeAgentId | null;
-	clineProviderSettings?: RuntimeClineProviderSettings | null;
 	threads?: BoardThread[];
 	activeThreadId?: string;
 	onActiveThreadIdChange?: (threadId: string) => void;
@@ -96,7 +91,7 @@ export function ProjectNavigationPanel({
 	onAutoEditConsumed?: () => void;
 	isCreatingThread?: boolean;
 	laneStatusByThreadId?: LaneStatusMap;
-	featurebaseFeedbackState?: FeaturebaseFeedbackState;
+	onSendFeedback?: () => void;
 	onSelectProject: (projectId: string) => void;
 	onRemoveProject: (projectId: string) => Promise<boolean>;
 	onAddProject: () => void;
@@ -106,11 +101,6 @@ export function ProjectNavigationPanel({
 	setSidebarCollapsed: (collapsed: boolean, persist?: boolean) => void;
 }): React.ReactElement {
 	const sortedProjects = [...projects].sort((a, b) => a.path.localeCompare(b.path));
-	const shouldShowFeaturebaseFeedback = canShowFeaturebaseFeedbackButton({
-		selectedAgentId,
-		clineProviderSettings,
-		featurebaseFeedbackState,
-	});
 
 	const [pendingProjectRemoval, setPendingProjectRemoval] = useState<RuntimeProjectSummary | null>(null);
 	const isProjectRemovalPending = pendingProjectRemoval !== null && removingProjectId === pendingProjectRemoval.id;
@@ -416,10 +406,7 @@ export function ProjectNavigationPanel({
 						) : null}
 					</div>
 					<ShortcutsCard />
-					<ProjectSupportFooter
-						shouldShowFeaturebaseFeedback={shouldShowFeaturebaseFeedback}
-						featurebaseFeedbackState={featurebaseFeedbackState}
-					/>
+					<ProjectSupportFooter onSendFeedback={onSendFeedback} />
 				</>
 			) : (
 				<div className="flex flex-1 min-h-0 flex-col">
@@ -578,25 +565,7 @@ function TerminalAgentHints(): React.ReactElement {
 	);
 }
 
-function ProjectSupportFooter({
-	shouldShowFeaturebaseFeedback,
-	featurebaseFeedbackState,
-}: {
-	shouldShowFeaturebaseFeedback: boolean;
-	featurebaseFeedbackState?: FeaturebaseFeedbackState;
-}): React.ReactElement {
-	const isOpening = featurebaseFeedbackState?.authState === "loading";
-
-	const handleAction = () => {
-		if (shouldShowFeaturebaseFeedback) {
-			void featurebaseFeedbackState?.openFeedbackWidget();
-		} else {
-			window.open(GITHUB_ISSUES_URL, "_blank");
-		}
-	};
-
-	const actionLabel = shouldShowFeaturebaseFeedback ? (isOpening ? "Opening..." : "Send feedback") : "Report issue";
-
+function ProjectSupportFooter({ onSendFeedback }: { onSendFeedback?: () => void }): React.ReactElement {
 	return (
 		<div style={{ padding: "4px 12px 12px" }}>
 			<div className="flex items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2.5">
@@ -608,10 +577,10 @@ function ProjectSupportFooter({
 					<button
 						type="button"
 						className="m-0 flex cursor-pointer items-center gap-1 self-start border-none bg-transparent p-0 text-xs font-semibold text-text-secondary hover:text-text-primary active:text-text-tertiary disabled:cursor-default disabled:opacity-50"
-						disabled={shouldShowFeaturebaseFeedback && isOpening}
-						onClick={handleAction}
+						disabled={!onSendFeedback}
+						onClick={onSendFeedback}
 					>
-						{actionLabel} {!isOpening && <ExternalLink size={11} />}
+						Send feedback <MessageSquarePlus size={11} />
 					</button>
 				</div>
 			</div>

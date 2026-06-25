@@ -1367,6 +1367,43 @@ export const runtimeThreadAgentMessageResponseSchema = z.object({
 });
 export type RuntimeThreadAgentMessageResponse = z.infer<typeof runtimeThreadAgentMessageResponseSchema>;
 
+// User/agent feedback submitted from the web dialog or the `kanban feedback` CLI.
+// The runtime posts it as a GitHub issue on the fork (see feedback-service.ts).
+// `source` distinguishes a human submission from an agent one (→ GitHub label and
+// title context); `type` maps to a `type:*` label and a title prefix.
+export const runtimeFeedbackSourceSchema = z.enum(["human", "agent"]);
+export type RuntimeFeedbackSource = z.infer<typeof runtimeFeedbackSourceSchema>;
+
+export const runtimeFeedbackTypeSchema = z.enum(["bug", "idea", "other"]);
+export type RuntimeFeedbackType = z.infer<typeof runtimeFeedbackTypeSchema>;
+
+export const runtimeSubmitFeedbackRequestSchema = z.object({
+	source: runtimeFeedbackSourceSchema,
+	type: runtimeFeedbackTypeSchema,
+	// Optional explicit issue title; derived from the body's first line when omitted.
+	title: z.string().optional(),
+	// The feedback text (becomes the issue body, with an auto-context block appended).
+	body: z.string(),
+	// Optional client-known context attached to the issue body. The runtime also
+	// fills server-side context (app version, platform, workspace path).
+	taskId: z.string().optional(),
+	projectId: z.string().optional(),
+	boardColumn: z.string().optional(),
+});
+export type RuntimeSubmitFeedbackRequest = z.infer<typeof runtimeSubmitFeedbackRequestSchema>;
+
+export const runtimeSubmitFeedbackResponseSchema = z.object({
+	ok: z.boolean(),
+	// The created issue URL on success.
+	issueUrl: z.string().optional(),
+	// The resolved destination repo (owner/repo).
+	repo: z.string().optional(),
+	// Which path posted the issue: the gh CLI or the REST API fallback.
+	via: z.enum(["gh", "rest"]).optional(),
+	error: z.string().optional(),
+});
+export type RuntimeSubmitFeedbackResponse = z.infer<typeof runtimeSubmitFeedbackResponseSchema>;
+
 export const runtimeTaskSessionStartRequestSchema = z.object({
 	taskId: z.string(),
 	prompt: z.string(),

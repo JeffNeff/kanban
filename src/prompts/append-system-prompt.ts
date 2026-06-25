@@ -383,6 +383,23 @@ Parameters:
 - \`list\` returns the corpus index as JSON: each doc's \`key\`, \`title\`, \`domains\`, \`summary\`, and \`source\`.
 - \`show --doc <key>\` prints the full markdown of one doc (e.g. \`--doc slot-monitoring\`). Add \`--json\` to wrap it as \`{ key, title, source, markdown }\` instead of raw markdown.
 
+## feedback submit
+
+Purpose: report feedback about Kanban itself — a bug you hit, an idea, or general feedback. The runtime files it as a GitHub issue on the project's fork (labeled \`feedback\` + \`type:*\` + \`source:agent\`). Use this when something about the board/agent tooling is broken or could be better; it is NOT for task work.
+
+Command:
+\`${kanbanCommand} feedback submit --message "<text>" [--type bug|idea|other] [--title "<text>"] [--task-id <id>] [--project-path <path>]\`
+
+Parameters:
+- \`--message "<text>"\` required feedback text (becomes the issue body; auto-context like app version and the current board column is appended for you).
+- \`--type <bug|idea|other>\` optional, defaults to \`other\`. Maps to a GitHub label and a title prefix.
+- \`--title "<text>"\` optional explicit issue title; defaults to the first line of \`--message\`.
+- \`--task-id <id>\` optional board task to associate for extra context.
+- \`--project-path <path>\` optional workspace path.
+
+Notes:
+- Returns \`{ ok, issueUrl, repo }\` on success. Share the \`issueUrl\` so the user can follow up.
+
 # Workflow Notes
 
 - Prefer \`task list\` first when task IDs or dependency IDs are needed.

@@ -13,6 +13,7 @@ import { ClearTrashDialog } from "@/components/clear-trash-dialog";
 import { CodeServerView } from "@/components/code-server-view";
 import { DebugDialog } from "@/components/debug-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
+import { FeedbackDialog } from "@/components/feedback-dialog";
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { LanePersonaPickerDialog } from "@/components/lane-persona-picker-dialog";
@@ -43,7 +44,6 @@ import { useBoardInteractions } from "@/hooks/use-board-interactions";
 import { useDebugTools } from "@/hooks/use-debug-tools";
 import { useDetailTaskNavigation } from "@/hooks/use-detail-task-navigation";
 import { useDocumentVisibility } from "@/hooks/use-document-visibility";
-import { useFeaturebaseFeedbackWidget } from "@/hooks/use-featurebase-feedback-widget";
 import { useGitActions } from "@/hooks/use-git-actions";
 import { useHomeSidebarAgentPanel } from "@/hooks/use-home-sidebar-agent-panel";
 import { useJarvisPanel } from "@/hooks/use-jarvis-panel";
@@ -101,6 +101,7 @@ export default function App(): ReactElement {
 	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>({});
 	const [canPersistWorkspaceState, setCanPersistWorkspaceState] = useState(false);
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+	const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 	const [settingsInitialSection, setSettingsInitialSection] = useState<RuntimeSettingsSection | null>(null);
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
 	const [reviewMergeEnabled, setReviewMergeEnabled] = useBooleanLocalStorageValue(
@@ -179,10 +180,6 @@ export default function App(): ReactElement {
 	const settingsWorkspaceId = navigationCurrentProjectId ?? currentProjectId;
 	const { config: settingsRuntimeProjectConfig, refresh: refreshSettingsRuntimeProjectConfig } =
 		useRuntimeProjectConfig(settingsWorkspaceId);
-	const featurebaseFeedbackState = useFeaturebaseFeedbackWidget({
-		workspaceId: settingsWorkspaceId,
-		clineProviderSettings: settingsRuntimeProjectConfig?.clineProviderSettings ?? null,
-	});
 	const {
 		isStartupOnboardingDialogOpen,
 		handleOpenStartupOnboardingDialog,
@@ -997,7 +994,6 @@ export default function App(): ReactElement {
 						canShowAgentSection={!hasNoProjects && Boolean(currentProjectId)}
 						agentSectionContent={homeSidebarAgentPanel}
 						selectedAgentId={settingsRuntimeProjectConfig?.selectedAgentId ?? null}
-						clineProviderSettings={settingsRuntimeProjectConfig?.clineProviderSettings ?? null}
 						threads={board.threads}
 						activeThreadId={effectiveActiveThreadId}
 						onActiveThreadIdChange={setActiveThreadId}
@@ -1009,7 +1005,7 @@ export default function App(): ReactElement {
 						onAutoEditConsumed={handleThreadRenameEditConsumed}
 						isCreatingThread={isCreatingThread}
 						laneStatusByThreadId={laneStatuses}
-						featurebaseFeedbackState={featurebaseFeedbackState}
+						onSendFeedback={() => setIsFeedbackOpen(true)}
 						onSelectProject={(projectId) => {
 							void handleSelectProject(projectId);
 						}}
@@ -1305,6 +1301,12 @@ export default function App(): ReactElement {
 						refreshSettingsRuntimeProjectConfig();
 					}}
 					onAccountSwitched={refreshKanbanAccess}
+				/>
+				<FeedbackDialog
+					open={isFeedbackOpen}
+					onOpenChange={setIsFeedbackOpen}
+					workspaceId={settingsWorkspaceId}
+					projectId={settingsWorkspaceId}
 				/>
 				<DebugDialog
 					open={isDebugDialogOpen}

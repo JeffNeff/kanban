@@ -74,6 +74,8 @@ import type {
 	RuntimeShellSessionStartRequest,
 	RuntimeShellSessionStartResponse,
 	RuntimeSlashCommandsResponse,
+	RuntimeSubmitFeedbackRequest,
+	RuntimeSubmitFeedbackResponse,
 	RuntimeTaskActivityRequest,
 	RuntimeTaskActivityResponse,
 	RuntimeTaskChatAbortRequest,
@@ -180,6 +182,8 @@ import {
 	runtimeShellSessionStartRequestSchema,
 	runtimeShellSessionStartResponseSchema,
 	runtimeSlashCommandsResponseSchema,
+	runtimeSubmitFeedbackRequestSchema,
+	runtimeSubmitFeedbackResponseSchema,
 	runtimeTaskActivityRequestSchema,
 	runtimeTaskActivityResponseSchema,
 	runtimeTaskChatAbortRequestSchema,
@@ -379,6 +383,10 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeThreadAgentMessageRequest,
 		) => Promise<RuntimeThreadAgentMessageResponse>;
+		submitFeedback: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeSubmitFeedbackRequest,
+		) => Promise<RuntimeSubmitFeedbackResponse>;
 		openFile: (input: RuntimeOpenFileRequest) => Promise<RuntimeOpenFileResponse>;
 		getUpdateStatus: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeUpdateStatusResponse>;
 		runUpdateNow: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeRunUpdateResponse>;
@@ -728,6 +736,12 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeThreadAgentMessageResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.runtimeApi.deliverThreadAgentMessage(ctx.workspaceScope, input);
+			}),
+		submitFeedback: workspaceProcedure
+			.input(runtimeSubmitFeedbackRequestSchema)
+			.output(runtimeSubmitFeedbackResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.runtimeApi.submitFeedback(ctx.workspaceScope, input);
 			}),
 		openFile: t.procedure
 			.input(runtimeOpenFileRequestSchema)
