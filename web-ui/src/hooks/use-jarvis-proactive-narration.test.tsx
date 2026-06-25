@@ -6,10 +6,74 @@ import {
 	type UseJarvisProactiveNarrationOptions,
 	useJarvisProactiveNarration,
 } from "@/hooks/use-jarvis-proactive-narration";
-import type { RuntimeTaskSessionSummary } from "@/runtime/types";
-import type { BoardData } from "@/types";
+import type { RuntimeReviewEscalation, RuntimeTaskSessionSummary } from "@/runtime/types";
+import type { BoardCard, BoardData } from "@/types";
 
 const HOME_AGENT_TASK_ID = "__home_agent__:ws-1:cline";
+
+const COMPLIANCE_LANE_ID = "lane-ca";
+
+function reviewCard(id: string): BoardCard {
+	return {
+		id,
+		title: id,
+		prompt: id,
+		startInPlanMode: false,
+		baseRef: "main",
+		createdAt: 1,
+		updatedAt: 1,
+		threadId: COMPLIANCE_LANE_ID,
+	};
+}
+
+// A board with a single Compliance sprint lane whose review cards can be escalated,
+// so a lane-attention rollup can be driven purely off the escalation map (without
+// touching per-task session health, keeping the lane digest isolated under test).
+function complianceLaneBoard(reviewCardIds: string[]): BoardData {
+	return {
+		columns: [
+			{ id: "backlog", title: "Backlog", cards: [] },
+			{ id: "in_progress", title: "In Progress", cards: [] },
+			{ id: "review", title: "Review", cards: reviewCardIds.map(reviewCard) },
+			{ id: "trash", title: "Trash", cards: [] },
+		],
+		dependencies: [],
+		threads: [
+			{
+				id: COMPLIANCE_LANE_ID,
+				name: "Compliance",
+				role: "sprint",
+				color: "#D29922",
+				order: 0,
+				persona: {
+					key: "compliance-audit",
+					title: "Compliance & Security Audit",
+					tagline: "Evidence-backed security & compliance.",
+					icon: "ShieldCheck",
+					colorToken: "status-orange",
+					color: "#D29922",
+				},
+			},
+		],
+	};
+}
+
+function escalation(taskId: string): RuntimeReviewEscalation {
+	return {
+		taskId,
+		threadId: COMPLIANCE_LANE_ID,
+		workspaceId: "ws-1",
+		severity: "concern",
+		summary: "Needs a closer look.",
+		points: [],
+		suggestedAction: "user_review",
+		raisedAt: 1,
+	};
+}
+
+function escalationMap(taskIds: string[]): Record<string, RuntimeReviewEscalation> {
+	return Object.fromEntries(taskIds.map((id) => [id, escalation(id)]));
+}
 
 function boardWithOneCard(): BoardData {
 	return {
@@ -84,6 +148,7 @@ function baseProps(overrides: Partial<UseJarvisProactiveNarrationOptions>): UseJ
 		isUserSpeaking: false,
 		board: boardWithOneCard(),
 		sessions: {},
+		escalations: {},
 		latestTaskReadyForReview: null,
 		latestReviewEscalation: null,
 		workspaceId: "ws-1",
@@ -185,6 +250,116 @@ describe("useJarvisProactiveNarration", () => {
 		});
 		expect(speakProactive).toHaveBeenCalledTimes(1);
 		expect(speakProactive.mock.calls[0]?.[0]).toContain("Tests pass.");
+
+		harness.unmount();
+	});
+
+	it("rolls a noisy lane into one digest, firing once per attention bucket and not while unchanged", async () => {
+		const speakProactive = vi.fn();
+		const transport = { speakProactive };
+		const board = complianceLaneBoard(["t1", "t2", "t3"]);
+		// Prime with a healthy lane — nothing is announced.
+		const harness = renderNarration(baseProps({ transport, board, escalations: {} }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).not.toHaveBeenCalled();
+
+		// Two escalations land in the lane (>= threshold) → exactly one coalesced digest.
+		harness.rerender(baseProps({ transport, board, escalations: escalationMap(["t1", "t2"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).toHaveBeenCalledTimes(1);
+		const spoken = speakProactive.mock.calls[0]?.[0] as string;
+		expect(spoken).toContain("Compliance");
+		expect(spoken).toContain("2 review escalations");
+
+		// Same attention bucket on a later render → not re-announced.
+		harness.rerender(baseProps({ transport, board, escalations: escalationMap(["t1", "t2"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).toHaveBeenCalledTimes(1);
+
+		// A NEW bucket (a third escalation) → fires once more.
+		harness.rerender(baseProps({ transport, board, escalations: escalationMap(["t1", "t2", "t3"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).toHaveBeenCalledTimes(2);
+
+		harness.unmount();
+	});
+
+	it("primes silently: a lane already noisy when Jarvis connects is not announced", async () => {
+		const speakProactive = vi.fn();
+		const transport = { speakProactive };
+		const board = complianceLaneBoard(["t1", "t2"]);
+		const harness = renderNarration(baseProps({ transport, board, escalations: escalationMap(["t1", "t2"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).not.toHaveBeenCalled();
+		harness.unmount();
+	});
+
+	it("keeps a single-attention lane task-level (below the rollup threshold)", async () => {
+		const speakProactive = vi.fn();
+		const transport = { speakProactive };
+		const board = complianceLaneBoard(["t1", "t2"]);
+		const harness = renderNarration(baseProps({ transport, board, escalations: {} }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		// Only one escalation → below threshold → no lane rollup.
+		harness.rerender(baseProps({ transport, board, escalations: escalationMap(["t1"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).not.toHaveBeenCalled();
+		harness.unmount();
+	});
+
+	it("does not announce a noisy lane while the proactive mute is on", async () => {
+		const speakProactive = vi.fn();
+		const transport = { speakProactive };
+		const board = complianceLaneBoard(["t1", "t2"]);
+		const harness = renderNarration(baseProps({ transport, board, muted: true, escalations: {} }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		harness.rerender(baseProps({ transport, board, muted: true, escalations: escalationMap(["t1", "t2"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).not.toHaveBeenCalled();
+		harness.unmount();
+	});
+
+	it("suppresses the lane digest while the user is speaking, then relays it once they stop", async () => {
+		const speakProactive = vi.fn();
+		const transport = { speakProactive };
+		const board = complianceLaneBoard(["t1", "t2"]);
+		const harness = renderNarration(baseProps({ transport, board, isUserSpeaking: true, escalations: {} }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		harness.rerender(baseProps({ transport, board, isUserSpeaking: true, escalations: escalationMap(["t1", "t2"]) }));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).not.toHaveBeenCalled();
+
+		// The user stops talking — the queued digest flushes.
+		harness.rerender(
+			baseProps({ transport, board, isUserSpeaking: false, escalations: escalationMap(["t1", "t2"]) }),
+		);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(700);
+		});
+		expect(speakProactive).toHaveBeenCalledTimes(1);
+		expect(speakProactive.mock.calls[0]?.[0]).toContain("Compliance");
 
 		harness.unmount();
 	});

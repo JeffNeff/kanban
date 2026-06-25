@@ -128,6 +128,48 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).toContain("do not review other lanes' work");
 	});
 
+	it("renders a sibling-lane roster from scope.siblings with titles and taglines", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: {
+				role: "sprint",
+				threadId: "sprint-1",
+				name: "Sprint 1",
+				taskIds: [],
+				siblings: [
+					{
+						threadId: "sprint-qa",
+						name: "Hardening Crew",
+						persona: {
+							key: "qa",
+							title: "QA & Test Engineering",
+							tagline: "Verification-first: repro, cover, regress.",
+						},
+					},
+					{ threadId: "sprint-misc", name: "Sprint 5" },
+				],
+			},
+		});
+		expect(rendered).toContain("# Sibling Lanes (consult, don't touch)");
+		// A persona-bound sibling shows its title + tagline and is consulted by persona key.
+		expect(rendered).toContain("Hardening Crew — QA & Test Engineering: Verification-first: repro, cover, regress.");
+		expect(rendered).toContain("agent message --thread-id qa");
+		// A persona-less sibling degrades to its name for descriptor and consult target.
+		expect(rendered).toContain("Sprint 5 — no specialty");
+		expect(rendered).toContain("agent message --thread-id Sprint 5");
+		// It NEVER leaks the heavy persona section into the roster.
+		expect(rendered).not.toContain("# Lane Specialty: QA & Test Engineering");
+	});
+
+	it("omits the sibling-lane roster when the lane has no siblings", () => {
+		const rendered = renderAppendSystemPrompt("kanban", {
+			role: "sprint",
+			scope: { role: "sprint", threadId: "sprint-solo", name: "Sprint Solo", taskIds: [] },
+		});
+		expect(rendered).toContain("Sprint Lane Scope (hard boundary)");
+		expect(rendered).not.toContain("# Sibling Lanes");
+	});
+
 	it("layers a curated persona section onto a sprint lane whose name matches a role", () => {
 		const rendered = renderAppendSystemPrompt("kanban", {
 			role: "sprint",

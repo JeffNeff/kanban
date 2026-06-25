@@ -324,8 +324,16 @@ export function buildJarvisAskSystemPrompt(input: { scope: HomeAgentScope; board
 			: lanePersona
 				? `the "${scope.name}" sprint-lane agent (${lanePersona.title} specialist) on this Kanban board`
 				: `the "${scope.name}" sprint-lane agent on this Kanban board`;
+	// A consulted specialist introduces itself by its specialty: layer the persona's
+	// compact summary + tagline (NEVER the heavy registry section) into the identity.
+	const specialty = lanePersona
+		? [
+				`Your specialty is ${lanePersona.title} — "${lanePersona.tagline}". ${lanePersona.summary} Lead with that expertise and introduce yourself by it when relevant.`,
+			]
+		: [];
 	const persona = [
 		`You are ${identity}, answering a brief spoken question from a voice assistant.`,
+		...specialty,
 		"Reply in 1-2 short sentences of plain prose suitable to be read aloud.",
 		"Do NOT run CLI commands, do NOT use tools, and do NOT take any actions — just answer from the board snapshot below.",
 	].join(" ");

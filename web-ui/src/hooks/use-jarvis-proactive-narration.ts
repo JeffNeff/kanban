@@ -22,14 +22,48 @@ import type {
 	RuntimeStateStreamTaskReadyForReviewMessage,
 	RuntimeTaskSessionSummary,
 } from "@/runtime/types";
+import { resolveCardThreadId } from "@/state/board-lanes";
 import { findCardSelection } from "@/state/board-state";
-import type { BoardData } from "@/types";
+import { type LaneRollupCard, type LaneStatus, rollupAllLaneHealth } from "@/state/lane-health";
+import type { BoardData, BoardThread } from "@/types";
 import { useUnmount } from "@/utils/react-use";
 import { truncateTaskPromptLabel } from "@/utils/task-prompt";
 
 interface PendingAnnouncement {
 	key: string;
 	fact: string;
+}
+
+// A lane only rolls up into a spoken digest once it has at least this many attention
+// items (stuck + api_error + escalated). Below it, the per-task narration above
+// already covers the single event, so the lane digest stays complementary, not noisy.
+const LANE_ATTENTION_THRESHOLD = 2;
+
+function joinWithAnd(parts: string[]): string {
+	if (parts.length <= 1) {
+		return parts[0] ?? "";
+	}
+	if (parts.length === 2) {
+		return `${parts[0]} and ${parts[1]}`;
+	}
+	return `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+}
+
+// One natural sentence rolling up a noisy lane's attention items, built from the lane
+// name + persona title + counts. The model relays it in its own words.
+function buildLaneAttentionFact(thread: BoardThread, status: LaneStatus): string {
+	const parts: string[] = [];
+	if (status.escalated > 0) {
+		parts.push(status.escalated === 1 ? "a review escalation" : `${status.escalated} review escalations`);
+	}
+	if (status.stuck > 0) {
+		parts.push(status.stuck === 1 ? "a stuck task" : `${status.stuck} stuck tasks`);
+	}
+	if (status.apiError > 0) {
+		parts.push(status.apiError === 1 ? "a task hitting errors" : `${status.apiError} tasks hitting errors`);
+	}
+	const laneRef = thread.persona ? `${thread.name} (${thread.persona.title})` : thread.name;
+	return `The ${laneRef} lane needs attention: ${joinWithAnd(parts)}.`;
 }
 
 export interface UseJarvisProactiveNarrationOptions {
@@ -45,6 +79,9 @@ export interface UseJarvisProactiveNarrationOptions {
 	isUserSpeaking: boolean;
 	board: BoardData;
 	sessions: Record<string, RuntimeTaskSessionSummary>;
+	/** Outstanding review/merge escalations keyed by task id, used (with sessions) to
+	 *  roll a noisy lane's attention up into one spoken digest. */
+	escalations: Record<string, RuntimeReviewEscalation>;
 	latestTaskReadyForReview: RuntimeStateStreamTaskReadyForReviewMessage | null;
 	/** The most recent review/merge escalation, voiced as "the agent flagged X". */
 	latestReviewEscalation: RuntimeReviewEscalation | null;
@@ -99,6 +136,7 @@ export function useJarvisProactiveNarration(
 		isUserSpeaking,
 		board,
 		sessions,
+		escalations,
 		latestTaskReadyForReview,
 		latestReviewEscalation,
 		workspaceId,
@@ -117,6 +155,7 @@ export function useJarvisProactiveNarration(
 
 	const previousSessionsRef = useRef<Record<string, RuntimeTaskSessionSummary>>({});
 	const primedRef = useRef(false);
+	const laneAttentionPrimedRef = useRef(false);
 	const handledKeysRef = useRef<Set<string>>(new Set());
 	const handledKeyQueueRef = useRef<string[]>([]);
 	const pendingQueueRef = useRef<PendingAnnouncement[]>([]);
@@ -192,6 +231,7 @@ export function useJarvisProactiveNarration(
 	// changes, so a new session never replays the previous one's history.
 	useEffect(() => {
 		primedRef.current = false;
+		laneAttentionPrimedRef.current = false;
 		previousSessionsRef.current = {};
 		handledKeysRef.current.clear();
 		handledKeyQueueRef.current = [];
@@ -310,6 +350,56 @@ export function useJarvisProactiveNarration(
 			fact: `The Kanban sidebar agent (your text-based teammate, not the user) just told you: "${trimmed}". Relay this to the user in your own words; do not message the sidebar agent back unless the user asks you to.`,
 		});
 	}, [active, enabled, muted, peerMessage, transport, enqueue]);
+
+	// Lane-level attention rollup. Complementary to the per-task narration above: a
+	// single stuck/errored/escalated task stays task-level, but once a lane carries
+	// >= LANE_ATTENTION_THRESHOLD attention items it is genuinely noisy, so roll it up
+	// into ONE spoken digest via the SAME enqueue/coalesce/suppress pipeline. Deduped
+	// on a COARSE per-lane bucket signature (the stuck/api_error/escalated tuple, NOT a
+	// timestamp), so it fires once per distinct attention state and never while
+	// unchanged. Primes silently (a lane already noisy when Jarvis connects is consumed,
+	// not announced) and, while silenced, advances the same handled set so unmuting
+	// doesn't replay a backlog.
+	useEffect(() => {
+		if (!active) {
+			return;
+		}
+		const canSpeak = enabled && !muted && transport !== null;
+		const rollupCards: LaneRollupCard[] = [];
+		for (const column of board.columns) {
+			for (const card of column.cards) {
+				rollupCards.push({ taskId: card.id, threadId: resolveCardThreadId(card), columnId: column.id });
+			}
+		}
+		const laneStatuses = rollupAllLaneHealth(
+			board.threads.map((thread) => ({ id: thread.id, role: thread.role })),
+			sessions,
+			escalations,
+			rollupCards,
+		);
+		const priming = !laneAttentionPrimedRef.current;
+		for (const thread of board.threads) {
+			if (thread.role !== "sprint") {
+				continue;
+			}
+			const status = laneStatuses[thread.id];
+			if (!status) {
+				continue;
+			}
+			const attentionCount = status.stuck + status.apiError + status.escalated;
+			if (attentionCount < LANE_ATTENTION_THRESHOLD) {
+				continue;
+			}
+			const key = `lane-attention:${thread.id}:${status.stuck}s${status.apiError}e${status.escalated}x`;
+			// Prime and silenced both consume the bucket so it isn't (re)announced later.
+			if (priming || !canSpeak) {
+				markHandled(key);
+				continue;
+			}
+			enqueue({ key, fact: buildLaneAttentionFact(thread, status) });
+		}
+		laneAttentionPrimedRef.current = true;
+	}, [active, enabled, muted, board, sessions, escalations, transport, enqueue, markHandled]);
 
 	useUnmount(() => {
 		if (flushTimerRef.current !== null) {

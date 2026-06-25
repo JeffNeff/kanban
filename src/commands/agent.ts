@@ -23,14 +23,24 @@ import type { Command } from "commander";
 
 import type { RuntimeBoardThread } from "../core/api-contract";
 import { DEFAULT_SPRINT_THREAD_ID, REVIEW_MERGE_THREAD_ID } from "../core/task-board-mutations";
+import { resolveThreadPersona } from "../prompts/lane-personas";
 import { createRuntimeTrpcClient, type JsonRecord, resolveRuntimeWorkspace, runJsonCommand } from "./runtime-cli";
 
 export type ResolveTargetThreadResult = { ok: true; threadId: string; name: string } | { ok: false; error: string };
 
-// Resolve the `--thread-id` value against the board's lanes, accepting EITHER a
-// board-thread id OR a lane name (case-insensitive). The well-known fixed lane
-// ids (review/merge, default sprint) are accepted even if the board read could
-// not enumerate them, so messaging the review/merge agent always works.
+// Resolve the `--thread-id` value against the board's lanes. Precedence:
+//   1. exact board-thread id,
+//   2. exact lane name (case-insensitive),
+//   3. persona key / specialty alias (sprint lanes only) — "qa", "devops",
+//      "docs", "compliance", "security", … route to the sprint lane bound to that
+//      persona, resolved by its STORED personaKey first so a lane renamed away
+//      from its persona name still matches,
+//   4. the well-known fixed lane ids (review/merge, default sprint), accepted even
+//      when the board read could not enumerate them so messaging the review/merge
+//      agent always works,
+//   5. otherwise an error.
+// A persona keyword that two or more sprint lanes share is AMBIGUOUS — it returns
+// a disambiguation error listing each candidate rather than silently picking one.
 export function resolveTargetThreadId(
 	target: string,
 	threads: readonly RuntimeBoardThread[],
@@ -48,10 +58,36 @@ export function resolveTargetThreadId(
 	if (byName) {
 		return { ok: true, threadId: byName.id, name: byName.name };
 	}
+	// Persona key/alias fallback (sprint lanes only). Personas never apply to the
+	// review/merge lane, so it is excluded from the candidate set.
+	const targetPersona = resolveThreadPersona({ name: trimmed });
+	if (targetPersona) {
+		const personaMatches = threads.filter(
+			(thread) =>
+				thread.role === "sprint" &&
+				resolveThreadPersona({ name: thread.name, personaKey: thread.personaKey })?.key === targetPersona.key,
+		);
+		if (personaMatches.length === 1) {
+			const [match] = personaMatches;
+			return { ok: true, threadId: match.id, name: match.name };
+		}
+		if (personaMatches.length > 1) {
+			const candidates = personaMatches.map((thread) => `"${thread.name}" (${thread.id})`).join(", ");
+			return {
+				ok: false,
+				error: `Multiple lanes share the "${targetPersona.title}" persona: ${candidates}. Pass an exact lane id or name to disambiguate.`,
+			};
+		}
+	}
 	if (trimmed === REVIEW_MERGE_THREAD_ID || trimmed === DEFAULT_SPRINT_THREAD_ID) {
 		return { ok: true, threadId: trimmed, name: trimmed };
 	}
-	const available = threads.map((thread) => `"${thread.name}" (${thread.id})`).join(", ");
+	const available = threads
+		.map((thread) => {
+			const persona = resolveThreadPersona({ name: thread.name, personaKey: thread.personaKey });
+			return `"${thread.name}" (${thread.id}) — ${persona ? persona.title : "no persona"}`;
+		})
+		.join(", ");
 	return {
 		ok: false,
 		error: `No board lane matches "${target}". Available lanes: ${available || "none"}.`,

@@ -283,8 +283,18 @@ describe("jarvis-tool-registry", () => {
 				},
 			},
 		});
+		// The review card t2 retains its origin lane (sprint-default), so the escalation
+		// rolls up to that lane's health even though it sits in the global review column.
 		expect(result.lanes).toEqual([
-			{ threadId: "sprint-default", name: "Default Sprint", role: "sprint", backlog: 1, inProgress: 0, review: 1 },
+			{
+				threadId: "sprint-default",
+				name: "Default Sprint",
+				role: "sprint",
+				backlog: 1,
+				inProgress: 0,
+				review: 1,
+				health: { running: 0, stuck: 0, apiError: 0, rateLimited: 0, escalated: 1 },
+			},
 		]);
 		expect(result.reviewQueue).toEqual([{ id: "t2", title: "Task t2", lane: "Default Sprint", escalated: true }]);
 		expect(result.escalations).toEqual([

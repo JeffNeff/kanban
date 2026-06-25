@@ -404,6 +404,30 @@ describe("buildJarvisAskSystemPrompt", () => {
 		expect(prompt).not.toContain("specialist)");
 	});
 
+	it("layers the persona tagline and summary into a role-matched lane identity", () => {
+		const prompt = buildJarvisAskSystemPrompt({ scope: sprintScope("sprint-qa", "QA"), board: buildBoard() });
+
+		expect(prompt).toContain("QA & Test Engineering");
+		// The compact tagline + summary ride along so the agent introduces itself by specialty.
+		expect(prompt).toContain("Verification-first: repro, cover, regress.");
+		expect(prompt).toContain("keep the suite green");
+	});
+
+	it("resolves the specialty by stored personaKey over the lane name", () => {
+		// "Hardening Crew" doesn't alias to any persona, but the stored personaKey (qa) does.
+		const scope: HomeAgentScope = {
+			role: "sprint",
+			threadId: "lane-x",
+			name: "Hardening Crew",
+			taskIds: [],
+			personaKey: "qa",
+		};
+		const prompt = buildJarvisAskSystemPrompt({ scope, board: buildBoard() });
+
+		expect(prompt).toContain('"Hardening Crew" sprint-lane agent (QA & Test Engineering specialist)');
+		expect(prompt).toContain("Verification-first: repro, cover, regress.");
+	});
+
 	it("inlines the target lane's tasks grouped by column plus a digest of the other lanes", () => {
 		const prompt = buildJarvisAskSystemPrompt({ scope: sprintScope("sprint-2", "Sprint 2"), board: buildBoard() });
 

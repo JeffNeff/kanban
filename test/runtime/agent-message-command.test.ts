@@ -78,6 +78,80 @@ describe("resolveTargetThreadId", () => {
 		expect(error).toContain(REVIEW_MERGE_THREAD_ID);
 	});
 
+	describe("persona / specialty keyword addressing (sprint lanes only)", () => {
+		const PERSONA_THREADS: RuntimeBoardThread[] = [
+			thread({ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", order: 0 }),
+			thread({ id: "sprint-qa", name: "Hardening Crew", role: "sprint", order: 1, personaKey: "qa" }),
+			thread({
+				id: "sprint-ca",
+				name: "Compliance Audit",
+				role: "sprint",
+				order: 2,
+				personaKey: "compliance-audit",
+			}),
+			thread({ id: "sprint-misc", name: "Sprint 5", role: "sprint", order: 3 }),
+		];
+
+		it("resolves a persona key to its sprint lane", () => {
+			expect(resolveTargetThreadId("qa", PERSONA_THREADS)).toEqual({
+				ok: true,
+				threadId: "sprint-qa",
+				name: "Hardening Crew",
+			});
+		});
+
+		it("resolves a specialty alias (e.g. 'security') to the matching lane", () => {
+			expect(resolveTargetThreadId("security", PERSONA_THREADS)).toEqual({
+				ok: true,
+				threadId: "sprint-ca",
+				name: "Compliance Audit",
+			});
+		});
+
+		it("resolves by stored personaKey, not the lane name's would-be persona", () => {
+			// "Docs" would alias to the documentation persona, but the lane's STORED
+			// personaKey is qa — so addressing "qa" matches it, and "documentation" does not.
+			const renamed: RuntimeBoardThread[] = [
+				thread({ id: "lane-x", name: "Docs", role: "sprint", order: 0, personaKey: "qa" }),
+			];
+			expect(resolveTargetThreadId("qa", renamed)).toEqual({ ok: true, threadId: "lane-x", name: "Docs" });
+			expect(resolveTargetThreadId("documentation", renamed).ok).toBe(false);
+		});
+
+		it("never matches the review/merge lane by persona keyword", () => {
+			// "security" is a compliance-audit alias; with no sprint lane bound to that
+			// persona it must miss rather than routing to the review/merge lane.
+			const noComplianceLane: RuntimeBoardThread[] = [
+				thread({ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", order: 0 }),
+				thread({ id: "sprint-qa", name: "Hardening Crew", role: "sprint", order: 1, personaKey: "qa" }),
+			];
+			expect(resolveTargetThreadId("security", noComplianceLane).ok).toBe(false);
+		});
+
+		it("returns a deterministic disambiguation error when two sprint lanes share a persona", () => {
+			const ambiguous: RuntimeBoardThread[] = [
+				thread({ id: "sprint-qa-1", name: "Hardening Crew", role: "sprint", order: 0, personaKey: "qa" }),
+				thread({ id: "sprint-qa-2", name: "Test Squad", role: "sprint", order: 1, personaKey: "qa" }),
+			];
+			const result = resolveTargetThreadId("qa", ambiguous);
+			expect(result.ok).toBe(false);
+			const error = result.ok ? "" : result.error;
+			expect(error).toContain("QA & Test Engineering");
+			expect(error).toContain('"Hardening Crew" (sprint-qa-1)');
+			expect(error).toContain('"Test Squad" (sprint-qa-2)');
+		});
+
+		it("enriches the miss error with each lane's persona title", () => {
+			const result = resolveTargetThreadId("ghost", PERSONA_THREADS);
+			expect(result.ok).toBe(false);
+			const error = result.ok ? "" : result.error;
+			expect(error).toContain('No board lane matches "ghost"');
+			expect(error).toContain("QA & Test Engineering");
+			expect(error).toContain("Compliance & Security Audit");
+			expect(error).toContain("no persona");
+		});
+	});
+
 	describe("is independent of the active lane scope (messaging is not card-walled)", () => {
 		const originalScope = process.env.KANBAN_THREAD_SCOPE;
 		afterEach(() => {

@@ -173,6 +173,7 @@ export function useJarvisPanel(input: UseJarvisPanelInput): ReactElement | null 
 		isUserSpeaking: session.phase === "user-speaking",
 		board,
 		sessions,
+		escalations: reviewEscalations,
 		latestTaskReadyForReview,
 		latestReviewEscalation,
 		workspaceId,

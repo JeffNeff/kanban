@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import packageJson from "../../package.json" with { type: "json" };
 
 import type { RuntimeAgentId, RuntimeBoardThreadRole } from "../core/api-contract";
-import type { HomeAgentScope } from "../core/home-agent-scope";
+import type { HomeAgentScope, HomeAgentScopeSibling } from "../core/home-agent-scope";
 import { isHomeAgentSessionId, parseHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveKanbanCommandParts } from "../core/kanban-command";
 import { buildShellCommandLine } from "../core/shell";
@@ -106,6 +106,29 @@ export function resolveAppendSystemPromptCommandPrefix(
 	return fallbackCommandPrefix;
 }
 
+// Compact roster of the OTHER sprint lanes (from `scope.siblings`), so this lane's
+// agent knows which specialist to consult — using each peer's title/tagline/key
+// only, NEVER the heavy persona `section`. Reinforces the consult-don't-touch wall:
+// cross-lane is communication only, never card mutation. Omitted when the lane has
+// no siblings (single-lane board, or a scope synthesized without a board).
+function renderSiblingLanesSection(siblings: HomeAgentScopeSibling[] | undefined): string {
+	if (!siblings || siblings.length === 0) {
+		return "";
+	}
+	const lines = siblings.map((sibling) => {
+		const consultTarget = sibling.persona?.key ?? sibling.name;
+		const specialty = sibling.persona ? `${sibling.persona.title}: ${sibling.persona.tagline}` : "no specialty";
+		return `- ${sibling.name} — ${specialty}. Consult: \`agent message --thread-id ${consultTarget}\``;
+	});
+	return `
+
+# Sibling Lanes (consult, don't touch)
+
+These are the OTHER sprint lanes on this board and their specialties. Consult any of them with the \`agent message\` command (read-only \`--await-reply\`, or delegate work) when their expertise is relevant — but you may NEVER create, move, or modify their cards. Cross-lane is communication only; the hard scope wall above still holds.
+
+${lines.join("\n")}`;
+}
+
 // Hard scope wall for a sprint lane agent: it may only touch its own lane. When
 // the lane resolves to a curated persona (DevOps, QA, Documentation, Compliance
 // Audit) — by its stored personaKey first, then name — that persona section is
@@ -114,6 +137,7 @@ function renderSprintScopeSection(scope: HomeAgentScope): string {
 	const laneTasks = scope.taskIds.length > 0 ? scope.taskIds.map((id) => `\`${id}\``).join(", ") : "none yet";
 	const persona = resolveThreadPersona({ name: scope.name, personaKey: scope.personaKey });
 	const personaSection = persona ? `\n\n${persona.section}` : "";
+	const siblingSection = renderSiblingLanesSection(scope.siblings);
 	return `
 
 # Sprint Lane Scope (hard boundary)
@@ -130,7 +154,7 @@ You orchestrate ONLY the sprint lane "${scope.name}" (thread id \`${scope.thread
 This board has a global Review / Merge agent. When one of your tasks finishes and moves to the review column, that agent reviews it and merges clean work onto the base branch (or escalates concerns to the user).
 
 - Do NOT review, cherry-pick, merge, or push your own finished tasks onto the base branch yourself, and do not review other lanes' work.
-- Moving a task to the review column is your hand-off point — leave reviewing and merging to the Review / Merge agent and focus on completing your own lane's tasks.${personaSection}`;
+- Moving a task to the review column is your hand-off point — leave reviewing and merging to the Review / Merge agent and focus on completing your own lane's tasks.${siblingSection}${personaSection}`;
 }
 
 // Named seam for the global review/merge agent. Phase A keeps this to the
@@ -338,7 +362,7 @@ Command:
 \`${kanbanCommand} agent message --thread-id <lane-id-or-name> --message "<text>" [--await-reply] [--project-path <path>]\`
 
 Parameters:
-- \`--thread-id <lane-id-or-name>\` required target lane: a board thread id OR a lane name (e.g. "Sprint 2", or the review/merge lane).
+- \`--thread-id <lane-id-or-name>\` required target lane: a board thread id OR a lane name (e.g. "Sprint 2", or the review/merge lane). A persona/specialty keyword (\`qa\`, \`devops\`, \`docs\`, \`compliance\`, \`security\`) also resolves to the sprint lane bound to that persona, so you can address a specialist without knowing its lane name.
 - \`--message "<text>"\` required message text.
 - \`--await-reply\` optional. CONSULT mode: runs a fast read-only one-shot against the target lane's agent and returns its reply as JSON. Use to ask another lane a question. Without it, DELEGATE mode delivers the message into the target lane's live agent session (booting it if needed) and returns immediately — use to hand work to another lane.
 - \`--project-path <path>\` optional workspace path.

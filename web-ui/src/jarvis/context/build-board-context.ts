@@ -15,6 +15,7 @@ import type {
 	RuntimeTaskSessionSummary,
 } from "@/runtime/types";
 import { resolveCardThreadId } from "@/state/board-lanes";
+import { type LaneRollupCard, rollupLaneHealth } from "@/state/lane-health";
 import type { BoardData, BoardThreadRole } from "@/types/board";
 import { JARVIS_ACTIVE_COLUMNS, jarvisColumnLabel, jarvisTaskStatus } from "../jarvis-column-labels";
 import { formatHookActivity } from "./hook-activity";
@@ -53,7 +54,9 @@ export interface JarvisBoardContextColumn {
 }
 
 // Per-sprint-lane task counts, so Jarvis can speak about lanes ("sprint Alpha
-// has two tasks in progress") and the global review/merge lane.
+// has two tasks in progress") and the global review/merge lane. Carries the lane's
+// compact persona (specialty) so the model can reason about and address specialists,
+// plus a health rollup so it can answer "is the QA lane healthy?".
 export interface JarvisBoardContextLane {
 	threadId: string;
 	name: string;
@@ -61,6 +64,12 @@ export interface JarvisBoardContextLane {
 	backlog: number;
 	inProgress: number;
 	review: number;
+	/** Compact persona identity, present only when the lane is bound to a persona. */
+	persona?: { key: string; title: string; tagline: string };
+	/** Per-lane health rollup (counts only). EMITTED ONLY when at least one count is
+	 *  non-zero — a fully idle/healthy lane omits it, mirroring the active-only
+	 *  per-task health/activity digest, so the token budget stays small. */
+	health?: { running: number; stuck: number; apiError: number; rateLimited: number; escalated: number };
 }
 
 // One task awaiting review across every lane, with its originating lane and
@@ -160,17 +169,43 @@ export function buildBoardContext(
 		return column.cards.filter((card) => resolveCardThreadId(card) === threadId).length;
 	};
 
+	// Flatten every card to its ORIGIN lane once, so the shared `rollupLaneHealth`
+	// can attribute escalations (which sit in the global review column) back to the
+	// sprint that produced them.
+	const rollupCards: LaneRollupCard[] = [];
+	for (const column of snapshot.board.columns) {
+		for (const card of column.cards) {
+			rollupCards.push({ taskId: card.id, threadId: resolveCardThreadId(card), columnId: column.id });
+		}
+	}
+
 	const lanes: JarvisBoardContextLane[] = snapshot.board.threads
 		.filter((thread) => thread.role === "sprint")
 		.sort((left, right) => left.order - right.order)
-		.map((thread) => ({
-			threadId: thread.id,
-			name: thread.name,
-			role: thread.role,
-			backlog: cardCountByThreadColumn(thread.id, "backlog"),
-			inProgress: cardCountByThreadColumn(thread.id, "in_progress"),
-			review: cardCountByThreadColumn(thread.id, "review"),
-		}));
+		.map((thread) => {
+			const lane: JarvisBoardContextLane = {
+				threadId: thread.id,
+				name: thread.name,
+				role: thread.role,
+				backlog: cardCountByThreadColumn(thread.id, "backlog"),
+				inProgress: cardCountByThreadColumn(thread.id, "in_progress"),
+				review: cardCountByThreadColumn(thread.id, "review"),
+			};
+			if (thread.persona) {
+				lane.persona = { key: thread.persona.key, title: thread.persona.title, tagline: thread.persona.tagline };
+			}
+			const rollup = rollupLaneHealth(thread.id, snapshot.sessions, escalations, rollupCards);
+			if (rollup.running + rollup.stuck + rollup.apiError + rollup.rateLimited + rollup.escalated > 0) {
+				lane.health = {
+					running: rollup.running,
+					stuck: rollup.stuck,
+					apiError: rollup.apiError,
+					rateLimited: rollup.rateLimited,
+					escalated: rollup.escalated,
+				};
+			}
+			return lane;
+		});
 
 	const laneNameByThreadId = new Map(snapshot.board.threads.map((thread) => [thread.id, thread.name]));
 	const reviewColumn = snapshot.board.columns.find((column) => column.id === "review");
