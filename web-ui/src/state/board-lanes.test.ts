@@ -66,6 +66,12 @@ function dropResult(
 	};
 }
 
+// Every card id present anywhere on the board, used to assert that a drag neither
+// drops nor duplicates a card.
+function allCardIds(board: BoardData): string[] {
+	return board.columns.flatMap((column) => column.cards.map((c) => c.id));
+}
+
 describe("lane droppable ids", () => {
 	it("builds and parses composite lane ids", () => {
 		expect(buildLaneDroppableId("sprint-b", "backlog")).toBe("sprint-b:backlog");
@@ -97,6 +103,31 @@ describe("groupColumnCardsByLane", () => {
 		expect(lanes).toHaveLength(1);
 		expect(lanes[0]!.threadId).toBe(GLOBAL_REVIEW_LANE_ID);
 		expect(lanes[0]!.cards.map((c) => c.id)).toEqual(["task-r1", "task-r2"]);
+	});
+
+	// Rendering invariant: grouping must place every card in exactly one persona
+	// lane (no card dropped or duplicated). A card whose threadId is not a known
+	// sprint lane (removed lane, or a legacy card with no threadId) folds into the
+	// default sprint lane rather than vanishing from the board.
+	it("renders every card in exactly one lane and folds orphan-thread cards into the default lane", () => {
+		const backlog: BoardColumn = {
+			id: "backlog",
+			title: "Backlog",
+			cards: [
+				card("known-default", "sprint-default"),
+				card("known-b", "sprint-b"),
+				card("orphan", "sprint-removed"),
+				card("legacy", undefined),
+			],
+		};
+		const lanes = groupColumnCardsByLane(backlog, THREADS);
+
+		const renderedIds = lanes.flatMap((lane) => lane.cards.map((c) => c.id)).sort();
+		expect(renderedIds).toEqual(["known-b", "known-default", "legacy", "orphan"]);
+
+		const byLane = Object.fromEntries(lanes.map((lane) => [lane.threadId, lane.cards.map((c) => c.id)]));
+		expect(byLane["sprint-default"]).toEqual(["known-default", "orphan", "legacy"]);
+		expect(byLane["sprint-b"]).toEqual(["known-b"]);
 	});
 });
 
@@ -157,5 +188,55 @@ describe("applyDragResult lane behavior", () => {
 			.find((column) => column.id === "review")
 			?.cards.find((c) => c.id === "task-a");
 		expect(reviewCard?.threadId).toBe("sprint-default");
+	});
+
+	// Core cross-lane DnD invariant: a same-column move to another sprint lane must
+	// re-bucket exactly the dragged card, land it at the requested position, and
+	// leave every other card (and every other column) untouched — no card dropped,
+	// duplicated, or lost.
+	it("moves a card across lanes without dropping, duplicating, or misplacing any card", () => {
+		const board = buildBoard();
+		const idsBefore = allCardIds(board).sort();
+
+		// task-c is the 2nd card in the sprint-default lane (lane index 1); drop it
+		// after task-b in the sprint-b lane (lane index 1).
+		const result = applyDragResult(board, dropResult("sprint-default:backlog", 1, "sprint-b:backlog", 1, "task-c"));
+
+		// Correct destination: the card is re-bucketed into sprint-b, still in backlog.
+		expect(result.threadReassignment).toEqual({ taskId: "task-c", threadId: "sprint-b" });
+		const backlog = result.board.columns.find((column) => column.id === "backlog")!;
+		expect(backlog.cards.find((c) => c.id === "task-c")?.threadId).toBe("sprint-b");
+
+		// No card lost or duplicated anywhere on the board.
+		expect(allCardIds(result.board).sort()).toEqual(idsBefore);
+
+		// Correct lane membership and order after the move.
+		const lanes = groupColumnCardsByLane(backlog, THREADS);
+		expect(lanes.find((lane) => lane.threadId === "sprint-default")!.cards.map((c) => c.id)).toEqual(["task-a"]);
+		expect(lanes.find((lane) => lane.threadId === "sprint-b")!.cards.map((c) => c.id)).toEqual(["task-b", "task-c"]);
+
+		// Other columns are untouched.
+		const review = result.board.columns.find((column) => column.id === "review")!;
+		expect(review.cards.map((c) => c.id)).toEqual(["task-r1", "task-r2"]);
+	});
+
+	it("drops a card into an empty same-column lane without losing it", () => {
+		const board = buildBoard();
+		const idsBefore = allCardIds(board).sort();
+
+		// Empty the sprint-b lane in backlog by moving its only card into sprint-default.
+		const emptied = applyDragResult(board, dropResult("sprint-b:backlog", 0, "sprint-default:backlog", 2, "task-b"))
+			.board;
+		const emptiedBacklog = emptied.columns.find((column) => column.id === "backlog")!;
+		expect(groupColumnCardsByLane(emptiedBacklog, THREADS).find((lane) => lane.threadId === "sprint-b")!.cards).toEqual(
+			[],
+		);
+
+		// Drop task-a into the now-empty sprint-b lane.
+		const result = applyDragResult(emptied, dropResult("sprint-default:backlog", 0, "sprint-b:backlog", 0, "task-a"));
+		expect(result.threadReassignment).toEqual({ taskId: "task-a", threadId: "sprint-b" });
+		const lanes = groupColumnCardsByLane(result.board.columns.find((column) => column.id === "backlog")!, THREADS);
+		expect(lanes.find((lane) => lane.threadId === "sprint-b")!.cards.map((c) => c.id)).toEqual(["task-a"]);
+		expect(allCardIds(result.board).sort()).toEqual(idsBefore);
 	});
 });
