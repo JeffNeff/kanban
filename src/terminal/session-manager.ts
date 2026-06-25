@@ -1,15 +1,27 @@
 // PTY-backed runtime for non-Cline task sessions and the workspace shell terminal.
 // It owns process lifecycle, terminal protocol filtering, and summary updates
 // for command-driven agents such as Claude Code, Codex, Gemini, and shell sessions.
+
+import { SessionRecoveryMonitor } from "../cline-sdk/cline-session-recovery-monitor";
+import { isSessionLimitMessage } from "../cline-sdk/cline-session-state";
 import type {
 	RuntimeTaskHookActivity,
 	RuntimeTaskImage,
+	RuntimeTaskSessionAutoRecovery,
+	RuntimeTaskSessionHealth,
 	RuntimeTaskSessionReviewReason,
 	RuntimeTaskSessionState,
 	RuntimeTaskSessionSummary,
 	RuntimeTaskTurnCheckpoint,
 } from "../core/api-contract";
+import { DEFAULT_SESSION_STUCK_THRESHOLD_MS, getSessionLastActivityAt } from "../core/session-health";
 import { buildInterruptedRecoveryPatch, resolveResumeColumn } from "../core/session-recovery";
+import {
+	RECOVERY_CONTINUE_PROMPT,
+	type RecoveryActionKind,
+	resolveSessionRecoveryConfig,
+	type SessionRecoveryConfig,
+} from "../core/session-recovery-escalation";
 import {
 	type AgentAdapterLaunchInput,
 	type AgentOutputTransitionDetector,
@@ -38,6 +50,29 @@ import { type TerminalRestoreSnapshot, TerminalStateMirror } from "./terminal-st
 const MAX_WORKSPACE_TRUST_BUFFER_CHARS = 16_384;
 const AUTO_RESTART_WINDOW_MS = 5_000;
 const MAX_AUTO_RESTARTS_PER_WINDOW = 3;
+
+// Bounded tail of recent terminal output scanned for the Claude Code session-limit
+// banner. Kept small and anchored on the newest lines: the banner is the last thing
+// printed before a session-limited turn ends, so a tight tail both detects it
+// promptly and lets it fall out of the window (clearing the rate-limit state) as
+// soon as the agent resumes producing real output once the limit lifts.
+const RATE_LIMIT_SCAN_TAIL_MAX_LINES = 6;
+const RATE_LIMIT_SCAN_TAIL_MAX_CHARS = 800;
+
+// Pull the specific banner line out of the scanned tail so it can be surfaced as
+// the session's `health.lastError` (shown in the card tooltip).
+function extractSessionLimitLine(recentOutput: string): string {
+	for (const line of recentOutput.split("\n")) {
+		if (isSessionLimitMessage(line)) {
+			return line.trim();
+		}
+	}
+	return "Session limit reached — auto-continuing";
+}
+
+function isReturnableReviewReason(reason: RuntimeTaskSessionReviewReason): boolean {
+	return reason === "attention" || reason === "hook" || reason === "error";
+}
 // TUI apps (Codex, OpenCode) can query OSC 10/11 before the browser terminal is attached
 // and ready to answer. We intercept those startup probes during early PTY output, synthesize
 // foreground/background color replies, then disable the filter once a live terminal listener
@@ -74,6 +109,11 @@ interface SessionEntry {
 	suppressAutoRestartOnExit: boolean;
 	autoRestartTimestamps: number[];
 	pendingAutoRestart: Promise<void> | null;
+	// True when a Stop-hook "to review" was suppressed because the session was
+	// rate/session-limited (so it stays In Progress and auto-continues). The
+	// rate-limit scan re-parks the card to Review once the limit clears and the agent
+	// goes idle, recovering the deferred completion. See runRateLimitScanOnce.
+	rateLimitParkSuppressed: boolean;
 }
 
 export interface StartTaskSessionRequest {
@@ -235,9 +275,54 @@ function hasCodexStartupUiRendered(text: string): boolean {
 	return stripped.includes("openai codex (v");
 }
 
+export interface TerminalSessionManagerOptions {
+	// Clock injection for the rate-limit scan + recovery escalation (deterministic
+	// tests). Defaults to the module wall clock.
+	now?: () => number;
+	// When false, the periodic session-limit scan and the recovery monitor are not
+	// auto-started; tests drive them deterministically via runRateLimitScanOnce() /
+	// runRateLimitRecoveryOnce(). Defaults to true.
+	autoStartRateLimitRecovery?: boolean;
+	// Overrides for the recovery escalation cadence/budgets (tests shrink the grace
+	// window for determinism). Merged over the resolved KANBAN_RECOVERY_* config.
+	rateLimitRecoveryConfig?: Partial<SessionRecoveryConfig>;
+	// Override the session-limit scan interval. Defaults to the recovery interval.
+	rateLimitScanIntervalMs?: number;
+}
+
 export class TerminalSessionManager implements TerminalSessionService {
 	private readonly entries = new Map<string, SessionEntry>();
 	private readonly summaryListeners = new Set<(summary: RuntimeTaskSessionSummary) => void>();
+	// Auto-continue for rate/session-limited terminal (PTY) agents. Native Cline
+	// sessions get this from the SDK event adapter + the health/recovery monitors in
+	// ClineTaskSessionService; terminal agents (Claude Code, etc.) have no SDK error
+	// surface, so a bounded scan of recent PTY output detects the Claude Code session
+	// -limit banner and drives the SAME recovery escalation here.
+	private readonly rateLimitClock: () => number;
+	private readonly rateLimitRecoveryConfig: SessionRecoveryConfig;
+	private readonly rateLimitScanIntervalMs: number;
+	private readonly rateLimitRecoveryMonitor: SessionRecoveryMonitor;
+	private rateLimitScanTimer: ReturnType<typeof setInterval> | null = null;
+	private rateLimitScanInFlight = false;
+
+	constructor(options: TerminalSessionManagerOptions = {}) {
+		this.rateLimitClock = options.now ?? now;
+		this.rateLimitRecoveryConfig = { ...resolveSessionRecoveryConfig(), ...options.rateLimitRecoveryConfig };
+		this.rateLimitScanIntervalMs = options.rateLimitScanIntervalMs ?? this.rateLimitRecoveryConfig.intervalMs;
+		// Reuse the generic recovery escalation/monitor: for rate_limited status it is
+		// continue-only and never gives up (see decideSessionRecoveryAction), which is
+		// exactly the behaviour we want for a transient, time-based session cap.
+		this.rateLimitRecoveryMonitor = new SessionRecoveryMonitor({
+			listSummaries: () => this.listSummaries(),
+			applyAutoRecovery: (taskId, autoRecovery) => this.applyTerminalAutoRecovery(taskId, autoRecovery),
+			performAction: (taskId, action, reason) => this.performTerminalRecoveryAction(taskId, action, reason),
+			config: this.rateLimitRecoveryConfig,
+			now: this.rateLimitClock,
+		});
+		if (options.autoStartRateLimitRecovery ?? true) {
+			this.startRateLimitRecovery();
+		}
+	}
 
 	private trySendDeferredCodexStartupInput(taskId: string): boolean {
 		const entry = this.entries.get(taskId);
@@ -287,6 +372,7 @@ export class TerminalSessionManager implements TerminalSessionService {
 				suppressAutoRestartOnExit: false,
 				autoRestartTimestamps: [],
 				pendingAutoRestart: null,
+				rateLimitParkSuppressed: false,
 			});
 		}
 	}
@@ -892,6 +978,17 @@ export class TerminalSessionManager implements TerminalSessionService {
 		if (reason !== "hook") {
 			return cloneSummary(entry.summary);
 		}
+		// A rate/session-limited agent ends its turn each time it hits the cap, which
+		// fires the Stop hook → "to review". Parking it would strand the card in Review;
+		// instead keep it In Progress so the recovery loop auto-continues it. Remember
+		// that a park was suppressed so the scan can re-park once the limit clears and
+		// the agent goes idle (gap recovery in runRateLimitScanOnce).
+		if (entry.summary.health?.status === "rate_limited") {
+			entry.rateLimitParkSuppressed = true;
+			return cloneSummary(entry.summary);
+		}
+		// A normal park clears any deferred re-park from a prior rate-limit episode.
+		entry.rateLimitParkSuppressed = false;
 		const before = entry.summary;
 		const summary = this.applySessionEvent(entry, { type: "hook.to_review" });
 		if (summary !== before && entry.active) {
@@ -1036,6 +1133,187 @@ export class TerminalSessionManager implements TerminalSessionService {
 		return activeEntries.map((entry) => cloneSummary(entry.summary));
 	}
 
+	// ---- Rate/session-limit auto-continue for terminal (PTY) agents ----------------
+
+	startRateLimitRecovery(): void {
+		// The recovery monitor self-gates on KANBAN_AUTO_RECOVERY_ENABLED; gate the
+		// companion scan timer the same way so disabling recovery disables both.
+		this.rateLimitRecoveryMonitor.start();
+		if (this.rateLimitScanTimer || !this.rateLimitRecoveryConfig.enabled) {
+			return;
+		}
+		this.rateLimitScanTimer = setInterval(() => {
+			void this.runRateLimitScanOnce();
+		}, this.rateLimitScanIntervalMs);
+		// Never keep the process alive purely for the scan.
+		this.rateLimitScanTimer.unref?.();
+	}
+
+	stopRateLimitRecovery(): void {
+		this.rateLimitRecoveryMonitor.stop();
+		if (this.rateLimitScanTimer) {
+			clearInterval(this.rateLimitScanTimer);
+			this.rateLimitScanTimer = null;
+		}
+	}
+
+	// One sweep of the recovery escalation over terminal summaries. Exposed so tests
+	// can drive the continue deterministically without the interval.
+	runRateLimitRecoveryOnce(): void {
+		this.rateLimitRecoveryMonitor.runOnce();
+	}
+
+	// One pass of the bounded session-limit scan. For each live agent session it reads
+	// a small tail of recent PTY output (via the existing terminal state mirror — no
+	// new buffer) and maintains `health.status === "rate_limited"` so the recovery
+	// monitor auto-continues the session while the Claude Code session limit holds,
+	// instead of letting the card stall or park in Review. Exposed for tests.
+	async runRateLimitScanOnce(): Promise<void> {
+		if (this.rateLimitScanInFlight) {
+			return;
+		}
+		this.rateLimitScanInFlight = true;
+		try {
+			const nowMs = this.rateLimitClock();
+			for (const [taskId, entry] of this.entries) {
+				if (!entry.active || !entry.terminalStateMirror) {
+					continue;
+				}
+				// Candidates: still In Progress (no Stop hook fired) or freshly parked in
+				// Review by the Stop hook but returnable. A session whose process exited
+				// (reviewReason exit/interrupted) cannot be continued, so it is skipped.
+				const { state, reviewReason } = entry.summary;
+				const parkedReturnable = state === "awaiting_review" && isReturnableReviewReason(reviewReason);
+				if (state !== "running" && !parkedReturnable) {
+					continue;
+				}
+				let recentOutput: string;
+				try {
+					recentOutput = await entry.terminalStateMirror.getRecentOutput({
+						maxLines: RATE_LIMIT_SCAN_TAIL_MAX_LINES,
+						maxChars: RATE_LIMIT_SCAN_TAIL_MAX_CHARS,
+					});
+				} catch {
+					continue;
+				}
+				// The session may have been torn down while the async read was pending.
+				if (!entry.active) {
+					continue;
+				}
+				const limited = isSessionLimitMessage(recentOutput);
+				const currentlyRateLimited = entry.summary.health?.status === "rate_limited";
+				if (limited) {
+					// Pull a freshly-parked session back to In Progress (no-op if not
+					// returnable) so the recovery escalation can act, then mark it limited.
+					if (entry.summary.state === "awaiting_review") {
+						this.transitionToRunning(taskId);
+					}
+					if (!currentlyRateLimited) {
+						this.applyRateLimitHealth(entry, {
+							status: "rate_limited",
+							lastError: extractSessionLimitLine(recentOutput),
+							lastErrorAt: nowMs,
+							lastActivityAt: getSessionLastActivityAt(entry.summary),
+							checkedAt: nowMs,
+						});
+					}
+					continue;
+				}
+				// Banner gone. If it was marked limited, the cap has lifted (or the agent
+				// moved on): clear the marker so the recovery loop stops nudging it.
+				if (currentlyRateLimited) {
+					this.applyRateLimitHealth(entry, {
+						status: "healthy",
+						lastError: null,
+						lastErrorAt: null,
+						lastActivityAt: getSessionLastActivityAt(entry.summary),
+						checkedAt: nowMs,
+					});
+				}
+				// Gap recovery: if a Stop-hook park was suppressed during the episode and
+				// the agent has since gone idle with no banner, it finished its final turn
+				// inside the suppression window — hand it to Review like a normal completion.
+				if (
+					entry.rateLimitParkSuppressed &&
+					entry.summary.state === "running" &&
+					this.isRateLimitScanQuiescent(entry.summary, nowMs)
+				) {
+					entry.rateLimitParkSuppressed = false;
+					this.transitionToReview(taskId, "hook");
+				}
+			}
+		} finally {
+			this.rateLimitScanInFlight = false;
+		}
+	}
+
+	private isRateLimitScanQuiescent(summary: RuntimeTaskSessionSummary, nowMs: number): boolean {
+		const lastActivityAt = getSessionLastActivityAt(summary);
+		return lastActivityAt !== null && nowMs - lastActivityAt > DEFAULT_SESSION_STUCK_THRESHOLD_MS;
+	}
+
+	// Persist + broadcast a rate-limit health transition. Mirrors the Cline SDK path
+	// by also tagging `latestHookActivity.notificationType` so the board's existing
+	// rate-limit badge lights up for terminal agents too.
+	private applyRateLimitHealth(entry: SessionEntry, health: RuntimeTaskSessionHealth): void {
+		const notificationType = health.status === "rate_limited" ? "rate_limit" : null;
+		const previousActivity = entry.summary.latestHookActivity;
+		const nextActivity: RuntimeTaskHookActivity | null = previousActivity
+			? { ...previousActivity, notificationType }
+			: notificationType
+				? {
+						activityText: null,
+						toolName: null,
+						toolInputSummary: null,
+						finalMessage: null,
+						hookEventName: null,
+						notificationType,
+						source: "kanban",
+					}
+				: null;
+		const summary = updateSummary(entry, {
+			health,
+			latestHookActivity: nextActivity,
+		});
+		if (entry.active) {
+			for (const listener of entry.listeners.values()) {
+				listener.onState?.(cloneSummary(summary));
+			}
+		}
+		this.emitSummary(summary);
+	}
+
+	private applyTerminalAutoRecovery(taskId: string, autoRecovery: RuntimeTaskSessionAutoRecovery): void {
+		const entry = this.entries.get(taskId);
+		if (!entry) {
+			return;
+		}
+		const summary = updateSummary(entry, { autoRecovery });
+		if (entry.active) {
+			for (const listener of entry.listeners.values()) {
+				listener.onState?.(cloneSummary(summary));
+			}
+		}
+		this.emitSummary(summary);
+	}
+
+	private performTerminalRecoveryAction(
+		taskId: string,
+		action: Exclude<RecoveryActionKind, "none">,
+		_reason: string,
+	): Promise<void> {
+		// rate_limited is continue-only and never escalates (see
+		// session-recovery-escalation), and the scan only ever drives terminal health to
+		// rate_limited, so in practice only "continue" reaches here. There is no safe
+		// generic respawn for an arbitrary CLI agent, so any other action is a no-op.
+		if (action === "continue") {
+			// Inject the neutral nudge the same way a follow-up message reaches a terminal
+			// agent (sendTaskSessionInput → writeInput + newline). No-op if the PTY is gone.
+			this.writeInput(taskId, Buffer.from(`${RECOVERY_CONTINUE_PROMPT}\n`, "utf8"));
+		}
+		return Promise.resolve();
+	}
+
 	private applySessionEvent(entry: SessionEntry, event: SessionTransitionEvent): RuntimeTaskSessionSummary {
 		const transition = reduceSessionTransition(entry.summary, event);
 		if (!transition.changed) {
@@ -1067,6 +1345,7 @@ export class TerminalSessionManager implements TerminalSessionService {
 			suppressAutoRestartOnExit: false,
 			autoRestartTimestamps: [],
 			pendingAutoRestart: null,
+			rateLimitParkSuppressed: false,
 		};
 		this.entries.set(taskId, created);
 		return created;

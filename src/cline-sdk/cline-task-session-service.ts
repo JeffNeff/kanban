@@ -11,6 +11,7 @@ import type {
 } from "../core/api-contract";
 import { type HomeAgentScope, resolveHomeAgentScopeEnv } from "../core/home-agent-scope";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
+import { RECOVERY_CONTINUE_PROMPT } from "../core/session-recovery-escalation";
 import { resolveHomeAgentAppendSystemPrompt } from "../prompts/append-system-prompt";
 import { captureTaskTurnCheckpoint, deleteTaskTurnCheckpointRef } from "../workspace/turn-checkpoints";
 import { AsyncSemaphore, type AsyncSemaphoreReleaser } from "./async-semaphore";
@@ -186,12 +187,6 @@ function formatStartWarnings(warnings: readonly string[] | undefined): string | 
 	}
 	return `${normalized[0]} (+${normalized.length - 1} more MCP warning${normalized.length === 2 ? "" : "s"})`;
 }
-
-// Message injected when automatically resuming a session that hit a transient
-// API error or stall. Kept neutral so it does not mislead a session that is
-// actually still live (the nudge is queued for the next turn in that case).
-const RECOVERY_CONTINUE_PROMPT =
-	"Continue with the task. If you just hit a transient API error or stalled, recover and keep making progress.";
 
 // Message seeded into a fresh replacement agent after the broken session is torn
 // down. The prior conversation is supplied as initialMessages, so this only needs

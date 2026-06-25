@@ -26,6 +26,14 @@ import type {
 	RuntimeTaskSessionSummary,
 } from "./api-contract";
 
+// Message injected when automatically resuming a session that hit a transient API
+// error, stall, or rate/session limit. Kept neutral so it does not mislead a session
+// that is actually still live (the nudge is queued for the next turn in that case).
+// Shared by the Cline SDK recovery path and the terminal/PTY recovery path so the
+// auto-continue wording stays consistent across agent runtimes.
+export const RECOVERY_CONTINUE_PROMPT =
+	"Continue with the task. If you just hit a transient API error or stalled, recover and keep making progress.";
+
 export const DEFAULT_RECOVERY_MAX_CONTINUE_ATTEMPTS = 2;
 export const DEFAULT_RECOVERY_MAX_REPLACE_ATTEMPTS = 1;
 // Hold this long after first detecting an unhealthy session before taking any

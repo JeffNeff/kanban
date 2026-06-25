@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeTaskSessionSummary } from "../../../src/core/api-contract";
+import { RECOVERY_CONTINUE_PROMPT } from "../../../src/core/session-recovery-escalation";
 import { buildShellCommandLine } from "../../../src/core/shell";
 import { TerminalSessionManager } from "../../../src/terminal/session-manager";
 
@@ -311,5 +312,130 @@ describe("TerminalSessionManager", () => {
 			rows: 40,
 		});
 		expect(getSnapshotSpy).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("TerminalSessionManager rate/session-limit auto-continue", () => {
+	const SESSION_LIMIT_BANNER = "You've hit your session limit · resets 3pm";
+
+	interface FakeEntryOptions {
+		state?: RuntimeTaskSessionSummary["state"];
+		reviewReason?: RuntimeTaskSessionSummary["reviewReason"];
+		recentOutput?: string;
+		health?: RuntimeTaskSessionSummary["health"];
+		rateLimitParkSuppressed?: boolean;
+		lastOutputAt?: number | null;
+	}
+
+	function registerEntry(manager: TerminalSessionManager, taskId: string, options: FakeEntryOptions = {}) {
+		const writeSpy = vi.fn();
+		const entry = {
+			summary: createSummary({
+				taskId,
+				state: options.state ?? "running",
+				reviewReason: options.reviewReason ?? null,
+				health: options.health ?? null,
+				lastOutputAt: options.lastOutputAt ?? Date.now(),
+			}),
+			active: { session: { write: writeSpy } },
+			terminalStateMirror: {
+				getRecentOutput: vi.fn(async () => options.recentOutput ?? ""),
+			},
+			listenerIdCounter: 1,
+			listeners: new Map(),
+			rateLimitParkSuppressed: options.rateLimitParkSuppressed ?? false,
+		};
+		(manager as unknown as { entries: Map<string, typeof entry> }).entries.set(taskId, entry);
+		return { entry, writeSpy };
+	}
+
+	it("marks a session-limited terminal agent rate_limited and keeps it In Progress", async () => {
+		const manager = new TerminalSessionManager({ autoStartRateLimitRecovery: false });
+		const { entry } = registerEntry(manager, "task-1", {
+			state: "running",
+			recentOutput: `Working on the task…\n${SESSION_LIMIT_BANNER}`,
+		});
+
+		await manager.runRateLimitScanOnce();
+
+		expect(entry.summary.state).toBe("running");
+		expect(entry.summary.health?.status).toBe("rate_limited");
+		expect(entry.summary.health?.lastError).toContain("session limit");
+		expect(entry.summary.latestHookActivity?.notificationType).toBe("rate_limit");
+	});
+
+	it("pulls a freshly-parked session back to In Progress when the limit banner appears", async () => {
+		const manager = new TerminalSessionManager({ autoStartRateLimitRecovery: false });
+		const { entry } = registerEntry(manager, "task-1", {
+			state: "awaiting_review",
+			reviewReason: "hook",
+			recentOutput: SESSION_LIMIT_BANNER,
+		});
+
+		await manager.runRateLimitScanOnce();
+
+		expect(entry.summary.state).toBe("running");
+		expect(entry.summary.health?.status).toBe("rate_limited");
+	});
+
+	it("auto-continues a rate-limited terminal session through the recovery monitor", async () => {
+		const manager = new TerminalSessionManager({
+			autoStartRateLimitRecovery: false,
+			// Skip the grace window so a single recovery sweep performs the continue.
+			rateLimitRecoveryConfig: { enabled: true, initialGraceMs: 0 },
+		});
+		const { entry, writeSpy } = registerEntry(manager, "task-1", {
+			state: "running",
+			recentOutput: SESSION_LIMIT_BANNER,
+		});
+
+		await manager.runRateLimitScanOnce();
+		expect(entry.summary.health?.status).toBe("rate_limited");
+
+		manager.runRateLimitRecoveryOnce();
+
+		expect(writeSpy).toHaveBeenCalledTimes(1);
+		const written = (writeSpy.mock.calls[0]?.[0] as Buffer).toString("utf8");
+		expect(written).toContain(RECOVERY_CONTINUE_PROMPT);
+		expect(entry.summary.autoRecovery?.lastAction).toBe("continue");
+	});
+
+	it("suppresses the Stop-hook review transition while rate-limited", () => {
+		const manager = new TerminalSessionManager({ autoStartRateLimitRecovery: false });
+		const { entry } = registerEntry(manager, "task-1", {
+			state: "running",
+			health: {
+				status: "rate_limited",
+				lastError: "Session limit reached",
+				lastErrorAt: null,
+				lastActivityAt: null,
+				checkedAt: 0,
+			},
+		});
+
+		manager.transitionToReview("task-1", "hook");
+
+		expect(entry.summary.state).toBe("running");
+		expect(entry.rateLimitParkSuppressed).toBe(true);
+	});
+
+	it("clears rate-limited once the banner leaves the recent output", async () => {
+		const manager = new TerminalSessionManager({ autoStartRateLimitRecovery: false });
+		const { entry } = registerEntry(manager, "task-1", {
+			state: "running",
+			health: {
+				status: "rate_limited",
+				lastError: "Session limit reached",
+				lastErrorAt: null,
+				lastActivityAt: null,
+				checkedAt: 0,
+			},
+			recentOutput: "Back to making real progress on the task.",
+		});
+
+		await manager.runRateLimitScanOnce();
+
+		expect(entry.summary.health?.status).toBe("healthy");
+		expect(entry.summary.latestHookActivity?.notificationType ?? null).toBeNull();
 	});
 });

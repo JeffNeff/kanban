@@ -52,6 +52,15 @@ export function isCreditLimitError(errorMessage: string | null): boolean {
  * surfaces a plain Error with no structured status/code. If the SDK adds a
  * structured rate-limit code, prefer checking it and keep this as a fallback.
  */
+// Distinctive Claude Code "session limit" banner, shown when the rolling session
+// cap is reached (e.g. "You've hit your session limit · resets 3pm"). A session
+// limit is transient and time-based — it resets later — so it belongs with the
+// transient rate_limited handling (keep In Progress, auto-continue indefinitely),
+// NOT credit_limit (which is treated as terminal). The dynamic reset time and the
+// "·" interpunct are deliberately omitted: detection is a lowercased substring
+// match, so the shortest stable phrase is the most robust.
+const SESSION_LIMIT_PATTERNS = ["hit your session limit"] as const;
+
 const RATE_LIMIT_PATTERNS = [
 	"rate limit",
 	"rate_limit",
@@ -61,6 +70,7 @@ const RATE_LIMIT_PATTERNS = [
 	"overloaded",
 	"429",
 	"529",
+	...SESSION_LIMIT_PATTERNS,
 ] as const;
 
 export function isRateLimitError(errorMessage: string | null): boolean {
@@ -69,6 +79,29 @@ export function isRateLimitError(errorMessage: string | null): boolean {
 	}
 	const normalized = errorMessage.toLowerCase();
 	return RATE_LIMIT_PATTERNS.some((pattern) => normalized.includes(pattern));
+}
+
+/**
+ * Narrow predicate for scanning RAW terminal/PTY output for the Claude Code
+ * session-limit banner.
+ *
+ * Unlike isRateLimitError — which runs over the SDK's structured error text — this
+ * matches ONLY the distinctive session-limit phrase. The broad rate-limit patterns
+ * ("429", "rate limit", "overloaded", …) routinely appear in an agent's own output
+ * (code, logs, prose), so running them over arbitrary terminal output would
+ * false-positively flag a healthy or already-finished agent and pull it back out of
+ * Review. Ordinary provider rate limits (HTTP 429 / overload) are retried internally
+ * by the Claude CLI and never end the turn, so the terminal path only needs to catch
+ * the session limit, which the CLI cannot retry (it ends the turn and would
+ * otherwise stall the card). The session-limit phrase is also part of
+ * RATE_LIMIT_PATTERNS above, so the two predicates share a single source of truth.
+ */
+export function isSessionLimitMessage(text: string | null): boolean {
+	if (!text) {
+		return false;
+	}
+	const normalized = text.toLowerCase();
+	return SESSION_LIMIT_PATTERNS.some((pattern) => normalized.includes(pattern));
 }
 
 const WINDOWS_INVALID_SESSION_ID_CHARS = /[<>:"/\\|?*]/g;
