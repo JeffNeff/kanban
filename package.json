@@ -73,6 +73,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.3.5",
     "@sentry/cli": "^3.3.3",
+    "@types/http-proxy": "^1.17.17",
     "@types/node": "^22.10.5",
     "@types/proper-lockfile": "^4.1.4",
     "@types/ws": "^8.18.1",
@@ -102,6 +103,7 @@
     "@xterm/headless": "^6.0.0",
     "commander": "^14.0.3",
     "google-auth-library": "^10.6.2",
+    "http-proxy": "^1.18.1",
     "node-pty": "^1.2.0-beta.11",
     "open": "^11.0.0",
     "ora": "^9.3.0",

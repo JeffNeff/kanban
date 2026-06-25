@@ -7,6 +7,7 @@ import {
 	Check,
 	ChevronDown,
 	CircleArrowDown,
+	Code2,
 	Command,
 	GitBranch,
 	Menu,
@@ -302,6 +303,8 @@ export function TopBar({
 	isJarvisEnabled,
 	onToggleGitHistory,
 	isGitHistoryOpen,
+	onToggleEditor,
+	isEditorOpen,
 	onOpenSettings,
 	showDebugButton,
 	onOpenDebugDialog,
@@ -339,6 +342,8 @@ export function TopBar({
 	isJarvisEnabled?: boolean;
 	onToggleGitHistory?: () => void;
 	isGitHistoryOpen?: boolean;
+	onToggleEditor?: () => void;
+	isEditorOpen?: boolean;
 	onOpenSettings?: (section?: SettingsSection) => void;
 	showDebugButton?: boolean;
 	onOpenDebugDialog?: () => void;
@@ -638,6 +643,19 @@ export function TopBar({
 									/>
 								</Tooltip>
 							) : null}
+							{onToggleEditor ? (
+								<Tooltip side="bottom" content="Toggle editor (VS Code)">
+									<Button
+										variant={isEditorOpen ? "primary" : "ghost"}
+										size="sm"
+										icon={<Code2 size={16} />}
+										onClick={onToggleEditor}
+										aria-label={isEditorOpen ? "Close editor" : "Open editor"}
+										aria-pressed={isEditorOpen}
+										className="ml-0.5"
+									/>
+								</Tooltip>
+							) : null}
 							{onToggleJarvis ? (
 								<Tooltip
 									side="bottom"
@@ -695,6 +713,17 @@ export function TopBar({
 									onClick={onToggleTerminal}
 									disabled={Boolean(isTerminalLoading)}
 									aria-label={isTerminalOpen ? "Close terminal" : "Open terminal"}
+									className={MOBILE_TOUCH_TARGET}
+								/>
+							) : null}
+							{onToggleEditor ? (
+								<Button
+									variant={isEditorOpen ? "primary" : "ghost"}
+									size="sm"
+									icon={<Code2 size={16} />}
+									onClick={onToggleEditor}
+									aria-label={isEditorOpen ? "Close editor" : "Open editor"}
+									aria-pressed={isEditorOpen}
 									className={MOBILE_TOUCH_TARGET}
 								/>
 							) : null}

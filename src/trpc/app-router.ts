@@ -223,6 +223,45 @@ export interface RuntimeTrpcWorkspaceScope {
 	workspacePath: string;
 }
 
+export const codeServerStatusResponseSchema = z.object({
+	status: z.enum(["disabled", "stopped", "downloading", "starting", "ready", "error"]),
+	iframePath: z.string().nullable(),
+	error: z.string().nullable(),
+	downloadProgress: z
+		.object({
+			receivedBytes: z.number(),
+			totalBytes: z.number().nullable(),
+		})
+		.nullable(),
+	version: z.string().nullable(),
+});
+export const codeServerOpenFileRequestSchema = z.object({
+	path: z.string(),
+	line: z.number().int().positive().optional(),
+	column: z.number().int().positive().optional(),
+});
+export const codeServerOpenFileResponseSchema = z.object({
+	ok: z.boolean(),
+	error: z.string().optional(),
+});
+export const codeServerSettingsSchema = z.object({
+	enabled: z.boolean(),
+	binaryPath: z.string(),
+	version: z.string(),
+});
+export const codeServerSettingsUpdateSchema = z.object({
+	enabled: z.boolean().optional(),
+	binaryPath: z.string().optional(),
+	version: z.string().optional(),
+});
+export const codeServerStopResponseSchema = z.object({ ok: z.boolean() });
+
+export type RuntimeCodeServerStatus = z.infer<typeof codeServerStatusResponseSchema>;
+export type RuntimeCodeServerOpenFileInput = z.infer<typeof codeServerOpenFileRequestSchema>;
+export type RuntimeCodeServerOpenFileResult = z.infer<typeof codeServerOpenFileResponseSchema>;
+export type RuntimeCodeServerSettings = z.infer<typeof codeServerSettingsSchema>;
+export type RuntimeCodeServerSettingsUpdate = z.infer<typeof codeServerSettingsUpdateSchema>;
+
 export interface RuntimeTrpcContext {
 	requestedWorkspaceId: string | null;
 	workspaceScope: RuntimeTrpcWorkspaceScope | null;
@@ -343,6 +382,14 @@ export interface RuntimeTrpcContext {
 		openFile: (input: RuntimeOpenFileRequest) => Promise<RuntimeOpenFileResponse>;
 		getUpdateStatus: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeUpdateStatusResponse>;
 		runUpdateNow: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeRunUpdateResponse>;
+	};
+	codeServerApi: {
+		getStatus: () => RuntimeCodeServerStatus;
+		ensure: () => Promise<RuntimeCodeServerStatus>;
+		openFile: (input: RuntimeCodeServerOpenFileInput) => Promise<RuntimeCodeServerOpenFileResult>;
+		stop: () => Promise<void>;
+		getSettings: () => Promise<RuntimeCodeServerSettings>;
+		saveSettings: (updates: RuntimeCodeServerSettingsUpdate) => Promise<RuntimeCodeServerSettings>;
 	};
 	workspaceApi: {
 		loadGitSummary: (
@@ -848,6 +895,33 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeHookIngestResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.hooksApi.ingest(input);
+			}),
+	}),
+	codeServer: t.router({
+		getStatus: t.procedure.output(codeServerStatusResponseSchema).query(({ ctx }) => {
+			return ctx.codeServerApi.getStatus();
+		}),
+		ensure: t.procedure.output(codeServerStatusResponseSchema).mutation(async ({ ctx }) => {
+			return await ctx.codeServerApi.ensure();
+		}),
+		openFile: t.procedure
+			.input(codeServerOpenFileRequestSchema)
+			.output(codeServerOpenFileResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.codeServerApi.openFile(input);
+			}),
+		stop: t.procedure.output(codeServerStopResponseSchema).mutation(async ({ ctx }) => {
+			await ctx.codeServerApi.stop();
+			return { ok: true };
+		}),
+		getSettings: t.procedure.output(codeServerSettingsSchema).query(async ({ ctx }) => {
+			return await ctx.codeServerApi.getSettings();
+		}),
+		saveSettings: t.procedure
+			.input(codeServerSettingsUpdateSchema)
+			.output(codeServerSettingsSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.codeServerApi.saveSettings(input);
 			}),
 	}),
 });

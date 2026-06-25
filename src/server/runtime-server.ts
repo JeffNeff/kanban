@@ -10,6 +10,13 @@ import {
 	createInMemoryClineTaskSessionService,
 } from "../cline-sdk/cline-task-session-service";
 import { createClineWatcherRegistry } from "../cline-sdk/cline-watcher-registry";
+import { loadCodeServerConfig, saveCodeServerConfig } from "../code-server/code-server-config";
+import { createCodeServerManager } from "../code-server/code-server-manager";
+import {
+	CODE_SERVER_PROXY_PREFIX,
+	type CodeServerProxyBridge,
+	createCodeServerProxyBridge,
+} from "../code-server/code-server-proxy";
 import type {
 	RuntimeCommandRunResponse,
 	RuntimeRunUpdateResponse,
@@ -264,6 +271,22 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				broadcastRuntimeWorkspaceStateUpdated: deps.runtimeStateHub.broadcastRuntimeWorkspaceStateUpdated,
 				broadcastTaskReadyForReview: deps.runtimeStateHub.broadcastTaskReadyForReview,
 			}),
+			codeServerApi: {
+				getStatus: () => codeServerManager.getStatus(),
+				ensure: () => codeServerManager.ensureRunning(),
+				openFile: (input) => codeServerManager.openFile(input),
+				stop: () => codeServerManager.stop(),
+				getSettings: () => loadCodeServerConfig(),
+				saveSettings: async (updates) => {
+					const next = await saveCodeServerConfig(updates);
+					// Stop a running instance immediately when the editor is disabled so it
+					// doesn't linger until the next server restart.
+					if (!next.enabled) {
+						await codeServerManager.stop();
+					}
+					return next;
+				},
+			},
 		};
 	};
 
@@ -274,6 +297,18 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	});
 
 	const isRemoteMode = isKanbanRemoteHost();
+
+	// Embedded code-server: one instance per Kanban server, opening a multi-root
+	// workspace of every open project. Created here (before the requestHandler so it
+	// can reference the proxy bridge), wired to the HTTP server further below.
+	const codeServerManager = createCodeServerManager({
+		getProjectRoots: async () => {
+			const payload = await deps.workspaceRegistry.buildProjectsPayload(null);
+			return payload.projects.map((project) => project.path);
+		},
+		warn: deps.warn,
+	});
+	let codeServerProxyBridge: CodeServerProxyBridge | null = null;
 
 	const readRequestBody = (req: IncomingMessage, maxBytes = 4096): Promise<string> =>
 		new Promise((resolve, reject) => {
@@ -420,6 +455,29 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				await trpcHttpHandler(req, res);
 				return;
 			}
+			if (pathname.startsWith(CODE_SERVER_PROXY_PREFIX)) {
+				// Reverse-proxy to the embedded code-server. Gate on the same passcode
+				// session as the rest of the app so the loopback --auth none instance is
+				// never reachable unauthenticated in remote mode.
+				if (passcodeActive) {
+					const token = extractSessionTokenFromCookie(req.headers.cookie);
+					if (!(token !== null && validateSession(token))) {
+						res.writeHead(401, {
+							"Content-Type": "application/json; charset=utf-8",
+							"Cache-Control": "no-store",
+						});
+						res.end('{"error":"Authentication required."}');
+						return;
+					}
+				}
+				if (codeServerProxyBridge) {
+					codeServerProxyBridge.handleHttpRequest(req, res);
+				} else {
+					res.writeHead(503, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+					res.end('{"error":"code-server is not available"}');
+				}
+				return;
+			}
 			if (pathname.startsWith("/api/")) {
 				res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
 				res.end('{"error":"Not found"}');
@@ -508,6 +566,20 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				: undefined,
 		warn: deps.warn,
 	});
+	// Embedded code-server reverse proxy (HTTP via requestHandler above, WS here).
+	// Registered before the catch-all destroyer below so its upgrades are handled.
+	codeServerProxyBridge = createCodeServerProxyBridge({
+		server,
+		manager: codeServerManager,
+		validateUpgradeSession:
+			isRemoteMode && isPasscodeEnabled()
+				? (cookieHeader) => {
+						const token = extractSessionTokenFromCookie(cookieHeader);
+						return token !== null && validateSession(token);
+					}
+				: undefined,
+		warn: deps.warn,
+	});
 	server.on("upgrade", (request, socket) => {
 		const handled = (request as IncomingMessage & { __kanbanUpgradeHandled?: boolean }).__kanbanUpgradeHandled;
 		if (handled) {
@@ -546,6 +618,10 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 			await deps.runtimeStateHub.close();
 			await terminalWebSocketBridge.close();
 			await jarvisLiveProxyBridge.close();
+			await codeServerManager.stop();
+			if (codeServerProxyBridge) {
+				await codeServerProxyBridge.close();
+			}
 			await new Promise<void>((resolveClose, rejectClose) => {
 				server.close((error) => {
 					if (error) {

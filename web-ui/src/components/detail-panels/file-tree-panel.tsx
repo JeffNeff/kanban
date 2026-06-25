@@ -1,5 +1,6 @@
-import { FileText, Folder, FolderOpen } from "lucide-react";
+import { Code2, FileText, Folder, FolderOpen } from "lucide-react";
 import { useMemo } from "react";
+import { useOpenInEditor } from "@/hooks/use-open-in-editor";
 import type { RuntimeWorkspaceFileChange } from "@/runtime/types";
 import { buildFileTree, type FileTreeNode } from "@/utils/file-tree";
 
@@ -13,12 +14,14 @@ function FileTreeRow({
 	depth,
 	selectedPath,
 	onSelectPath,
+	onOpenInEditor,
 	diffStatsByPath,
 }: {
 	node: FileTreeNode;
 	depth: number;
 	selectedPath: string | null;
 	onSelectPath: (path: string) => void;
+	onOpenInEditor: (path: string) => void;
 	diffStatsByPath: Record<string, FileDiffStats>;
 }): React.ReactElement {
 	const isDirectory = node.type === "directory";
@@ -30,25 +33,41 @@ function FileTreeRow({
 
 	return (
 		<div>
-			<button
-				type="button"
-				className={rowClassName}
-				style={{ paddingLeft: depth * 12 + 8 }}
-				onClick={() => {
-					if (!isDirectory) {
-						onSelectPath(node.path);
-					}
-				}}
-			>
-				{isDirectory ? <Folder size={14} /> : <FileText size={14} />}
-				<span className="truncate">{node.name}</span>
-				{fileStats ? (
-					<span className="font-mono" style={{ marginLeft: "auto", fontSize: 10, display: "flex", gap: 4 }}>
-						{fileStats.added > 0 ? <span className={addedStatClassName}>+{fileStats.added}</span> : null}
-						{fileStats.removed > 0 ? <span className={removedStatClassName}>-{fileStats.removed}</span> : null}
-					</span>
+			<div className="group/file relative flex items-center">
+				<button
+					type="button"
+					className={rowClassName}
+					style={{ paddingLeft: depth * 12 + 8 }}
+					onClick={() => {
+						if (!isDirectory) {
+							onSelectPath(node.path);
+						}
+					}}
+				>
+					{isDirectory ? <Folder size={14} /> : <FileText size={14} />}
+					<span className="truncate">{node.name}</span>
+					{fileStats ? (
+						<span className="font-mono" style={{ marginLeft: "auto", fontSize: 10, display: "flex", gap: 4 }}>
+							{fileStats.added > 0 ? <span className={addedStatClassName}>+{fileStats.added}</span> : null}
+							{fileStats.removed > 0 ? <span className={removedStatClassName}>-{fileStats.removed}</span> : null}
+						</span>
+					) : null}
+				</button>
+				{!isDirectory ? (
+					<button
+						type="button"
+						aria-label="Open in VS Code"
+						title="Open in VS Code"
+						className="absolute right-1 flex h-5 w-5 items-center justify-center rounded text-text-tertiary opacity-0 transition-opacity hover:bg-surface-3 hover:text-text-primary group-hover/file:opacity-100"
+						onClick={(event) => {
+							event.stopPropagation();
+							onOpenInEditor(node.path);
+						}}
+					>
+						<Code2 size={13} />
+					</button>
 				) : null}
-			</button>
+			</div>
 			{node.children.length > 0 ? (
 				<div>
 					{node.children.map((child) => (
@@ -58,6 +77,7 @@ function FileTreeRow({
 							depth={depth + 1}
 							selectedPath={selectedPath}
 							onSelectPath={onSelectPath}
+							onOpenInEditor={onOpenInEditor}
 							diffStatsByPath={diffStatsByPath}
 						/>
 					))}
@@ -78,6 +98,7 @@ export function FileTreePanel({
 	onSelectPath: (path: string) => void;
 	panelFlex?: string;
 }): React.ReactElement {
+	const openInEditor = useOpenInEditor();
 	const referencedPaths = useMemo(() => {
 		return workspaceFiles?.map((file) => file.path) ?? [];
 	}, [workspaceFiles]);
@@ -120,6 +141,7 @@ export function FileTreePanel({
 								depth={0}
 								selectedPath={selectedPath}
 								onSelectPath={onSelectPath}
+								onOpenInEditor={(path) => void openInEditor({ path })}
 								diffStatsByPath={diffStatsByPath}
 							/>
 						))}

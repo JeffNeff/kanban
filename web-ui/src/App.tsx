@@ -10,6 +10,7 @@ import { AddProjectDialog } from "@/components/add-project-dialog";
 import { notifyError, showAppToast } from "@/components/app-toaster";
 import { CardDetailView } from "@/components/card-detail-view";
 import { ClearTrashDialog } from "@/components/clear-trash-dialog";
+import { CodeServerView } from "@/components/code-server-view";
 import { DebugDialog } from "@/components/debug-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
 import { GitHistoryView } from "@/components/git-history-view";
@@ -70,6 +71,7 @@ import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
 import { createBoardThread, renameBoardThread, saveWorkspaceState } from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
 import { LocalStorageKey } from "@/storage/local-storage-store";
+import { subscribeEditorTab } from "@/stores/editor-tab-store";
 import { reconcileReviewEscalations, useReviewEscalationByTaskId } from "@/stores/review-escalation-store";
 import {
 	getTaskWorkspaceInfo,
@@ -115,6 +117,7 @@ export default function App(): ReactElement {
 	const [threadPendingRename, setThreadPendingRename] = useState<string | null>(null);
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
+	const [isEditorOpen, setIsEditorOpen] = useState(false);
 	const [isJarvisEnabled, setIsJarvisEnabled] = useBooleanLocalStorageValue(LocalStorageKey.JarvisEnabled, false);
 	const [pendingTaskStartAfterEditId, setPendingTaskStartAfterEditId] = useState<string | null>(null);
 	const taskEditorResetRef = useRef<() => void>(() => {});
@@ -122,6 +125,7 @@ export default function App(): ReactElement {
 	const handleProjectSwitchStart = useCallback(() => {
 		setCanPersistWorkspaceState(false);
 		setIsGitHistoryOpen(false);
+		setIsEditorOpen(false);
 		setPendingTaskStartAfterEditId(null);
 		taskEditorResetRef.current();
 	}, []);
@@ -654,11 +658,30 @@ export default function App(): ReactElement {
 		if (hasNoProjects) {
 			return;
 		}
+		setIsEditorOpen(false);
 		setIsGitHistoryOpen((current) => !current);
 	}, [hasNoProjects]);
 	const handleCloseGitHistory = useCallback(() => {
 		setIsGitHistoryOpen(false);
 	}, []);
+	const handleToggleEditor = useCallback(() => {
+		if (hasNoProjects) {
+			return;
+		}
+		setIsGitHistoryOpen(false);
+		setIsEditorOpen((current) => !current);
+	}, [hasNoProjects]);
+	// Deeply-nested surfaces (changed-files tree, diff panel, chat links) ask for
+	// the Editor tab via the editor-tab store; surface it here.
+	useEffect(() => {
+		return subscribeEditorTab(() => {
+			if (hasNoProjects) {
+				return;
+			}
+			setIsGitHistoryOpen(false);
+			setIsEditorOpen(true);
+		});
+	}, [hasNoProjects]);
 
 	const {
 		handleProgrammaticCardMoveReady,
@@ -1035,6 +1058,8 @@ export default function App(): ReactElement {
 						isOpeningWorkspace={isOpeningWorkspace}
 						onToggleGitHistory={hasNoProjects ? undefined : handleToggleGitHistory}
 						isGitHistoryOpen={isGitHistoryOpen}
+						onToggleEditor={hasNoProjects ? undefined : handleToggleEditor}
+						isEditorOpen={isEditorOpen}
 						hideProjectDependentActions={shouldHideProjectDependentTopBarActions}
 					/>
 					<div className="relative flex flex-1 min-h-0 min-w-0 overflow-hidden">
@@ -1068,7 +1093,9 @@ export default function App(): ReactElement {
 							) : (
 								<div className="flex flex-1 flex-col min-h-0 min-w-0">
 									<div className="flex flex-1 min-h-0 min-w-0">
-										{isGitHistoryOpen ? (
+										{isEditorOpen ? (
+											<CodeServerView onOpenSettings={() => handleOpenSettings("editor")} />
+										) : isGitHistoryOpen ? (
 											<GitHistoryView
 												workspaceId={currentProjectId}
 												gitHistory={gitHistory}

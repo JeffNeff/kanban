@@ -14,6 +14,7 @@ import {
 	ChevronDown,
 	Circle,
 	CircleDot,
+	Code2,
 	ExternalLink,
 	FolderOpen,
 	GitCommit,
@@ -27,6 +28,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccountOrganizationSection } from "@/components/shared/account-organization-section";
 import { ClineSetupSection } from "@/components/shared/cline-setup-section";
+import { CodeServerSettingsSection } from "@/components/shared/code-server-settings-section";
 import { JarvisSettingsSection } from "@/components/shared/jarvis-settings-section";
 import {
 	getRuntimeShortcutIconComponent,
@@ -93,11 +95,19 @@ const GIT_PROMPT_VARIANT_OPTIONS: Array<{ value: TaskGitAction; label: string }>
 	{ value: "pr", label: "Make PR" },
 ];
 
-export type RuntimeSettingsSection = "shortcuts" | "voice";
+export type RuntimeSettingsSection = "shortcuts" | "voice" | "editor";
 
 const SETTINGS_AGENT_ORDER: readonly RuntimeAgentId[] = ["cline", "claude", "codex", "droid", "kiro"];
 
-type SettingsNavId = "general" | "cline" | "git-prompts" | "notifications" | "voice" | "appearance" | "project";
+type SettingsNavId =
+	| "general"
+	| "cline"
+	| "git-prompts"
+	| "notifications"
+	| "voice"
+	| "editor"
+	| "appearance"
+	| "project";
 
 const SETTINGS_NAV_ITEMS: ReadonlyArray<{
 	id: SettingsNavId;
@@ -110,6 +120,7 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
 	{ id: "git-prompts", label: "Git Prompts", icon: <GitCommit size={16} /> },
 	{ id: "notifications", label: "Notifications", icon: <Bell size={16} /> },
 	{ id: "voice", label: "Voice / Jarvis", icon: <Mic size={16} /> },
+	{ id: "editor", label: "Editor", icon: <Code2 size={16} /> },
 	{ id: "appearance", label: "Appearance", icon: <Palette size={16} /> },
 	{ id: "project", label: "Project", icon: <FolderOpen size={16} /> },
 ];
@@ -1020,6 +1031,18 @@ export function RuntimeSettingsDialog({
 					</div>
 					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 						<JarvisSettingsSection controller={jarvisSettings} controlsDisabled={controlsDisabled} />
+					</div>
+
+					{/* ---- Editor ---- */}
+					<div data-settings-section="editor" />
+					<div className="sticky top-0 -mx-5 px-5 pt-4 pb-2 bg-surface-1 z-10">
+						<h2 className="flex items-center gap-2 text-base font-semibold text-text-primary m-0">
+							<Code2 size={16} className="text-text-secondary" />
+							Editor
+						</h2>
+					</div>
+					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+						<CodeServerSettingsSection controlsDisabled={controlsDisabled} />
 					</div>
 
 					{/* ---- Appearance ---- */}

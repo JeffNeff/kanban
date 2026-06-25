@@ -28,6 +28,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { cn } from "@/components/ui/cn";
+import { openInEditorImperative } from "@/hooks/use-open-in-editor";
+import { type FilePathMatch, parseFilePathSegments, parseFilePathToken } from "@/utils/detect-file-paths";
 
 const PRISM_LANGUAGE_ALIASES: Record<string, string> = {
 	bash: "bash",
@@ -77,6 +79,46 @@ function toCodeString(children: ReactNode): string {
 	return value.endsWith("\n") ? value.slice(0, -1) : value;
 }
 
+// Renders a detected file path as a button that opens it in the embedded editor.
+function FilePathLink({ match, children }: { match: FilePathMatch; children: ReactNode }): ReactElement {
+	return (
+		<button
+			type="button"
+			className="cursor-pointer text-accent-2 underline decoration-dotted underline-offset-2 hover:decoration-solid"
+			title={`Open ${match.path} in VS Code`}
+			onClick={() => void openInEditorImperative({ path: match.path, line: match.line, column: match.column })}
+		>
+			{children}
+		</button>
+	);
+}
+
+// Turns plain-text string nodes into a mix of text + clickable file-path links.
+// Non-string children (already-rendered inline elements like <code>) pass through
+// untouched, so inline code is handled by the dedicated `code` renderer below.
+function linkifyChildren(children: ReactNode): ReactNode {
+	return React.Children.map(children, (child) => {
+		if (typeof child !== "string") {
+			return child;
+		}
+		const segments = parseFilePathSegments(child);
+		const onlySegment = segments[0];
+		if (segments.length === 1 && onlySegment && onlySegment.kind === "text") {
+			return child;
+		}
+		return segments.map((segment, index) => {
+			const key = `${segment.kind}-${index}`;
+			return segment.kind === "text" ? (
+				<React.Fragment key={key}>{segment.value}</React.Fragment>
+			) : (
+				<FilePathLink key={key} match={segment.match}>
+					{segment.value}
+				</FilePathLink>
+			);
+		});
+	});
+}
+
 const markdownComponents: Components = {
 	h1: ({ className, ...props }) => (
 		<h1 className={cn("mt-3 text-base font-semibold text-text-primary", className)} {...props} />
@@ -87,8 +129,10 @@ const markdownComponents: Components = {
 	h3: ({ className, ...props }) => (
 		<h3 className={cn("mt-2 text-sm font-semibold text-text-primary", className)} {...props} />
 	),
-	p: ({ className, ...props }) => (
-		<p className={cn("leading-snug whitespace-pre-wrap text-sm text-text-primary", className)} {...props} />
+	p: ({ className, children, ...props }) => (
+		<p className={cn("leading-snug whitespace-pre-wrap text-sm text-text-primary", className)} {...props}>
+			{linkifyChildren(children)}
+		</p>
 	),
 	ul: ({ className, ...props }) => (
 		<ul className={cn("list-disc pl-5 leading-snug text-sm text-text-primary", className)} {...props} />
@@ -96,8 +140,10 @@ const markdownComponents: Components = {
 	ol: ({ className, ...props }) => (
 		<ol className={cn("list-decimal pl-5 leading-snug text-sm text-text-primary", className)} {...props} />
 	),
-	li: ({ className, ...props }) => (
-		<li className={cn("leading-snug text-sm text-text-primary", className)} {...props} />
+	li: ({ className, children, ...props }) => (
+		<li className={cn("leading-snug text-sm text-text-primary", className)} {...props}>
+			{linkifyChildren(children)}
+		</li>
 	),
 	a: ({ className, ...props }) => (
 		<a className={cn("text-accent-2 underline", className)} target="_blank" rel="noreferrer" {...props} />
@@ -113,7 +159,7 @@ const markdownComponents: Components = {
 		const code = toCodeString(children);
 		const isInline = !className || !className.includes("language-");
 		if (isInline) {
-			return (
+			const codeElement = (
 				<code
 					className={cn(
 						"rounded bg-surface-2 px-1 py-0.5 font-mono text-xs whitespace-pre-wrap break-all text-text-primary",
@@ -124,6 +170,26 @@ const markdownComponents: Components = {
 					{code}
 				</code>
 			);
+			const pathMatch = parseFilePathToken(code);
+			if (pathMatch) {
+				return (
+					<button
+						type="button"
+						className="cursor-pointer hover:opacity-80"
+						title={`Open ${pathMatch.path} in VS Code`}
+						onClick={() =>
+							void openInEditorImperative({
+								path: pathMatch.path,
+								line: pathMatch.line,
+								column: pathMatch.column,
+							})
+						}
+					>
+						{codeElement}
+					</button>
+				);
+			}
+			return codeElement;
 		}
 
 		const prismLanguage = normalizeLanguageTag(className);

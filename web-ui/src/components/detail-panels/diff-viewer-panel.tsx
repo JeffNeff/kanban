@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Command, CornerDownLeft, MessageSquare, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Code2, Command, CornerDownLeft, MessageSquare, X } from "lucide-react";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
@@ -16,6 +16,7 @@ import {
 	useIncrementalExpand,
 } from "@/components/shared/diff-renderer";
 import { Button } from "@/components/ui/button";
+import { useOpenInEditor } from "@/hooks/use-open-in-editor";
 import type { RuntimeWorkspaceFileChange, RuntimeWorkspaceFileTextOmitReason } from "@/runtime/types";
 import { buildFileTree } from "@/utils/file-tree";
 import { isBinaryFilePath } from "@/utils/is-binary-file-path";
@@ -541,6 +542,7 @@ export function DiffViewerPanel({
 	onCommentsChange: (comments: Map<string, DiffLineComment>) => void;
 	viewMode?: DiffViewMode;
 }): React.ReactElement {
+	const openInEditor = useOpenInEditor();
 	const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
 	const scrollContainerRef = useRef<HTMLDivElement>(null);
 	const sectionElementsRef = useRef<Record<string, HTMLElement | null>>({});
@@ -870,42 +872,60 @@ export function DiffViewerPanel({
 									}}
 									style={{ marginTop: 12 }}
 								>
-									<button
-										type="button"
-										className="kb-diff-file-header flex w-full items-center gap-2 rounded-t-md border border-border bg-surface-1 px-2 py-1.5 text-left text-[12px] text-text-primary hover:bg-surface-3 active:bg-surface-4 cursor-pointer"
-										aria-expanded={isExpanded}
-										aria-current={selectedPath === group.path ? "true" : undefined}
-										onClick={() => {
-											const container = scrollContainerRef.current;
-											const sectionEl = sectionElementsRef.current[group.path];
-											const previousTop = sectionEl?.getBoundingClientRect().top ?? null;
-											const nextExpanded = !(expandedPaths[group.path] ?? true);
-											suppressScrollSyncUntilRef.current = Date.now() + 250;
-											setExpandedPaths((prev) => ({
-												...prev,
-												[group.path]: nextExpanded,
-											}));
-											requestAnimationFrame(() => {
-												if (previousTop == null || !container || !sectionEl) {
-													return;
-												}
-												const nextTop = sectionEl.getBoundingClientRect().top;
-												container.scrollTop += nextTop - previousTop;
-											});
-										}}
-									>
-										{isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-										<span className="truncate" title={group.path} style={{ flex: "1 1 auto", minWidth: 0 }}>
-											{truncatePathMiddle(group.path)}
-										</span>
-										<span style={{ flexShrink: 0 }}>
-											<span className="text-status-green">+{group.added}</span>{" "}
-											<span className="text-status-red">-{group.removed}</span>
-											{group.added === 0 && group.removed === 0 && hasBinaryEntry ? (
-												<span className="ml-2 text-text-tertiary">Binary</span>
-											) : null}
-										</span>
-									</button>
+									<div className="group/difffile relative">
+										<button
+											type="button"
+											className="kb-diff-file-header flex w-full items-center gap-2 rounded-t-md border border-border bg-surface-1 px-2 py-1.5 text-left text-[12px] text-text-primary hover:bg-surface-3 active:bg-surface-4 cursor-pointer"
+											aria-expanded={isExpanded}
+											aria-current={selectedPath === group.path ? "true" : undefined}
+											onClick={() => {
+												const container = scrollContainerRef.current;
+												const sectionEl = sectionElementsRef.current[group.path];
+												const previousTop = sectionEl?.getBoundingClientRect().top ?? null;
+												const nextExpanded = !(expandedPaths[group.path] ?? true);
+												suppressScrollSyncUntilRef.current = Date.now() + 250;
+												setExpandedPaths((prev) => ({
+													...prev,
+													[group.path]: nextExpanded,
+												}));
+												requestAnimationFrame(() => {
+													if (previousTop == null || !container || !sectionEl) {
+														return;
+													}
+													const nextTop = sectionEl.getBoundingClientRect().top;
+													container.scrollTop += nextTop - previousTop;
+												});
+											}}
+										>
+											{isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+											<span
+												className="truncate"
+												title={group.path}
+												style={{ flex: "1 1 auto", minWidth: 0 }}
+											>
+												{truncatePathMiddle(group.path)}
+											</span>
+											<span style={{ flexShrink: 0 }}>
+												<span className="text-status-green">+{group.added}</span>{" "}
+												<span className="text-status-red">-{group.removed}</span>
+												{group.added === 0 && group.removed === 0 && hasBinaryEntry ? (
+													<span className="ml-2 text-text-tertiary">Binary</span>
+												) : null}
+											</span>
+										</button>
+										<button
+											type="button"
+											aria-label="Open in VS Code"
+											title="Open in VS Code"
+											className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded bg-surface-1 text-text-tertiary opacity-0 transition-opacity hover:bg-surface-3 hover:text-text-primary group-hover/difffile:opacity-100"
+											onClick={(event) => {
+												event.stopPropagation();
+												void openInEditor({ path: group.path });
+											}}
+										>
+											<Code2 size={13} />
+										</button>
+									</div>
 									{isExpanded ? (
 										<div
 											className="rounded-b-md border-x border-b border-border bg-surface-1"
