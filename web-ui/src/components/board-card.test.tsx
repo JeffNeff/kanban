@@ -7,7 +7,7 @@ import { BoardCard } from "@/components/board-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { RuntimeReviewEscalation, RuntimeTaskSessionSummary } from "@/runtime/types";
 import { applyReviewEscalation, resetReviewEscalationStore } from "@/stores/review-escalation-store";
-import type { ReviewTaskWorkspaceSnapshot } from "@/types";
+import type { BoardThread, ReviewTaskWorkspaceSnapshot } from "@/types";
 
 let mockWorkspaceSnapshot: ReviewTaskWorkspaceSnapshot | undefined;
 let mockMeasureWidths = [240, 240, 240];
@@ -115,6 +115,22 @@ function createSummary(
 		...overrides,
 	};
 }
+
+const QA_THREAD: BoardThread = {
+	id: "sprint-qa",
+	name: "QA",
+	role: "sprint",
+	color: "#3FB950",
+	order: 1,
+	persona: {
+		key: "qa",
+		title: "QA & Test Engineering",
+		tagline: "Owns test coverage",
+		icon: "FlaskConical",
+		colorToken: "status-green",
+		color: "#3FB950",
+	},
+};
 
 function Harness(): React.ReactElement {
 	const [card, setCard] = useState(
@@ -999,5 +1015,78 @@ describe("BoardCard", () => {
 
 		expect(container.querySelector(".border-l-status-red")).toBeNull();
 		expect(container.textContent).not.toContain("Needs review");
+	});
+
+	it("shows the origin persona chip and a persona-color left stripe on a review card when origin is enabled", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard card={createCard()} index={0} columnId="review" showOrigin originThread={QA_THREAD} />
+				</TooltipProvider>,
+			);
+		});
+
+		// Icon-only chip carries the persona title as its tooltip.
+		expect(container.querySelector(`[title="${QA_THREAD.persona!.title}"]`)).toBeTruthy();
+		// Persona-color stripe: an inline border-left-color on the bordered card body,
+		// and no escalation red stripe.
+		const striped = container.querySelector(".border-l-2");
+		expect(striped).toBeTruthy();
+		expect((striped as HTMLElement).style.borderLeftColor).not.toBe("");
+		expect(container.querySelector(".border-l-status-red")).toBeNull();
+	});
+
+	it("does not show the origin chip or stripe when origin is disabled (single-lane board)", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard card={createCard()} index={0} columnId="review" showOrigin={false} originThread={QA_THREAD} />
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.querySelector(`[title="${QA_THREAD.persona!.title}"]`)).toBeNull();
+		expect(container.querySelector(".border-l-2")).toBeNull();
+	});
+
+	it("does not show the origin chip on non-review columns even when origin is enabled", async () => {
+		await act(async () => {
+			root.render(
+				<BoardCard card={createCard()} index={0} columnId="in_progress" showOrigin originThread={QA_THREAD} />,
+			);
+		});
+
+		expect(container.querySelector(`[title="${QA_THREAD.persona!.title}"]`)).toBeNull();
+	});
+
+	it("keeps the escalation red stripe in precedence over the origin persona stripe", async () => {
+		const escalation: RuntimeReviewEscalation = {
+			taskId: "task-1",
+			severity: "blocker",
+			summary: "secret committed",
+			points: [],
+			suggestedAction: "rework",
+			threadId: "sprint-qa",
+			workspaceId: "workspace-1",
+			raisedAt: 1,
+		};
+		act(() => {
+			applyReviewEscalation(escalation);
+		});
+
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard card={createCard()} index={0} columnId="review" showOrigin originThread={QA_THREAD} />
+				</TooltipProvider>,
+			);
+		});
+
+		// The escalation stripe wins: the red class is present and the card body carries
+		// no inline origin border color overriding it. The origin chip still renders.
+		const redStripe = container.querySelector(".border-l-status-red");
+		expect(redStripe).toBeTruthy();
+		expect((redStripe as HTMLElement).style.borderLeftColor).toBe("");
+		expect(container.querySelector(`[title="${QA_THREAD.persona!.title}"]`)).toBeTruthy();
 	});
 });

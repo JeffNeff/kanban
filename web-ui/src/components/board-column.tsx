@@ -1,7 +1,7 @@
 import { Droppable } from "@hello-pangea/dnd";
 import { Play, Plus, Trash2 } from "lucide-react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
-import React, { useCallback } from "react";
+import React, { useCallback, useMemo } from "react";
 
 import { BoardCard } from "@/components/board-card";
 import { LanePersonaBadge } from "@/components/lane-persona-badge";
@@ -12,8 +12,10 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import {
 	type BoardLane,
 	buildLaneDroppableId,
+	buildThreadByIdLookup,
 	GLOBAL_REVIEW_LANE_ID,
 	groupColumnCardsByLane,
+	resolveCardOriginThread,
 } from "@/state/board-lanes";
 import { isCardDropDisabled, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { LaneStatusMap } from "@/state/lane-health";
@@ -115,6 +117,12 @@ export const BoardColumn = React.memo(function BoardColumn({
 	// Lane headers only earn their keep once the board actually has multiple
 	// sprint lanes; a single-lane board reads exactly like the classic column.
 	const showLaneHeaders = column.id !== "review" && lanes.length > 1;
+	const threadById = useMemo(() => buildThreadByIdLookup(threads), [threads]);
+	// The global review column folds every lane's review cards into one swimlane, so
+	// each card carries its origin persona for triage. Only worth surfacing once more
+	// than one sprint lane exists — a single-lane board has no ambiguity to resolve.
+	const sprintLaneCount = useMemo(() => threads.filter((thread) => thread.role === "sprint").length, [threads]);
+	const showOrigin = column.id === "review" && sprintLaneCount > 1;
 
 	const renderLaneCard = (card: BoardCardModel, laneRelativeIndex: number): ReactNode => {
 		if (column.id === "backlog" && editingTaskId === card.id) {
@@ -124,12 +132,15 @@ export const BoardColumn = React.memo(function BoardColumn({
 				</div>
 			);
 		}
+		const originThread = showOrigin ? resolveCardOriginThread(card, threadById) : null;
 		return (
 			<BoardCard
 				key={card.id}
 				card={card}
 				index={laneRelativeIndex}
 				columnId={column.id}
+				originThread={originThread}
+				showOrigin={showOrigin}
 				sessionSummary={taskSessions[card.id]}
 				onStart={onStartTask}
 				onMoveToTrash={onMoveToTrashTask}

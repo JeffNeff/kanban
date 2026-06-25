@@ -42,6 +42,27 @@ export function resolveCardThreadId(card: BoardCard): string {
 	return card.threadId ?? DEFAULT_SPRINT_THREAD_ID;
 }
 
+// Index threads by id once. A column rendering N review cards then resolves each
+// card's origin lane with a single Map lookup instead of an O(N·threads) scan.
+export function buildThreadByIdLookup(threads: ReadonlyArray<BoardThread>): Map<string, BoardThread> {
+	const lookup = new Map<string, BoardThread>();
+	for (const thread of threads) {
+		lookup.set(thread.id, thread);
+	}
+	return lookup;
+}
+
+// The origin lane a card belongs to. Review cards retain their source threadId even
+// though the review column collapses every lane into one global swimlane, so triage
+// UI can show which specialist produced each review. Null when the thread is
+// unknown/unloaded, in which case the badge degrades to the id label.
+export function resolveCardOriginThread(
+	card: BoardCard,
+	threadById: ReadonlyMap<string, BoardThread>,
+): BoardThread | null {
+	return threadById.get(resolveCardThreadId(card)) ?? null;
+}
+
 // The droppable a card occupies in a given column: the global review lane for the
 // review column, otherwise the card's own sprint lane.
 export function resolveLaneDroppableIdForCard(card: BoardCard, columnId: BoardColumnId): string {

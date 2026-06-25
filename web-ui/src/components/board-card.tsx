@@ -1,6 +1,7 @@
 import { Draggable } from "@hello-pangea/dnd";
 import { getRuntimeAgentCatalogEntry } from "@runtime-agent-catalog";
 import { formatClineToolCallLabel } from "@runtime-cline-tool-call-display";
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
 import { buildTaskWorktreeDisplayPath } from "@runtime-task-worktree-path";
 import {
 	AlertCircle,
@@ -23,6 +24,7 @@ import {
 	formatClineSelectedModelButtonText,
 	resolveClineModelDisplayName,
 } from "@/components/detail-panels/cline-model-picker-options";
+import { LanePersonaBadge } from "@/components/lane-persona-badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { Spinner } from "@/components/ui/spinner";
@@ -30,7 +32,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useIsTaskEscalated } from "@/stores/review-escalation-store";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
-import type { BoardCard as BoardCardModel, BoardColumnId } from "@/types";
+import type { BoardCard as BoardCardModel, BoardColumnId, BoardThread } from "@/types";
 import { getTaskAutoReviewCancelButtonLabel } from "@/types";
 import { formatPathForDisplay } from "@/utils/path-display";
 import { useMeasure } from "@/utils/react-use";
@@ -299,6 +301,8 @@ export const BoardCard = React.memo(function BoardCard({
 	card,
 	index,
 	columnId,
+	originThread = null,
+	showOrigin = false,
 	sessionSummary,
 	selected = false,
 	onCardClick,
@@ -326,6 +330,11 @@ export const BoardCard = React.memo(function BoardCard({
 	card: BoardCardModel;
 	index: number;
 	columnId: BoardColumnId;
+	/** The lane this card originated from. Used by the review column to show each
+	 * card's source persona; null when the thread is unknown/unloaded. */
+	originThread?: BoardThread | null;
+	/** Whether to surface the origin persona chip + stripe (review column, >1 lane). */
+	showOrigin?: boolean;
 	sessionSummary?: RuntimeTaskSessionSummary;
 	selected?: boolean;
 	onCardClick?: (card: BoardCardModel) => void;
@@ -493,6 +502,12 @@ export const BoardCard = React.memo(function BoardCard({
 	const healthIndicator = getCardHealthIndicator(sessionSummary);
 	const recoveryIndicator = getCardRecoveryIndicator(sessionSummary);
 	const isReviewEscalated = useIsTaskEscalated(card.id);
+	// Origin persona affordance for the global review column, where every lane's
+	// review cards are folded together. The Phase-3 escalation stripe is the more
+	// urgent signal, so it takes precedence over the origin stripe when both apply.
+	const showOriginChip = columnId === "review" && showOrigin;
+	const originStripeColor = originThread?.persona?.color ?? originThread?.color ?? null;
+	const showOriginStripe = showOriginChip && !isReviewEscalated && originStripeColor !== null;
 	const renderStatusMarker = () => {
 		// A review/merge escalation is the most actionable state for a review card.
 		if (columnId === "review" && isReviewEscalated) {
@@ -683,12 +698,24 @@ export const BoardCard = React.memo(function BoardCard({
 								// A review escalation gets an explicit red left stripe so it reads as
 								// "needs you" at a glance, alongside the status-marker icon + pill.
 								isReviewEscalated && "border-l-2 border-l-status-red",
+								// Origin persona stripe (color supplied inline below); escalation wins.
+								showOriginStripe && "border-l-2",
 								isDependencySource && "kb-board-card-dependency-source",
 								isDependencyTarget && "kb-board-card-dependency-target",
 							)}
+							style={showOriginStripe ? { borderLeftColor: originStripeColor } : undefined}
 						>
 							<div className="flex items-center gap-2" style={{ minHeight: 24 }}>
 								{statusMarker ? <div className="inline-flex items-center">{statusMarker}</div> : null}
+								{showOriginChip ? (
+									<LanePersonaBadge
+										thread={originThread}
+										threadId={card.threadId ?? DEFAULT_SPRINT_THREAD_ID}
+										variant="chip"
+										showTitle={false}
+										className="shrink-0"
+									/>
+								) : null}
 								<div className="flex-1 min-w-0">
 									{isEditingTitle ? (
 										<input

@@ -2,9 +2,11 @@ import type { DropResult } from "@hello-pangea/dnd";
 import { describe, expect, it } from "vitest";
 import {
 	buildLaneDroppableId,
+	buildThreadByIdLookup,
 	GLOBAL_REVIEW_LANE_ID,
 	groupColumnCardsByLane,
 	parseLaneDroppableId,
+	resolveCardOriginThread,
 } from "@/state/board-lanes";
 import { applyDragResult } from "@/state/board-state";
 import type { BoardCard, BoardColumn, BoardData, BoardThread } from "@/types";
@@ -95,6 +97,25 @@ describe("groupColumnCardsByLane", () => {
 		expect(lanes).toHaveLength(1);
 		expect(lanes[0]!.threadId).toBe(GLOBAL_REVIEW_LANE_ID);
 		expect(lanes[0]!.cards.map((c) => c.id)).toEqual(["task-r1", "task-r2"]);
+	});
+});
+
+describe("resolveCardOriginThread", () => {
+	const threadById = buildThreadByIdLookup(THREADS);
+
+	it("resolves a review card back to its origin sprint lane", () => {
+		const review = buildBoard().columns.find((column) => column.id === "review")!;
+		const [r1, r2] = review.cards;
+		expect(resolveCardOriginThread(r1!, threadById)?.id).toBe("sprint-default");
+		expect(resolveCardOriginThread(r2!, threadById)?.id).toBe("sprint-b");
+	});
+
+	it("falls back to the default sprint thread for a card with no threadId", () => {
+		expect(resolveCardOriginThread(card("orphan", undefined), threadById)?.id).toBe("sprint-default");
+	});
+
+	it("returns null when the card's thread is not in the lookup", () => {
+		expect(resolveCardOriginThread(card("ghost", "sprint-removed"), threadById)).toBeNull();
 	});
 });
 
