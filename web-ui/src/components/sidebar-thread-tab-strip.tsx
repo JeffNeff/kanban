@@ -3,9 +3,11 @@ import { Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { LanePersonaBadge } from "@/components/lane-persona-badge";
+import { LaneStatusIndicator } from "@/components/lane-status-indicator";
 import { ThreadTabNameEditor } from "@/components/thread-tab-name-editor";
 import { cn } from "@/components/ui/cn";
 import { Tooltip } from "@/components/ui/tooltip";
+import type { LaneStatus, LaneStatusMap } from "@/state/lane-health";
 import type { BoardThread } from "@/types/board";
 
 interface SidebarThreadTabStripProps {
@@ -22,8 +24,9 @@ interface SidebarThreadTabStripProps {
 	autoEditThreadId?: string | null;
 	onAutoEditConsumed?: () => void;
 	isCreatingThread?: boolean;
-	// Per-thread escalation counts surfaced as a badge (Phase D wires the source).
-	escalationCountByThreadId?: Record<string, number>;
+	// Per-lane status rollup (busy / unhealthy / escalated / ready-for-review),
+	// rendered as a compact indicator on each tab. Subsumes the old escalation pill.
+	laneStatusByThreadId?: LaneStatusMap;
 }
 
 const TAB_BASE_CLASS = "group flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-1 text-xs font-medium";
@@ -32,7 +35,7 @@ function ThreadTab({
 	thread,
 	isActive,
 	isEditing,
-	escalationCount,
+	laneStatus,
 	onSelect,
 	onStartEdit,
 	onCommitEdit,
@@ -41,7 +44,7 @@ function ThreadTab({
 	thread: BoardThread;
 	isActive: boolean;
 	isEditing: boolean;
-	escalationCount: number;
+	laneStatus: LaneStatus | undefined;
 	onSelect: () => void;
 	onStartEdit?: () => void;
 	onCommitEdit: (name: string) => void;
@@ -93,11 +96,7 @@ function ThreadTab({
 			)}
 		>
 			<LanePersonaBadge thread={thread} threadId={thread.id} variant="tab" />
-			{escalationCount > 0 ? (
-				<span className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-status-red px-1 text-[10px] font-semibold text-white">
-					{escalationCount}
-				</span>
-			) : null}
+			<LaneStatusIndicator status={laneStatus} compact />
 		</button>
 	);
 }
@@ -115,7 +114,7 @@ export function SidebarThreadTabStrip({
 	autoEditThreadId,
 	onAutoEditConsumed,
 	isCreatingThread = false,
-	escalationCountByThreadId,
+	laneStatusByThreadId,
 }: SidebarThreadTabStripProps): React.ReactElement | null {
 	const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
 	const canRename = Boolean(onRenameThread);
@@ -163,7 +162,7 @@ export function SidebarThreadTabStrip({
 					thread={thread}
 					isActive={thread.id === activeThreadId}
 					isEditing={editingThreadId === thread.id}
-					escalationCount={escalationCountByThreadId?.[thread.id] ?? 0}
+					laneStatus={laneStatusByThreadId?.[thread.id]}
 					onSelect={() => onSelectThread(thread.id)}
 					onStartEdit={canRename ? () => setEditingThreadId(thread.id) : undefined}
 					onCommitEdit={(name) => handleCommitEdit(thread.id, name)}

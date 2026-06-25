@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BoardCard } from "@/components/board-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { RuntimeTaskSessionSummary } from "@/runtime/types";
+import type { RuntimeReviewEscalation, RuntimeTaskSessionSummary } from "@/runtime/types";
+import { applyReviewEscalation, resetReviewEscalationStore } from "@/stores/review-escalation-store";
 import type { ReviewTaskWorkspaceSnapshot } from "@/types";
 
 let mockWorkspaceSnapshot: ReviewTaskWorkspaceSnapshot | undefined;
@@ -144,6 +145,7 @@ describe("BoardCard", () => {
 	let previousActEnvironment: boolean | undefined;
 
 	beforeEach(() => {
+		resetReviewEscalationStore();
 		mockWorkspaceSnapshot = undefined;
 		mockMeasureWidths = [240, 240, 240];
 		mockMeasureCallCount = 0;
@@ -957,5 +959,45 @@ describe("BoardCard", () => {
 		expect(container.querySelector("svg.animate-spin")).toBeTruthy();
 		expect(container.querySelector("svg.text-status-orange")).toBeNull();
 		expect(container.querySelector("svg.text-status-red")).toBeNull();
+	});
+
+	it("renders a red left stripe and a Needs review pill when a review card is escalated", async () => {
+		const escalation: RuntimeReviewEscalation = {
+			taskId: "task-1",
+			severity: "blocker",
+			summary: "secret committed",
+			points: [],
+			suggestedAction: "rework",
+			threadId: "sprint-default",
+			workspaceId: "workspace-1",
+			raisedAt: 1,
+		};
+		act(() => {
+			applyReviewEscalation(escalation);
+		});
+
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard card={createCard()} index={0} columnId="review" />
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.querySelector(".border-l-status-red")).toBeTruthy();
+		expect(container.textContent).toContain("Needs review");
+	});
+
+	it("does not render the escalation affordance for a non-escalated review card", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard card={createCard()} index={0} columnId="review" />
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.querySelector(".border-l-status-red")).toBeNull();
+		expect(container.textContent).not.toContain("Needs review");
 	});
 });

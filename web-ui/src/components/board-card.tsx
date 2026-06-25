@@ -680,6 +680,9 @@ export const BoardCard = React.memo(function BoardCard({
 								isCardInteractive && "cursor-pointer hover:bg-surface-3 hover:border-border-bright",
 								isDragging && "shadow-lg",
 								isHovered && isCardInteractive && "bg-surface-3 border-border-bright",
+								// A review escalation gets an explicit red left stripe so it reads as
+								// "needs you" at a glance, alongside the status-marker icon + pill.
+								isReviewEscalated && "border-l-2 border-l-status-red",
 								isDependencySource && "kb-board-card-dependency-source",
 								isDependencyTarget && "kb-board-card-dependency-target",
 							)}
@@ -787,6 +790,14 @@ export const BoardCard = React.memo(function BoardCard({
 									</Tooltip>
 								) : null}
 							</div>
+							{isReviewEscalated ? (
+								<div className="mt-1">
+									<span className="inline-flex max-w-full items-center gap-1 rounded-md border border-status-red/30 bg-status-red/10 px-1.5 py-0.5 text-xs text-status-red">
+										<AlertCircle size={12} className="shrink-0" />
+										<span className="truncate">Needs review</span>
+									</span>
+								</div>
+							) : null}
 							{displayDescription ? (
 								<div ref={descriptionContainerRef}>
 									<p

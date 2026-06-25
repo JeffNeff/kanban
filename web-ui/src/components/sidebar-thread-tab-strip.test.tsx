@@ -4,7 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SidebarThreadTabStrip } from "@/components/sidebar-thread-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { LaneStatus } from "@/state/lane-health";
 import type { BoardThread } from "@/types/board";
+
+function laneStatus(overrides: Partial<LaneStatus> & { threadId: string }): LaneStatus {
+	return {
+		running: 0,
+		inProgress: 0,
+		apiError: 0,
+		stuck: 0,
+		rateLimited: 0,
+		unhealthy: 0,
+		escalated: 0,
+		readyForReview: 0,
+		attention: false,
+		...overrides,
+	};
+}
 
 function renderStrip(root: Root, element: React.ReactElement): void {
 	act(() => {
@@ -154,7 +170,9 @@ describe("SidebarThreadTabStrip", () => {
 				activeThreadId="sprint-default"
 				onSelectThread={() => {}}
 				onCreateThread={() => {}}
-				escalationCountByThreadId={{ "review-merge": 2 }}
+				laneStatusByThreadId={{
+					"review-merge": laneStatus({ threadId: "review-merge", escalated: 2, attention: true }),
+				}}
 			/>,
 		);
 

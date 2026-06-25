@@ -5,6 +5,7 @@ import React, { useCallback } from "react";
 
 import { BoardCard } from "@/components/board-card";
 import { LanePersonaBadge } from "@/components/lane-persona-badge";
+import { LaneStatusIndicator } from "@/components/lane-status-indicator";
 import { Button } from "@/components/ui/button";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
@@ -15,6 +16,7 @@ import {
 	groupColumnCardsByLane,
 } from "@/state/board-lanes";
 import { isCardDropDisabled, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
+import type { LaneStatusMap } from "@/state/lane-health";
 import type { BoardCard as BoardCardModel, BoardColumnId, BoardColumn as BoardColumnModel, BoardThread } from "@/types";
 
 // Memoized so a session update for one task does not re-render every column;
@@ -23,6 +25,7 @@ export const BoardColumn = React.memo(function BoardColumn({
 	column,
 	threads,
 	taskSessions,
+	laneStatuses,
 	onCreateTask,
 	onStartTask,
 	onStartAllTasks,
@@ -57,6 +60,7 @@ export const BoardColumn = React.memo(function BoardColumn({
 	column: BoardColumnModel;
 	threads: BoardThread[];
 	taskSessions: Record<string, RuntimeTaskSessionSummary>;
+	laneStatuses?: LaneStatusMap;
 	onCreateTask?: () => void;
 	onStartTask?: (taskId: string) => void;
 	onStartAllTasks?: () => void;
@@ -171,6 +175,7 @@ export const BoardColumn = React.memo(function BoardColumn({
 							className="min-w-0 flex-1"
 						/>
 						<span className="text-text-tertiary">{lane.cards.length}</span>
+						<LaneStatusIndicator status={laneStatuses?.[lane.threadId]} />
 					</div>
 				) : null}
 				<Droppable droppableId={laneDroppableId} type={cardDropType} isDropDisabled={isDropDisabled}>

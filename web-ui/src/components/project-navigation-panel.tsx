@@ -22,6 +22,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { FeaturebaseFeedbackState } from "@/hooks/use-featurebase-feedback-widget";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import type { RuntimeAgentId, RuntimeClineProviderSettings, RuntimeProjectSummary } from "@/runtime/types";
+import type { LaneStatusMap } from "@/state/lane-health";
 import {
 	LocalStorageKey,
 	readLocalStorageItem,
@@ -66,7 +67,7 @@ export function ProjectNavigationPanel({
 	autoEditThreadId,
 	onAutoEditConsumed,
 	isCreatingThread = false,
-	threadEscalationCounts,
+	laneStatusByThreadId,
 	featurebaseFeedbackState,
 	onSelectProject,
 	onRemoveProject,
@@ -94,7 +95,7 @@ export function ProjectNavigationPanel({
 	autoEditThreadId?: string | null;
 	onAutoEditConsumed?: () => void;
 	isCreatingThread?: boolean;
-	threadEscalationCounts?: Record<string, number>;
+	laneStatusByThreadId?: LaneStatusMap;
 	featurebaseFeedbackState?: FeaturebaseFeedbackState;
 	onSelectProject: (projectId: string) => void;
 	onRemoveProject: (projectId: string) => Promise<boolean>;
@@ -432,7 +433,7 @@ export function ProjectNavigationPanel({
 							autoEditThreadId={autoEditThreadId}
 							onAutoEditConsumed={onAutoEditConsumed}
 							isCreatingThread={isCreatingThread}
-							escalationCountByThreadId={threadEscalationCounts}
+							laneStatusByThreadId={laneStatusByThreadId}
 						/>
 					) : null}
 					{selectedAgentId && selectedAgentId !== "cline" ? <TerminalAgentHints /> : null}

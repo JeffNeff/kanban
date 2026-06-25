@@ -2,7 +2,7 @@
 // Keep this file focused on wiring top-level hooks and surfaces together, and
 // push runtime-specific orchestration down into hooks and service modules.
 
-import { DEFAULT_SPRINT_THREAD_ID, REVIEW_MERGE_THREAD_ID } from "@runtime-task-state";
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
 import { FolderOpen } from "lucide-react";
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -49,6 +49,7 @@ import { useHomeSidebarAgentPanel } from "@/hooks/use-home-sidebar-agent-panel";
 import { useJarvisPanel } from "@/hooks/use-jarvis-panel";
 import { useJarvisSendAgentMessage } from "@/hooks/use-jarvis-send-agent-message";
 import { useKanbanAccessGate } from "@/hooks/use-kanban-access-gate";
+import { useLaneStatuses } from "@/hooks/use-lane-statuses";
 import { useOpenWorkspace } from "@/hooks/use-open-workspace";
 import { parseRemovedProjectPathFromStreamError, useProjectNavigation } from "@/hooks/use-project-navigation";
 import { useProjectUiState } from "@/hooks/use-project-ui-state";
@@ -108,6 +109,9 @@ export default function App(): ReactElement {
 	);
 	const reviewEscalationByTaskId = useReviewEscalationByTaskId();
 	const escalatedTaskIds = useMemo(() => new Set(Object.keys(reviewEscalationByTaskId)), [reviewEscalationByTaskId]);
+	// Per-lane status rollup (busy / unhealthy / escalated / ready-for-review),
+	// derived once here and shared by the sidebar tabs and the board headers.
+	const laneStatuses = useLaneStatuses(board, sessions, reviewEscalationByTaskId);
 	const [activeThreadId, setActiveThreadId] = useRawLocalStorageValue(
 		LocalStorageKey.ActiveSidebarThreadId,
 		DEFAULT_SPRINT_THREAD_ID,
@@ -1004,7 +1008,7 @@ export default function App(): ReactElement {
 						autoEditThreadId={threadPendingRename}
 						onAutoEditConsumed={handleThreadRenameEditConsumed}
 						isCreatingThread={isCreatingThread}
-						threadEscalationCounts={{ [REVIEW_MERGE_THREAD_ID]: escalatedTaskIds.size }}
+						laneStatusByThreadId={laneStatuses}
 						featurebaseFeedbackState={featurebaseFeedbackState}
 						onSelectProject={(projectId) => {
 							void handleSelectProject(projectId);
@@ -1129,6 +1133,7 @@ export default function App(): ReactElement {
 											<KanbanBoard
 												data={board}
 												taskSessions={sessions}
+												laneStatuses={laneStatuses}
 												workspacePath={workspacePath}
 												onCardSelect={handleCardSelect}
 												onCreateTask={handleOpenCreateTask}

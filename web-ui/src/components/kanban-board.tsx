@@ -18,6 +18,7 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { buildLaneDroppableId, GLOBAL_REVIEW_LANE_ID, resolveCardThreadId } from "@/state/board-lanes";
 import { canCreateTaskDependency } from "@/state/board-state";
 import { findCardColumnId, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
+import type { LaneStatusMap } from "@/state/lane-health";
 import type { BoardCard, BoardColumnId, BoardData, BoardDependency } from "@/types";
 
 const BOARD_COLUMN_ORDER: BoardColumnId[] = ["backlog", "in_progress", "review", "trash"];
@@ -33,6 +34,7 @@ function isRectVerticallyVisibleWithinContainer(rect: DOMRect, containerRect: DO
 export const KanbanBoard = React.memo(function KanbanBoard({
 	data,
 	taskSessions,
+	laneStatuses,
 	onCardSelect,
 	onCreateTask,
 	onStartTask,
@@ -63,6 +65,7 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 }: {
 	data: BoardData;
 	taskSessions: Record<string, RuntimeTaskSessionSummary>;
+	laneStatuses?: LaneStatusMap;
 	onCardSelect: (taskId: string) => void;
 	onCreateTask: () => void;
 	onStartTask?: (taskId: string) => void;
@@ -439,6 +442,7 @@ export const KanbanBoard = React.memo(function KanbanBoard({
 						column={column}
 						threads={data.threads}
 						taskSessions={taskSessions}
+						laneStatuses={laneStatuses}
 						onCreateTask={column.id === "backlog" ? onCreateTask : undefined}
 						onStartTask={column.id === "backlog" ? onStartTask : undefined}
 						onStartAllTasks={column.id === "backlog" ? onStartAllTasks : undefined}
