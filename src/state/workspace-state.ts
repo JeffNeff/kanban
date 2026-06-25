@@ -15,7 +15,7 @@ import {
 	runtimeTaskSessionSummarySchema,
 	runtimeWorkspaceStateSaveRequestSchema,
 } from "../core/api-contract";
-import { normalizeBoardThreads, updateTaskDependencies } from "../core/task-board-mutations";
+import { buildDefaultSprintThreads, normalizeBoardThreads, updateTaskDependencies } from "../core/task-board-mutations";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { runGit } from "../workspace/git-utils";
 
@@ -146,7 +146,7 @@ function createEmptyBoard(): RuntimeBoardData {
 			cards: [],
 		})),
 		dependencies: [],
-		threads: [],
+		threads: buildDefaultSprintThreads(),
 	});
 }
 

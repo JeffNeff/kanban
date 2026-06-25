@@ -4,6 +4,7 @@ import { type RuntimeBoardCard, type RuntimeBoardData, runtimeBoardDataSchema } 
 import {
 	addBoardThread,
 	addTaskToColumn,
+	buildDefaultSprintThreads,
 	DEFAULT_SPRINT_THREAD_ID,
 	normalizeBoardThreads,
 	REVIEW_MERGE_THREAD_ID,
@@ -112,6 +113,35 @@ describe("normalizeBoardThreads — legacy migration", () => {
 	it("adds default threads to an empty board", () => {
 		const migrated = normalizeBoardThreads(emptyBoard());
 		expect(migrated.threads.map((thread) => thread.id)).toEqual([REVIEW_MERGE_THREAD_ID, DEFAULT_SPRINT_THREAD_ID]);
+	});
+});
+
+describe("buildDefaultSprintThreads — genesis seed", () => {
+	it("seeds the named default sprint lanes with the protected fallback first", () => {
+		const seeded = buildDefaultSprintThreads();
+		expect(seeded.map((thread) => ({ id: thread.id, name: thread.name, order: thread.order }))).toEqual([
+			{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", order: 1 },
+			{ id: "sprint-qa", name: "QA", order: 2 },
+			{ id: "sprint-docs", name: "Documentation", order: 3 },
+			{ id: "sprint-compliance", name: "Compliance Audit", order: 4 },
+		]);
+		expect(seeded.every((thread) => thread.role === "sprint")).toBe(true);
+	});
+
+	it("normalizes a genesis board into Review/Merge plus all named lanes", () => {
+		// Mirror createEmptyBoard: seed the named lanes, then normalize.
+		const genesis = normalizeBoardThreads({ ...emptyBoard(), threads: buildDefaultSprintThreads() });
+		expect(genesis.threads.map((thread) => thread.name)).toEqual([
+			"Review / Merge",
+			"Devops",
+			"QA",
+			"Documentation",
+			"Compliance Audit",
+		]);
+		// The named lanes stay deletable — normalization only guarantees the
+		// protected fallback, so removing e.g. QA does not bring it back.
+		const withoutQa = removeBoardThread(genesis, "sprint-qa");
+		expect(normalizeBoardThreads(withoutQa).threads.some((thread) => thread.id === "sprint-qa")).toBe(false);
 	});
 });
 

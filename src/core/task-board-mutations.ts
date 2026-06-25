@@ -18,11 +18,24 @@ import { resolveTaskTitle } from "./task-title";
 export const REVIEW_MERGE_THREAD_ID = "review-merge";
 export const DEFAULT_SPRINT_THREAD_ID = "sprint-default";
 
-// Thread colors. These mirror the web-ui design tokens (status-gold / status-blue
-// from globals.css) but are stored as plain hex strings so the runtime layer
-// stays independent of the UI theme.
-const REVIEW_MERGE_THREAD_COLOR = "#D4A72C";
-const DEFAULT_SPRINT_THREAD_COLOR = "#4C9AFF";
+// Thread colors. These mirror the web-ui design tokens (status-* from
+// globals.css) but are stored as plain hex strings so the runtime layer stays
+// independent of the UI theme.
+const REVIEW_MERGE_THREAD_COLOR = "#D4A72C"; // status-gold
+const DEFAULT_SPRINT_THREAD_COLOR = "#4C9AFF"; // status-blue
+
+// The sprint lanes a brand-new board ships with (see createEmptyBoard / the
+// genesis path). The first entry carries the fixed DEFAULT_SPRINT_THREAD_ID and is
+// the protected fallback home for cards that don't name a (known) thread —
+// normalizeBoardThreads guarantees it always exists. The remaining named lanes are
+// seeded once at genesis, so they can be renamed or deleted later without
+// normalization re-adding them.
+const DEFAULT_SPRINT_THREAD_SPECS: ReadonlyArray<{ id: string; name: string; color: string }> = [
+	{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", color: DEFAULT_SPRINT_THREAD_COLOR },
+	{ id: "sprint-qa", name: "QA", color: "#3FB950" }, // status-green
+	{ id: "sprint-docs", name: "Documentation", color: "#A371F7" }, // status-purple
+	{ id: "sprint-compliance", name: "Compliance Audit", color: "#D29922" }, // status-orange
+];
 
 export interface RuntimeCreateTaskInput {
 	taskId?: string;
@@ -703,6 +716,20 @@ function buildDefaultSprintThread(): RuntimeBoardThread {
 		color: DEFAULT_SPRINT_THREAD_COLOR,
 		order: 1,
 	};
+}
+
+// The full default sprint-lane set for a brand-new board. Unlike
+// buildDefaultSprintThread (the single fallback lane normalizeBoardThreads
+// guarantees on every load), the extra named lanes here are seeded once at genesis
+// and stay freely renamable/deletable thereafter.
+export function buildDefaultSprintThreads(): RuntimeBoardThread[] {
+	return DEFAULT_SPRINT_THREAD_SPECS.map((spec, index) => ({
+		id: spec.id,
+		name: spec.name,
+		role: "sprint",
+		color: spec.color,
+		order: index + 1,
+	}));
 }
 
 function countCardsInThread(board: RuntimeBoardData, threadId: string): number {
