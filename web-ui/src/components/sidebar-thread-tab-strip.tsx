@@ -1,6 +1,8 @@
-import { GitMerge, Plus } from "lucide-react";
+import { resolveLanePersonaOption } from "@runtime-lane-personas";
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { LanePersonaBadge } from "@/components/lane-persona-badge";
 import { ThreadTabNameEditor } from "@/components/thread-tab-name-editor";
 import { cn } from "@/components/ui/cn";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -47,20 +49,28 @@ function ThreadTab({
 }): React.ReactElement {
 	const isReviewMerge = thread.role === "review_merge";
 	const reviewMergeBorder = isReviewMerge ? "border-l-2 border-l-status-gold pl-1.5" : null;
-	const indicator = isReviewMerge ? (
-		<GitMerge size={13} className="shrink-0 text-status-gold" />
-	) : (
-		<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: thread.color }} aria-hidden="true" />
-	);
+
+	// While renaming, preview which persona the typed name would bind to. The
+	// review/merge lane keeps its gold glyph, and a lane with a stored persona keeps
+	// it regardless of the name; a custom lane only gains a chip once the name matches.
+	const [draftName, setDraftName] = useState(thread.name);
+	useEffect(() => {
+		if (isEditing) {
+			setDraftName(thread.name);
+		}
+	}, [isEditing, thread.name]);
+	const livePersona = isReviewMerge ? null : resolveLanePersonaOption(draftName);
+	const editThread: BoardThread = livePersona ? { ...thread, persona: livePersona } : thread;
 
 	if (isEditing) {
 		return (
 			<div className={cn(TAB_BASE_CLASS, "bg-surface-4 text-text-primary border-border", reviewMergeBorder)}>
-				{indicator}
+				<LanePersonaBadge thread={editThread} threadId={thread.id} variant="tab" showTitle={false} />
 				<ThreadTabNameEditor
 					initialName={thread.name}
 					onCommit={onCommitEdit}
 					onCancel={onCancelEdit}
+					onValueChange={setDraftName}
 					className="w-28 min-w-0 bg-transparent text-xs font-medium text-text-primary focus:outline-none"
 				/>
 			</div>
@@ -82,8 +92,7 @@ function ThreadTab({
 				reviewMergeBorder,
 			)}
 		>
-			{indicator}
-			<span className="max-w-[8rem] truncate">{thread.name}</span>
+			<LanePersonaBadge thread={thread} threadId={thread.id} variant="tab" />
 			{escalationCount > 0 ? (
 				<span className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-status-red px-1 text-[10px] font-semibold text-white">
 					{escalationCount}

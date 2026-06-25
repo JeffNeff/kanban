@@ -4,34 +4,25 @@
 // prompt, shaping the tasks it creates and how it organizes the lane's work
 // around that specialty.
 //
-// Resolution is by lane NAME (normalized), so adding a curated role needs no
-// schema change or board migration — this registry is the single source of truth
-// for the curated lane personalities. Personas apply to "sprint" lanes only; the
-// global review/merge lane keeps its own dedicated scope section.
+// Resolution is by stored `personaKey` first, then by lane NAME (normalized), so
+// adding a curated role needs no schema change or board migration — this registry
+// is the single source of truth for the curated lane personalities. Personas apply
+// to "sprint" lanes only; the global review/merge lane keeps its own dedicated
+// scope section.
+//
+// The corpus-free identity/UI fields live in `./lane-persona-options` (which the
+// browser imports). This module layers the heavy prompt `section`s — which pull in
+// the bundled compliance corpus — on top of those bases, so it stays server-only.
 
-import type { CompactLanePersona } from "../core/api-contract";
 import { renderComplianceCorpusIndex } from "./compliance-corpus";
+import {
+	getLanePersonaBaseByKey,
+	getLanePersonaBaseByName,
+	LANE_PERSONA_BASES,
+	type LanePersonaBase,
+} from "./lane-persona-options";
 
-export interface LanePersona {
-	/** Stable identifier for the persona. */
-	key: string;
-	/** Human-readable specialty label, used in headings and voice identities. */
-	title: string;
-	/** Short tagline (≤ ~60 chars) for compact UI surfaces (badges, tabs). */
-	tagline: string;
-	/**
-	 * One-to-two sentence elevator summary of the specialty, distinct from the long
-	 * `section`. Used for richer-but-still-compact identity text (e.g. voice).
-	 */
-	summary: string;
-	/** Lucide icon NAME (e.g. "Server"); mapped to a component in the web-ui. */
-	icon: string;
-	/** Design-token name (e.g. "status-blue") for theme-aware styling. */
-	colorToken: string;
-	/** Hex color matching the seed lane color, so existing boards render identically. */
-	color: string;
-	/** Normalized lane-name aliases (see `normalizeLaneName`) that resolve here. */
-	aliases: readonly string[];
+export interface LanePersona extends LanePersonaBase {
 	/**
 	 * Curated system-prompt section, appended after a sprint lane's scope and
 	 * review/merge division-of-labor blocks. Begins at its own markdown heading;
@@ -100,111 +91,38 @@ Corpus docs (\`key\` — title · domains · summary):
 
 ${renderComplianceCorpusIndex()}`;
 
-export const LANE_PERSONAS: readonly LanePersona[] = [
-	{
-		key: "devops",
-		title: "DevOps & Infrastructure",
-		tagline: "Infra-as-code, CI/CD, safe rollout.",
-		summary:
-			"Owns infrastructure, CI/CD, builds, deploys, and observability — declarative, reproducible, rollback-aware changes.",
-		icon: "Server",
-		colorToken: "status-blue",
-		color: "#4C9AFF",
-		aliases: [
-			"devops",
-			"devsecops",
-			"infra",
-			"infrastructure",
-			"cicd",
-			"platform",
-			"sre",
-			"releaseengineering",
-			"deployment",
-			"ops",
-			"operations",
-		],
-		section: DEVOPS_SECTION,
-	},
-	{
-		key: "qa",
-		title: "QA & Test Engineering",
-		tagline: "Verification-first: repro, cover, regress.",
-		summary:
-			"Owns test coverage and quality verification — reproduce bugs deterministically, cover the unhappy paths, keep the suite green.",
-		icon: "FlaskConical",
-		colorToken: "status-green",
-		color: "#3FB950",
-		aliases: ["qa", "qualityassurance", "quality", "testing", "test", "tests", "testengineering"],
-		section: QA_SECTION,
-	},
-	{
-		key: "documentation",
-		title: "Documentation & Technical Writing",
-		tagline: "Docs in lockstep with the code.",
-		summary:
-			"Owns docs, READMEs, API references, and guides — verified, example-driven, and kept in lockstep with the code.",
-		icon: "BookText",
-		colorToken: "status-purple",
-		color: "#A371F7",
-		aliases: ["documentation", "docs", "doc", "technicalwriting", "techwriting", "writing"],
-		section: DOCUMENTATION_SECTION,
-	},
-	{
-		key: "compliance-audit",
-		title: "Compliance & Security Audit",
-		tagline: "Evidence-backed security & compliance.",
-		summary:
-			"Owns security review and regulatory/license compliance — every finding backed by file:line evidence, severity, and remediation.",
-		icon: "ShieldCheck",
-		colorToken: "status-orange",
-		color: "#D29922",
-		aliases: [
-			"complianceaudit",
-			"compliance",
-			"audit",
-			"securityaudit",
-			"securitycompliance",
-			"compliancesecurity",
-			"securityandcompliance",
-			"security",
-			"governance",
-		],
-		section: COMPLIANCE_AUDIT_SECTION,
-	},
-];
+// Heavy prompt sections, keyed by persona `key`. Kept here (not in the corpus-free
+// bases module) because COMPLIANCE_AUDIT_SECTION embeds the bundled compliance
+// corpus index.
+const SECTION_BY_KEY: Record<string, string> = {
+	devops: DEVOPS_SECTION,
+	qa: QA_SECTION,
+	documentation: DOCUMENTATION_SECTION,
+	"compliance-audit": COMPLIANCE_AUDIT_SECTION,
+};
 
-// Lowercase and strip every non-alphanumeric character so cosmetic variations in
-// a lane name ("Dev Ops", "DevOps", "CI/CD", "Q/A") collapse to a single key.
-export function normalizeLaneName(name: string): string {
-	return name.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
-const personaByAlias = new Map<string, LanePersona>();
-for (const persona of LANE_PERSONAS) {
-	for (const alias of persona.aliases) {
-		personaByAlias.set(alias, persona);
-	}
-}
+// The full server-side registry: each corpus-free base enriched with its curated
+// prompt `section`. Order matches `LANE_PERSONA_BASES`.
+export const LANE_PERSONAS: readonly LanePersona[] = LANE_PERSONA_BASES.map((base) => ({
+	...base,
+	section: SECTION_BY_KEY[base.key] ?? "",
+}));
 
 const personaByKey = new Map<string, LanePersona>(LANE_PERSONAS.map((persona) => [persona.key, persona]));
 
 // Resolve a curated persona for a sprint lane by its display name, or null when
-// the name does not match any curated role.
+// the name does not match any curated role. Delegates name→base resolution to the
+// corpus-free module so the alias table is not duplicated.
 export function resolveLanePersona(laneName: string): LanePersona | null {
-	const normalized = normalizeLaneName(laneName);
-	if (!normalized) {
-		return null;
-	}
-	return personaByAlias.get(normalized) ?? null;
+	const base = getLanePersonaBaseByName(laneName);
+	return base ? (personaByKey.get(base.key) ?? null) : null;
 }
 
 // Look up a persona by its stable `key` (the value stored on a lane's
 // `personaKey`), or null when the key is empty or unknown.
 export function getLanePersona(key: string | null | undefined): LanePersona | null {
-	if (!key) {
-		return null;
-	}
-	return personaByKey.get(key) ?? null;
+	const base = getLanePersonaBaseByKey(key);
+	return base ? (personaByKey.get(base.key) ?? null) : null;
 }
 
 // THE single source of truth for "what persona is this lane". Precedence:
@@ -219,21 +137,13 @@ export function resolveThreadPersona(thread: { name: string; personaKey?: string
 	return resolveLanePersona(thread.name);
 }
 
-// Project the full server-side persona down to the browser-safe compact shape
-// (no `section`, no compliance corpus). The wire schema lives in api-contract.
-export function toCompactPersona(persona: LanePersona): CompactLanePersona {
-	return {
-		key: persona.key,
-		title: persona.title,
-		tagline: persona.tagline,
-		icon: persona.icon,
-		colorToken: persona.colorToken,
-		color: persona.color,
-	};
-}
-
-// Compact persona options for the lane-creation picker. Corpus-free by
-// construction (it carries no `section`). NOTE: this module itself still loads the
-// compliance corpus via the persona sections, so before the browser imports this
-// array (the Phase-2 picker) it must be hoisted into a corpus-free submodule.
-export const LANE_PERSONA_OPTIONS: readonly CompactLanePersona[] = LANE_PERSONAS.map(toCompactPersona);
+// Re-export the corpus-free identity helpers so existing `lane-personas` importers
+// keep working. The browser imports these from `./lane-persona-options` directly
+// (aliased `@runtime-lane-personas`) to avoid pulling in the compliance corpus.
+export {
+	LANE_PERSONA_OPTIONS,
+	type LanePersonaBase,
+	normalizeLaneName,
+	resolveLanePersonaOption,
+	toCompactPersona,
+} from "./lane-persona-options";

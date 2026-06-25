@@ -4,6 +4,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import React, { useCallback } from "react";
 
 import { BoardCard } from "@/components/board-card";
+import { LanePersonaBadge } from "@/components/lane-persona-badge";
 import { Button } from "@/components/ui/button";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
@@ -162,12 +163,13 @@ export const BoardColumn = React.memo(function BoardColumn({
 			<div key={lane.threadId} className="kb-board-lane">
 				{showLaneHeaders ? (
 					<div className="kb-board-lane-header">
-						<span
-							className="size-2 shrink-0 rounded-full"
-							style={{ backgroundColor: lane.thread?.color ?? "var(--color-status-blue)" }}
-							aria-hidden="true"
+						<LanePersonaBadge
+							thread={lane.thread}
+							threadId={lane.threadId}
+							variant="header"
+							showTagline
+							className="min-w-0 flex-1"
 						/>
-						<span className="truncate">{lane.thread?.name ?? lane.threadId}</span>
 						<span className="text-text-tertiary">{lane.cards.length}</span>
 					</div>
 				) : null}

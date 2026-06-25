@@ -84,6 +84,7 @@ export default defineConfig({
 			"@runtime-cline-tool-call-display": resolve(__dirname, "../src/cline-sdk/cline-tool-call-display.ts"),
 			"@runtime-home-agent-session": resolve(__dirname, "../src/core/home-agent-session.ts"),
 			"@runtime-jarvis-tool-policy": resolve(__dirname, "../src/jarvis/jarvis-tool-policy.ts"),
+			"@runtime-lane-personas": resolve(__dirname, "../src/prompts/lane-persona-options.ts"),
 			"@runtime-shortcuts": resolve(__dirname, "../src/config/shortcut-utils.ts"),
 			"@runtime-task-id": resolve(__dirname, "../src/core/task-id.ts"),
 			"@runtime-task-title": resolve(__dirname, "../src/core/task-title.ts"),

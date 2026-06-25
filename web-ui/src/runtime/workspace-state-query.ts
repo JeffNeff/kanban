@@ -1,7 +1,7 @@
 import { TRPCClientError } from "@trpc/client";
 import { createWorkspaceTrpcClient, readTrpcConflictRevision } from "@/runtime/trpc-client";
 import type {
-	RuntimeAgentId,
+	RuntimeBoardThreadCreateRequest,
 	RuntimeBoardThreadMutationResponse,
 	RuntimeWorkspaceStateResponse,
 	RuntimeWorkspaceStateSaveRequest,
@@ -44,7 +44,7 @@ export async function saveWorkspaceState(
 // broadcasts the new board state, and returns the freshly-saved state.
 export async function createBoardThread(
 	workspaceId: string,
-	input: { name: string; color: string; agentId?: RuntimeAgentId },
+	input: RuntimeBoardThreadCreateRequest,
 ): Promise<RuntimeBoardThreadMutationResponse> {
 	const trpcClient = createWorkspaceTrpcClient(workspaceId);
 	return await trpcClient.workspace.createBoardThread.mutate(input);

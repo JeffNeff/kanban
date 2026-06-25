@@ -15,6 +15,7 @@ import { DebugDialog } from "@/components/debug-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
+import { LanePersonaPickerDialog } from "@/components/lane-persona-picker-dialog";
 import { ProjectNavigationPanel } from "@/components/project-navigation-panel";
 import { RuntimeReconnectingBanner } from "@/components/runtime-reconnecting-banner";
 import { RuntimeSettingsDialog, type RuntimeSettingsSection } from "@/components/runtime-settings-dialog";
@@ -113,6 +114,7 @@ export default function App(): ReactElement {
 		(value) => value.trim() || null,
 	);
 	const [isCreatingThread, setIsCreatingThread] = useState(false);
+	const [isLanePickerOpen, setIsLanePickerOpen] = useState(false);
 	// Thread id whose tab should auto-open in rename mode (name-on-create flow).
 	const [threadPendingRename, setThreadPendingRename] = useState<string | null>(null);
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
@@ -483,31 +485,47 @@ export default function App(): ReactElement {
 		const reviewTaskIds = board.columns.find((column) => column.id === "review")?.cards.map((card) => card.id) ?? [];
 		reconcileReviewEscalations(reviewTaskIds);
 	}, [board.columns]);
-	const handleCreateThread = useCallback(async () => {
+	// The "+" opens a persona picker; the actual create happens once a persona (or
+	// "Custom") is chosen.
+	const handleCreateThread = useCallback(() => {
 		if (!currentProjectId) {
 			return;
 		}
-		setIsCreatingThread(true);
-		try {
-			const sprintCount = board.threads.filter((thread) => thread.role === "sprint").length;
-			const color = SPRINT_LANE_COLORS[sprintCount % SPRINT_LANE_COLORS.length] ?? "#4C9AFF";
-			const response = await createBoardThread(currentProjectId, {
-				name: `Sprint ${sprintCount + 1}`,
-				color,
-			});
-			if (response.thread) {
-				setActiveThreadId(response.thread.id);
-				setHomeSidebarSection("agent");
-				// Open the fresh tab in rename mode so the user can name the sprint;
-				// the auto-generated "Sprint N" stays if they just confirm.
-				setThreadPendingRename(response.thread.id);
+		setIsLanePickerOpen(true);
+	}, [currentProjectId]);
+	const handlePickLanePersona = useCallback(
+		async (personaKey: string | null) => {
+			if (!currentProjectId) {
+				return;
 			}
-		} catch (error) {
-			notifyError(error instanceof Error ? error.message : String(error));
-		} finally {
-			setIsCreatingThread(false);
-		}
-	}, [board.threads, currentProjectId, setActiveThreadId]);
+			setIsLanePickerOpen(false);
+			setIsCreatingThread(true);
+			try {
+				// A persona key lets the server derive name/color/icon (empty strings fall
+				// back to the persona). A custom lane keeps the "Sprint N" + color-cycle.
+				const sprintCount = board.threads.filter((thread) => thread.role === "sprint").length;
+				const color = SPRINT_LANE_COLORS[sprintCount % SPRINT_LANE_COLORS.length] ?? "#4C9AFF";
+				const request = personaKey
+					? { name: "", color: "", personaKey }
+					: { name: `Sprint ${sprintCount + 1}`, color };
+				const response = await createBoardThread(currentProjectId, request);
+				if (response.thread) {
+					setActiveThreadId(response.thread.id);
+					setHomeSidebarSection("agent");
+					// Custom lanes open in rename mode (the "Sprint N" default stays if the
+					// user just confirms); persona lanes already have a meaningful name.
+					if (!personaKey) {
+						setThreadPendingRename(response.thread.id);
+					}
+				}
+			} catch (error) {
+				notifyError(error instanceof Error ? error.message : String(error));
+			} finally {
+				setIsCreatingThread(false);
+			}
+		},
+		[board.threads, currentProjectId, setActiveThreadId],
+	);
 	const handleRenameThread = useCallback(
 		(threadId: string, name: string) => {
 			if (!currentProjectId) {
@@ -1327,6 +1345,14 @@ export default function App(): ReactElement {
 					taskCount={trashTaskCount}
 					onCancel={() => setIsClearTrashDialogOpen(false)}
 					onConfirm={handleConfirmClearTrash}
+				/>
+				<LanePersonaPickerDialog
+					open={isLanePickerOpen}
+					onOpenChange={setIsLanePickerOpen}
+					onPick={(personaKey) => {
+						void handlePickLanePersona(personaKey);
+					}}
+					disabled={isCreatingThread}
 				/>
 				<StartupOnboardingDialog
 					open={isStartupOnboardingDialogOpen}

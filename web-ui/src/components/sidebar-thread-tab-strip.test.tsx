@@ -92,6 +92,60 @@ describe("SidebarThreadTabStrip", () => {
 		expect(labels).toEqual(["Review / Merge", "Default Sprint", "Sprint B"]);
 	});
 
+	it("renders a persona lane with its tinted icon and persona title tooltip", () => {
+		const personaThreads: BoardThread[] = [
+			{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+			{
+				id: "qa-lane",
+				name: "Hardening Crew",
+				role: "sprint",
+				color: "#3FB950",
+				order: 1,
+				personaKey: "qa",
+				persona: {
+					key: "qa",
+					title: "QA & Test Engineering",
+					tagline: "Verification-first: repro, cover, regress.",
+					icon: "FlaskConical",
+					colorToken: "status-green",
+					color: "#3FB950",
+				},
+			},
+		];
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={personaThreads}
+				activeThreadId="qa-lane"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+			/>,
+		);
+		const qaTab = getTabButtons().find((button) => button.textContent?.startsWith("Hardening Crew"));
+		expect(qaTab).toBeDefined();
+		// The persona icon is an svg tinted with the persona's inline color.
+		const svg = qaTab?.querySelector("svg");
+		expect(svg).not.toBeNull();
+		expect((svg as SVGElement | null)?.style.color).toBeTruthy();
+		// The persona title is the badge tooltip.
+		expect(qaTab?.querySelector("span[title]")?.getAttribute("title")).toBe("QA & Test Engineering");
+	});
+
+	it("renders a color dot (not an icon) for a custom persona-less lane", () => {
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+			/>,
+		);
+		const sprintBTab = getTabButtons().find((button) => button.textContent?.startsWith("Sprint B"));
+		expect(sprintBTab?.querySelector("span.rounded-full")).not.toBeNull();
+		expect(sprintBTab?.querySelector("svg")).toBeNull();
+	});
+
 	it("renders an escalation badge for threads with escalations", () => {
 		renderStrip(
 			root,

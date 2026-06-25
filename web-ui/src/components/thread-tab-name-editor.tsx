@@ -4,6 +4,9 @@ interface ThreadTabNameEditorProps {
 	initialName: string;
 	onCommit: (name: string) => void;
 	onCancel: () => void;
+	// Fires on every keystroke with the current (untrimmed) value, so the parent can
+	// preview which persona the typed name would bind to.
+	onValueChange?: (value: string) => void;
 	className?: string;
 }
 
@@ -15,6 +18,7 @@ export function ThreadTabNameEditor({
 	initialName,
 	onCommit,
 	onCancel,
+	onValueChange,
 	className,
 }: ThreadTabNameEditorProps): React.ReactElement {
 	const [value, setValue] = useState(initialName);
@@ -56,7 +60,11 @@ export function ThreadTabNameEditor({
 			ref={inputRef}
 			value={value}
 			aria-label="Thread name"
-			onChange={(event) => setValue(event.currentTarget.value)}
+			onChange={(event) => {
+				const next = event.currentTarget.value;
+				setValue(next);
+				onValueChange?.(next);
+			}}
 			onKeyDown={(event) => {
 				if (event.key === "Enter") {
 					event.preventDefault();

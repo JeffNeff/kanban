@@ -18,6 +18,7 @@
       "@runtime-contract": ["../src/core/api-contract.ts"],
       "@runtime-home-agent-session": ["../src/core/home-agent-session.ts"],
       "@runtime-jarvis-tool-policy": ["../src/jarvis/jarvis-tool-policy.ts"],
+      "@runtime-lane-personas": ["../src/prompts/lane-persona-options.ts"],
       "@runtime-trpc": ["../src/trpc/app-router.ts"],
       "@runtime-shortcuts": ["../src/config/shortcut-utils.ts"],
       "@runtime-task-id": ["../src/core/task-id.ts"],
