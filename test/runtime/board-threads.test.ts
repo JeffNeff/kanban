@@ -8,6 +8,7 @@ import {
 	DEFAULT_SPRINT_THREAD_ID,
 	normalizeBoardThreads,
 	REVIEW_MERGE_THREAD_ID,
+	reassignBoardThreadCards,
 	removeBoardThread,
 	renameBoardThread,
 	reorderBoardThreads,
@@ -407,6 +408,59 @@ describe("removeBoardThread", () => {
 	it("throws for an unknown thread", () => {
 		const board = normalizeBoardThreads(emptyBoard());
 		expect(() => removeBoardThread(board, "ghost")).toThrow(/not found/i);
+	});
+});
+
+describe("reassignBoardThreadCards", () => {
+	function boardWithCardInSprint2() {
+		const withLane = addBoardThread(normalizeBoardThreads(emptyBoard()), {
+			name: "Sprint 2",
+			color: "#4C9AFF",
+			threadId: "sprint-2",
+		}).board;
+		const created = addTaskToColumn(withLane, "backlog", { prompt: "Task", baseRef: "main" }, () => "aaaaa111");
+		const board = setCardThreadId(created.board, created.task.id, "sprint-2");
+		return { board, taskId: created.task.id };
+	}
+
+	it("moves every card from the source lane to the target lane", () => {
+		const { board, taskId } = boardWithCardInSprint2();
+		const result = reassignBoardThreadCards(board, "sprint-2", DEFAULT_SPRINT_THREAD_ID);
+		expect(allCards(result).find((card) => card.id === taskId)?.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+	});
+
+	it("empties a non-empty lane so it can then be removed without losing cards", () => {
+		const { board, taskId } = boardWithCardInSprint2();
+		const reassigned = reassignBoardThreadCards(board, "sprint-2", DEFAULT_SPRINT_THREAD_ID);
+		const removed = removeBoardThread(reassigned, "sprint-2");
+		expect(removed.threads.some((thread) => thread.id === "sprint-2")).toBe(false);
+		expect(allCards(removed).find((card) => card.id === taskId)?.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+	});
+
+	it("is a no-op (reference-equal) when the source lane has no cards", () => {
+		const board = addBoardThread(normalizeBoardThreads(emptyBoard()), {
+			name: "Sprint 2",
+			color: "#4C9AFF",
+			threadId: "sprint-2",
+		}).board;
+		expect(reassignBoardThreadCards(board, "sprint-2", DEFAULT_SPRINT_THREAD_ID)).toBe(board);
+	});
+
+	it("rejects an unknown target thread", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => reassignBoardThreadCards(board, DEFAULT_SPRINT_THREAD_ID, "ghost")).toThrow(/not found/i);
+	});
+
+	it("rejects reassigning to the same thread", () => {
+		const board = normalizeBoardThreads(emptyBoard());
+		expect(() => reassignBoardThreadCards(board, DEFAULT_SPRINT_THREAD_ID, DEFAULT_SPRINT_THREAD_ID)).toThrow(
+			/same thread/i,
+		);
+	});
+
+	it("rejects a non-sprint target (the review/merge lane)", () => {
+		const { board } = boardWithCardInSprint2();
+		expect(() => reassignBoardThreadCards(board, "sprint-2", REVIEW_MERGE_THREAD_ID)).toThrow(/not a sprint lane/i);
 	});
 });
 

@@ -24,8 +24,10 @@ import {
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
 import { attachThreadPersonas } from "../core/board-thread-personas";
+import { isHomeAgentSessionIdForWorkspace, parseHomeAgentSessionId } from "../core/home-agent-session";
 import {
 	addBoardThread,
+	reassignBoardThreadCards,
 	removeBoardThread,
 	renameBoardThread,
 	reorderBoardThreads,
@@ -240,14 +242,20 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 	// invariant violations propagate to the caller as a rejected procedure.
 	const mutateBoardThread = async (
 		workspaceScope: { workspaceId: string; workspacePath: string },
-		mutate: (board: RuntimeWorkspaceStateResponse["board"]) => {
+		mutate: (
+			board: RuntimeWorkspaceStateResponse["board"],
+			sessions: RuntimeWorkspaceStateResponse["sessions"],
+		) => {
 			board: RuntimeWorkspaceStateResponse["board"];
 			thread: RuntimeBoardThread | null;
+			// Optionally rewrite the persisted session map in the same atomic write
+			// (used by deleteBoardThread to prune a removed lane's home-agent sessions).
+			sessions?: RuntimeWorkspaceStateResponse["sessions"];
 		},
 	): Promise<RuntimeBoardThreadMutationResponse> => {
 		const result = await mutateWorkspaceState<RuntimeBoardThread | null>(workspaceScope.workspacePath, (state) => {
-			const { board, thread } = mutate(state.board);
-			return { board, value: thread };
+			const { board, thread, sessions } = mutate(state.board, state.sessions);
+			return { board, value: thread, ...(sessions ? { sessions } : {}) };
 		});
 		// Board→client boundary: attach the resolved compact persona for rendering.
 		// The mutation wrote a persona-free board to disk; only this outbound copy
@@ -255,6 +263,62 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 		const state = { ...result.state, board: attachThreadPersonas(result.state.board) };
 		broadcastWorkspaceStateUpdated(workspaceScope, state);
 		return { state, thread: result.value };
+	};
+
+	// Best-effort teardown of a deleted lane's home-agent ("kanban agent") sessions.
+	// Stops and disposes every running session bound to the thread (native Cline +
+	// terminal-backed agents). Called AFTER the board mutation commits, so any
+	// failure here is swallowed — the lane is already gone, which is the user intent.
+	const teardownLaneAgentSessions = async (
+		workspaceScope: { workspaceId: string; workspacePath: string },
+		threadId: string,
+		persistedSessionIds: string[],
+	): Promise<void> => {
+		const sessionIds = new Set(persistedSessionIds);
+		let clineService: ClineTaskSessionService | null = null;
+		try {
+			clineService = await deps.getScopedClineTaskSessionService(workspaceScope);
+			// Union in any live session not yet reflected in the persisted map.
+			for (const summary of clineService.listSummaries()) {
+				if (
+					isHomeAgentSessionIdForWorkspace(summary.taskId, workspaceScope.workspaceId) &&
+					parseHomeAgentSessionId(summary.taskId)?.threadId === threadId
+				) {
+					sessionIds.add(summary.taskId);
+				}
+			}
+		} catch {
+			// Service unavailable — fall back to the persisted ids we already have.
+		}
+		if (sessionIds.size === 0) {
+			return;
+		}
+		let terminalManager: TerminalSessionManager | null = null;
+		try {
+			terminalManager = await deps.ensureTerminalManagerForWorkspace(
+				workspaceScope.workspaceId,
+				workspaceScope.workspacePath,
+			);
+		} catch {
+			terminalManager = null;
+		}
+		for (const sessionId of sessionIds) {
+			try {
+				await clineService?.stopTaskSession(sessionId);
+			} catch {
+				// best-effort
+			}
+			try {
+				await clineService?.disposeTaskSession(sessionId);
+			} catch {
+				// best-effort
+			}
+			try {
+				terminalManager?.stopTaskSession(sessionId);
+			} catch {
+				// best-effort
+			}
+		}
 	};
 
 	return {
@@ -291,10 +355,33 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 			workspaceScope,
 			input: RuntimeBoardThreadDeleteRequest,
 		): Promise<RuntimeBoardThreadMutationResponse> => {
-			return await mutateBoardThread(workspaceScope, (board) => {
-				const nextBoard = removeBoardThread(board, input.threadId);
-				return { board: nextBoard, thread: null };
+			const threadId = input.threadId.trim();
+			const reassignTo = input.reassignCardsToThreadId?.trim();
+			// Home-agent session ids bound to this lane, captured during the atomic
+			// mutation so their live processes can be torn down once it commits.
+			const removedSessionIds: string[] = [];
+			const response = await mutateBoardThread(workspaceScope, (board, sessions) => {
+				// Move the lane's cards out first (when requested) so a non-empty lane
+				// can be removed without losing cards; removeBoardThread still rejects
+				// the protected review/merge lane and any lane left non-empty.
+				const reassigned = reassignTo ? reassignBoardThreadCards(board, threadId, reassignTo) : board;
+				const nextBoard = removeBoardThread(reassigned, threadId);
+				const nextSessions: RuntimeWorkspaceStateResponse["sessions"] = {};
+				for (const [sessionId, summary] of Object.entries(sessions)) {
+					if (
+						isHomeAgentSessionIdForWorkspace(sessionId, workspaceScope.workspaceId) &&
+						parseHomeAgentSessionId(sessionId)?.threadId === threadId
+					) {
+						removedSessionIds.push(sessionId);
+						continue;
+					}
+					nextSessions[sessionId] = summary;
+				}
+				return { board: nextBoard, thread: null, sessions: nextSessions };
 			});
+			// The board + persisted sessions are committed; stop any live processes.
+			await teardownLaneAgentSessions(workspaceScope, threadId, removedSessionIds);
+			return response;
 		},
 		reorderBoardThreads: async (
 			workspaceScope,

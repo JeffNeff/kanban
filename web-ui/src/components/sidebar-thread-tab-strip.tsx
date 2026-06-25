@@ -1,5 +1,7 @@
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { resolveLanePersonaOption } from "@runtime-lane-personas";
-import { Plus } from "lucide-react";
+import { DEFAULT_SPRINT_THREAD_ID } from "@runtime-task-state";
+import { Ellipsis, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { LanePersonaBadge } from "@/components/lane-persona-badge";
@@ -18,6 +20,10 @@ interface SidebarThreadTabStripProps {
 	// Rename a lane. Renaming the pinned review/merge lane only changes its display
 	// name — its role and id are untouched. Omit to disable the rename affordance.
 	onRenameThread?: (threadId: string, name: string) => void;
+	// Request deletion of a sprint lane (opens the parent's confirm dialog). Omit to
+	// disable the delete affordance. The protected review/merge and default sprint
+	// lanes never expose a Delete action regardless of this prop.
+	onDeleteThread?: (threadId: string) => void;
 	// When set, the matching tab drops straight into edit mode (used by the
 	// name-on-create flow). `onAutoEditConsumed` fires once that request is applied
 	// so the parent can clear it.
@@ -30,6 +36,8 @@ interface SidebarThreadTabStripProps {
 }
 
 const TAB_BASE_CLASS = "group flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-1 text-xs font-medium";
+const MENU_ITEM_CLASS =
+	"flex items-center gap-2 rounded-sm px-2 py-1.5 text-[13px] cursor-pointer outline-none data-[highlighted]:bg-surface-3";
 
 function ThreadTab({
 	thread,
@@ -40,6 +48,7 @@ function ThreadTab({
 	onStartEdit,
 	onCommitEdit,
 	onCancelEdit,
+	onDelete,
 }: {
 	thread: BoardThread;
 	isActive: boolean;
@@ -49,6 +58,7 @@ function ThreadTab({
 	onStartEdit?: () => void;
 	onCommitEdit: (name: string) => void;
 	onCancelEdit: () => void;
+	onDelete?: () => void;
 }): React.ReactElement {
 	const isReviewMerge = thread.role === "review_merge";
 	const reviewMergeBorder = isReviewMerge ? "border-l-2 border-l-status-gold pl-1.5" : null;
@@ -65,6 +75,8 @@ function ThreadTab({
 	const livePersona = isReviewMerge ? null : resolveLanePersonaOption(draftName);
 	const editThread: BoardThread = livePersona ? { ...thread, persona: livePersona } : thread;
 
+	const [isMenuOpen, setIsMenuOpen] = useState(false);
+
 	if (isEditing) {
 		return (
 			<div className={cn(TAB_BASE_CLASS, "bg-surface-4 text-text-primary border-border", reviewMergeBorder)}>
@@ -80,37 +92,87 @@ function ThreadTab({
 		);
 	}
 
+	// The default sprint lane is re-seeded on every board load, so deleting it is a
+	// no-op; only offer Delete on removable sprint lanes.
+	const canDelete = Boolean(onDelete) && !isReviewMerge && thread.id !== DEFAULT_SPRINT_THREAD_ID;
+	const hasMenu = Boolean(onStartEdit) || canDelete;
+
 	return (
-		<button
-			type="button"
-			onClick={onSelect}
-			onDoubleClick={onStartEdit}
-			title={thread.name}
+		<div
 			className={cn(
 				TAB_BASE_CLASS,
-				"cursor-pointer",
-				isActive
-					? "bg-surface-4 text-text-primary border-border"
-					: "text-text-secondary hover:text-text-primary border-transparent",
+				isActive ? "bg-surface-4 text-text-primary border-border" : "text-text-secondary border-transparent",
 				reviewMergeBorder,
 			)}
 		>
-			<LanePersonaBadge thread={thread} threadId={thread.id} variant="tab" />
-			<LaneStatusIndicator status={laneStatus} compact />
-		</button>
+			<button
+				type="button"
+				onClick={onSelect}
+				onDoubleClick={onStartEdit}
+				title={thread.name}
+				className={cn(
+					"flex min-w-0 cursor-pointer items-center gap-1.5",
+					isActive ? "text-text-primary" : "text-text-secondary hover:text-text-primary",
+				)}
+			>
+				<LanePersonaBadge thread={thread} threadId={thread.id} variant="tab" />
+				<LaneStatusIndicator status={laneStatus} compact />
+			</button>
+			{hasMenu ? (
+				<DropdownMenu.Root open={isMenuOpen} onOpenChange={setIsMenuOpen}>
+					<DropdownMenu.Trigger asChild>
+						<button
+							type="button"
+							aria-label={`${thread.name} lane actions`}
+							className={cn(
+								"flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-text-tertiary hover:text-text-primary",
+								isMenuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+							)}
+						>
+							<Ellipsis size={12} />
+						</button>
+					</DropdownMenu.Trigger>
+					<DropdownMenu.Portal>
+						<DropdownMenu.Content
+							side="bottom"
+							align="end"
+							sideOffset={4}
+							className="z-50 min-w-[140px] rounded-md border border-border-bright bg-surface-1 p-1 shadow-lg"
+							onCloseAutoFocus={(event) => event.preventDefault()}
+						>
+							{onStartEdit ? (
+								<DropdownMenu.Item className={cn(MENU_ITEM_CLASS, "text-text-primary")} onSelect={onStartEdit}>
+									Rename
+								</DropdownMenu.Item>
+							) : null}
+							{canDelete ? (
+								<DropdownMenu.Item
+									className={cn(MENU_ITEM_CLASS, "text-status-red")}
+									onSelect={() => onDelete?.()}
+								>
+									Delete lane
+								</DropdownMenu.Item>
+							) : null}
+						</DropdownMenu.Content>
+					</DropdownMenu.Portal>
+				</DropdownMenu.Root>
+			) : null}
+		</div>
 	);
 }
 
 // Persistent tab strip for the sprint-lane home agents plus the pinned global
 // review/merge agent. The review/merge lane is always shown first and styled
 // distinctly; sprint lanes follow in board order, with a trailing "+" to mint a
-// new sprint lane. Double-clicking a tab renames it inline.
+// new sprint lane. Double-clicking a tab renames it inline; the per-tab ⋯ menu
+// exposes Rename and (for removable sprint lanes) Delete.
 export function SidebarThreadTabStrip({
 	threads,
 	activeThreadId,
 	onSelectThread,
 	onCreateThread,
 	onRenameThread,
+	onDeleteThread,
 	autoEditThreadId,
 	onAutoEditConsumed,
 	isCreatingThread = false,
@@ -167,6 +229,7 @@ export function SidebarThreadTabStrip({
 					onStartEdit={canRename ? () => setEditingThreadId(thread.id) : undefined}
 					onCommitEdit={(name) => handleCommitEdit(thread.id, name)}
 					onCancelEdit={handleCancelEdit}
+					onDelete={onDeleteThread ? () => onDeleteThread(thread.id) : undefined}
 				/>
 			))}
 			<Tooltip content="New sprint lane">

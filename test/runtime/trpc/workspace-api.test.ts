@@ -45,10 +45,13 @@ vi.mock("../../../src/state/workspace-state.js", async (importActual) => {
 	return { ...actual, mutateWorkspaceState: workspaceStateMocks.mutateWorkspaceState };
 });
 
+import { createHomeAgentSessionId } from "../../../src/core/home-agent-session";
 import {
+	addBoardThread,
 	DEFAULT_SPRINT_THREAD_ID,
 	normalizeBoardThreads,
 	REVIEW_MERGE_THREAD_ID,
+	setCardThreadId,
 } from "../../../src/core/task-board-mutations";
 import { type CreateWorkspaceApiDependencies, createWorkspaceApi } from "../../../src/trpc/workspace-api";
 
@@ -411,6 +414,7 @@ describe("createWorkspaceApi board-thread mutations", () => {
 				mutate: (state: RuntimeWorkspaceStateResponse) => {
 					board: RuntimeBoardData;
 					value: unknown;
+					sessions?: Record<string, RuntimeTaskSessionSummary>;
 					save?: boolean;
 				},
 			) => {
@@ -418,7 +422,12 @@ describe("createWorkspaceApi board-thread mutations", () => {
 				const mutation = mutate(state);
 				return {
 					value: mutation.value,
-					state: { ...state, board: mutation.board, revision: state.revision + 1 },
+					state: {
+						...state,
+						board: mutation.board,
+						sessions: mutation.sessions ?? state.sessions,
+						revision: state.revision + 1,
+					},
 					saved: mutation.save !== false,
 				};
 			},
@@ -501,6 +510,87 @@ describe("createWorkspaceApi board-thread mutations", () => {
 		await expect(api.deleteBoardThread(workspaceScope, { threadId: DEFAULT_SPRINT_THREAD_ID })).rejects.toThrow(
 			/still has/i,
 		);
+	});
+
+	it("deleteBoardThread reassigns cards, prunes the lane's sessions, and tears down its live agent", async () => {
+		const sprintSessionId = createHomeAgentSessionId("ws-1", "sprint-2", "claude");
+		const defaultSessionId = createHomeAgentSessionId("ws-1", DEFAULT_SPRINT_THREAD_ID, "claude");
+
+		// State fixture: a sprint-2 lane that owns the single card, plus home-agent
+		// sessions for both sprint-2 (to be torn down) and the default lane (kept).
+		const board = (() => {
+			const withLane = addBoardThread(boardFixture(), {
+				name: "Sprint 2",
+				color: "#4C9AFF",
+				threadId: "sprint-2",
+			}).board;
+			return setCardThreadId(withLane, "task-1", "sprint-2");
+		})();
+		const sessions: Record<string, RuntimeTaskSessionSummary> = {
+			[sprintSessionId]: createSummary({ taskId: sprintSessionId }),
+			[defaultSessionId]: createSummary({ taskId: defaultSessionId }),
+		};
+		workspaceStateMocks.mutateWorkspaceState.mockImplementationOnce(
+			async (
+				_cwd: string,
+				mutate: (state: RuntimeWorkspaceStateResponse) => {
+					board: RuntimeBoardData;
+					value: unknown;
+					sessions?: Record<string, RuntimeTaskSessionSummary>;
+					save?: boolean;
+				},
+			) => {
+				const state = { ...stateFixture(), board, sessions };
+				const mutation = mutate(state);
+				return {
+					value: mutation.value,
+					state: {
+						...state,
+						board: mutation.board,
+						sessions: mutation.sessions ?? state.sessions,
+						revision: state.revision + 1,
+					},
+					saved: true,
+				};
+			},
+		);
+
+		const stopTaskSession = vi.fn(async () => null);
+		const disposeTaskSession = vi.fn(async () => undefined);
+		const listSummaries = vi.fn(() => Object.values(sessions));
+		const terminalStop = vi.fn(() => null);
+		const api = createWorkspaceApi({
+			ensureTerminalManagerForWorkspace: vi.fn(async () => ({ stopTaskSession: terminalStop }) as never),
+			getScopedClineTaskSessionService: vi.fn(
+				async () => ({ listSummaries, stopTaskSession, disposeTaskSession }) as never,
+			),
+			broadcastRuntimeWorkspaceStateUpdated: vi.fn(),
+			broadcastRuntimeProjectsUpdated: vi.fn(),
+			buildWorkspaceStateSnapshot: vi.fn(),
+		});
+
+		const response = await api.deleteBoardThread(workspaceScope, {
+			threadId: "sprint-2",
+			reassignCardsToThreadId: DEFAULT_SPRINT_THREAD_ID,
+		});
+
+		// Lane removed, and its card reassigned to the default lane (not lost).
+		expect(response.state.board.threads.some((thread) => thread.id === "sprint-2")).toBe(false);
+		const movedCard = response.state.board.columns
+			.flatMap((column) => column.cards)
+			.find((card) => card.id === "task-1");
+		expect(movedCard?.threadId).toBe(DEFAULT_SPRINT_THREAD_ID);
+		// The lane's home-agent session is pruned from the persisted map; the default
+		// lane's session is untouched.
+		expect(response.state.sessions[sprintSessionId]).toBeUndefined();
+		expect(response.state.sessions[defaultSessionId]).toBeDefined();
+		// The live session is stopped + disposed (Cline) and the terminal stopped.
+		expect(stopTaskSession).toHaveBeenCalledWith(sprintSessionId);
+		expect(disposeTaskSession).toHaveBeenCalledWith(sprintSessionId);
+		expect(terminalStop).toHaveBeenCalledWith(sprintSessionId);
+		// The default lane's session is left alone.
+		expect(stopTaskSession).not.toHaveBeenCalledWith(defaultSessionId);
+		expect(disposeTaskSession).not.toHaveBeenCalledWith(defaultSessionId);
 	});
 
 	it("setCardThread repoints a card at another existing lane", async () => {

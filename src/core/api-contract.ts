@@ -535,6 +535,10 @@ export type RuntimeBoardThreadRenameRequest = z.infer<typeof runtimeBoardThreadR
 
 export const runtimeBoardThreadDeleteRequestSchema = z.object({
 	threadId: z.string(),
+	// When set, the lane's cards are first reassigned to this thread (the default
+	// sprint lane in practice) so a non-empty lane can be deleted without losing
+	// cards. When omitted, deletion keeps the strict "lane must be empty" rule.
+	reassignCardsToThreadId: z.string().optional(),
 });
 export type RuntimeBoardThreadDeleteRequest = z.infer<typeof runtimeBoardThreadDeleteRequestSchema>;
 

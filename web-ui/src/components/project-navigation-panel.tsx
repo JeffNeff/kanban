@@ -60,6 +60,7 @@ export function ProjectNavigationPanel({
 	onActiveThreadIdChange,
 	onCreateThread,
 	onRenameThread,
+	onDeleteThread,
 	autoEditThreadId,
 	onAutoEditConsumed,
 	isCreatingThread = false,
@@ -87,6 +88,7 @@ export function ProjectNavigationPanel({
 	onActiveThreadIdChange?: (threadId: string) => void;
 	onCreateThread?: () => void;
 	onRenameThread?: (threadId: string, name: string) => void;
+	onDeleteThread?: (threadId: string) => void;
 	autoEditThreadId?: string | null;
 	onAutoEditConsumed?: () => void;
 	isCreatingThread?: boolean;
@@ -417,6 +419,7 @@ export function ProjectNavigationPanel({
 							onSelectThread={onActiveThreadIdChange}
 							onCreateThread={onCreateThread}
 							onRenameThread={onRenameThread}
+							onDeleteThread={onDeleteThread}
 							autoEditThreadId={autoEditThreadId}
 							onAutoEditConsumed={onAutoEditConsumed}
 							isCreatingThread={isCreatingThread}

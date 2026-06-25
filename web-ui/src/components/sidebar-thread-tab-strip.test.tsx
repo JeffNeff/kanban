@@ -367,4 +367,73 @@ describe("SidebarThreadTabStrip", () => {
 		});
 		expect(getNameEditor()).toBeNull();
 	});
+
+	function laneActionLabels(): string[] {
+		return [...container.querySelectorAll<HTMLButtonElement>("button")]
+			.map((button) => button.getAttribute("aria-label"))
+			.filter((label): label is string => Boolean(label?.endsWith("lane actions")));
+	}
+
+	it("exposes a delete affordance only for removable sprint lanes", () => {
+		// With only a delete handler, a tab gets a ⋯ menu solely when it is deletable.
+		// The review/merge lane (protected) and the default sprint lane (re-seeded on
+		// every load) must never offer one.
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onDeleteThread={() => {}}
+			/>,
+		);
+		expect(laneActionLabels()).toEqual(["Sprint B lane actions"]);
+	});
+
+	it("does not render any lane-actions menu when neither rename nor delete is wired", () => {
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+			/>,
+		);
+		expect(laneActionLabels()).toEqual([]);
+	});
+
+	it("invokes onDeleteThread with the lane id when Delete lane is selected", () => {
+		const onDeleteThread = vi.fn();
+		renderStrip(
+			root,
+			<SidebarThreadTabStrip
+				threads={THREADS}
+				activeThreadId="sprint-default"
+				onSelectThread={() => {}}
+				onCreateThread={() => {}}
+				onDeleteThread={onDeleteThread}
+			/>,
+		);
+
+		const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Sprint B lane actions"]');
+		expect(trigger).not.toBeNull();
+		act(() => {
+			trigger?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+			trigger?.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+		});
+
+		const deleteItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+			(item) => item.textContent === "Delete lane",
+		);
+		expect(deleteItem, "Delete lane menu item should be rendered once the ⋯ menu opens").toBeTruthy();
+		act(() => {
+			deleteItem?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+			deleteItem?.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+			deleteItem?.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+		});
+
+		expect(onDeleteThread).toHaveBeenCalledWith("sprint-b");
+	});
 });

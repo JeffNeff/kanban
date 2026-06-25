@@ -12,6 +12,7 @@ import { CardDetailView } from "@/components/card-detail-view";
 import { ClearTrashDialog } from "@/components/clear-trash-dialog";
 import { CodeServerView } from "@/components/code-server-view";
 import { DebugDialog } from "@/components/debug-dialog";
+import { DeleteLaneDialog } from "@/components/delete-lane-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
 import { FeedbackDialog } from "@/components/feedback-dialog";
 import { GitHistoryView } from "@/components/git-history-view";
@@ -76,7 +77,12 @@ import type { RuntimeClineReasoningEffort, RuntimeTaskSessionSummary } from "@/r
 import { useRuntimeProjectConfig } from "@/runtime/use-runtime-project-config";
 import { useTerminalConnectionReady } from "@/runtime/use-terminal-connection-ready";
 import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
-import { createBoardThread, renameBoardThread, saveWorkspaceState } from "@/runtime/workspace-state-query";
+import {
+	createBoardThread,
+	deleteBoardThread,
+	renameBoardThread,
+	saveWorkspaceState,
+} from "@/runtime/workspace-state-query";
 import { applyTaskDetailClineSettingsChange, findCardSelection } from "@/state/board-state";
 import { LocalStorageKey } from "@/storage/local-storage-store";
 import { subscribeEditorTab } from "@/stores/editor-tab-store";
@@ -133,6 +139,10 @@ export default function App(): ReactElement {
 	const [isLanePickerOpen, setIsLanePickerOpen] = useState(false);
 	// Thread id whose tab should auto-open in rename mode (name-on-create flow).
 	const [threadPendingRename, setThreadPendingRename] = useState<string | null>(null);
+	// Thread id awaiting delete confirmation (drives the DeleteLaneDialog) and the
+	// id of the lane whose delete mutation is currently in flight.
+	const [pendingDeleteThreadId, setPendingDeleteThreadId] = useState<string | null>(null);
+	const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
 	const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -556,6 +566,54 @@ export default function App(): ReactElement {
 	const handleThreadRenameEditConsumed = useCallback(() => {
 		setThreadPendingRename(null);
 	}, []);
+	// The ⋯ → "Delete lane" action just opens the confirm dialog; the mutation runs
+	// on confirm.
+	const handleRequestDeleteThread = useCallback((threadId: string) => {
+		setPendingDeleteThreadId(threadId);
+	}, []);
+	const handleCancelDeleteThread = useCallback(() => {
+		setPendingDeleteThreadId(null);
+	}, []);
+	const handleConfirmDeleteThread = useCallback(() => {
+		if (!currentProjectId || !pendingDeleteThreadId) {
+			return;
+		}
+		const threadId = pendingDeleteThreadId;
+		setDeletingThreadId(threadId);
+		void (async () => {
+			try {
+				// Reassign any cards to the default lane so a non-empty lane deletes
+				// losslessly; the server also tears down the lane's home agent.
+				await deleteBoardThread(currentProjectId, {
+					threadId,
+					reassignCardsToThreadId: DEFAULT_SPRINT_THREAD_ID,
+				});
+				// If the deleted lane was active, fall back to the default lane (the
+				// effectiveActiveThreadId memo already guards a stale id, but keep the
+				// stored value tidy).
+				setActiveThreadId((current) => (current === threadId ? DEFAULT_SPRINT_THREAD_ID : current));
+				setPendingDeleteThreadId(null);
+			} catch (error) {
+				notifyError(error instanceof Error ? error.message : String(error));
+			} finally {
+				setDeletingThreadId((current) => (current === threadId ? null : current));
+			}
+		})();
+	}, [currentProjectId, pendingDeleteThreadId, setActiveThreadId]);
+	const pendingDeleteThread = useMemo(
+		() =>
+			pendingDeleteThreadId ? (board.threads.find((thread) => thread.id === pendingDeleteThreadId) ?? null) : null,
+		[board.threads, pendingDeleteThreadId],
+	);
+	const pendingDeleteCardCount = useMemo(() => {
+		if (!pendingDeleteThreadId) {
+			return 0;
+		}
+		return board.columns.reduce(
+			(total, column) => total + column.cards.filter((card) => card.threadId === pendingDeleteThreadId).length,
+			0,
+		);
+	}, [board.columns, pendingDeleteThreadId]);
 	const homeSidebarAgentPanel = useHomeSidebarAgentPanel({
 		currentProjectId,
 		hasNoProjects,
@@ -1012,6 +1070,7 @@ export default function App(): ReactElement {
 							void handleCreateThread();
 						}}
 						onRenameThread={handleRenameThread}
+						onDeleteThread={handleRequestDeleteThread}
 						autoEditThreadId={threadPendingRename}
 						onAutoEditConsumed={handleThreadRenameEditConsumed}
 						isCreatingThread={isCreatingThread}
@@ -1373,6 +1432,13 @@ export default function App(): ReactElement {
 						void handlePickLanePersona(personaKey);
 					}}
 					disabled={isCreatingThread}
+				/>
+				<DeleteLaneDialog
+					thread={pendingDeleteThread}
+					cardCount={pendingDeleteCardCount}
+					isPending={pendingDeleteThreadId !== null && deletingThreadId === pendingDeleteThreadId}
+					onCancel={handleCancelDeleteThread}
+					onConfirm={handleConfirmDeleteThread}
 				/>
 				<StartupOnboardingDialog
 					open={isStartupOnboardingDialogOpen}

@@ -60,7 +60,9 @@ export async function renameBoardThread(
 
 export async function deleteBoardThread(
 	workspaceId: string,
-	input: { threadId: string },
+	// `reassignCardsToThreadId` moves the lane's cards to another lane (the default
+	// sprint lane) before deletion, so a non-empty lane can be removed losslessly.
+	input: { threadId: string; reassignCardsToThreadId?: string },
 ): Promise<RuntimeBoardThreadMutationResponse> {
 	const trpcClient = createWorkspaceTrpcClient(workspaceId);
 	return await trpcClient.workspace.deleteBoardThread.mutate(input);

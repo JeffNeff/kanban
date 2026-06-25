@@ -984,6 +984,53 @@ export function removeBoardThread(board: RuntimeBoardData, threadId: string): Ru
 	};
 }
 
+// Move every card currently in `fromThreadId` to `toThreadId` in a single pass.
+// Used to empty a lane before deleting it so a non-empty lane can be removed
+// without losing cards. `toThreadId` must be an existing sprint lane and must
+// differ from `fromThreadId`. Cards keep their column (a trashed card stays
+// trashed); only their lane binding changes.
+export function reassignBoardThreadCards(
+	board: RuntimeBoardData,
+	fromThreadId: string,
+	toThreadId: string,
+): RuntimeBoardData {
+	const from = fromThreadId.trim();
+	const to = toThreadId.trim();
+	if (from === to) {
+		throw new Error("Cards cannot be reassigned to the same thread.");
+	}
+	const target = board.threads.find((thread) => thread.id === to);
+	if (!target) {
+		throw new Error(`Board thread "${toThreadId}" not found.`);
+	}
+	if (target.role !== "sprint") {
+		throw new Error(`Board thread "${toThreadId}" is not a sprint lane.`);
+	}
+	let changed = false;
+	const columns = board.columns.map((column) => {
+		let columnChanged = false;
+		const cards = column.cards.map((card) => {
+			if (card.threadId !== from) {
+				return card;
+			}
+			columnChanged = true;
+			return { ...card, threadId: to };
+		});
+		if (!columnChanged) {
+			return column;
+		}
+		changed = true;
+		return { ...column, cards };
+	});
+	if (!changed) {
+		return board;
+	}
+	return {
+		...board,
+		columns,
+	};
+}
+
 export function setCardThreadId(board: RuntimeBoardData, taskId: string, threadId: string): RuntimeBoardData {
 	const normalizedTaskId = taskId.trim();
 	const normalizedThreadId = threadId.trim();
