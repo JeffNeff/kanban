@@ -61,6 +61,9 @@ export async function saveRuntimeConfig(
 		// Write-only. Stored server-side via the Jarvis credential service for the
 		// secondary openai-realtime provider; never echoed back in the response.
 		jarvisApiKey?: string | null;
+		// Write-only. The primary gemini-live provider's Vertex service-account JSON,
+		// stored server-side via the Jarvis credential service; never echoed back.
+		jarvisVertexServiceAccountKey?: string | null;
 	},
 ): Promise<RuntimeConfigResponse> {
 	const trpcClient = getRuntimeTrpcClient(workspaceId);

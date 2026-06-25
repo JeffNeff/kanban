@@ -16,23 +16,23 @@
 // then reply with a correctly-shaped (id-less) tool response and assert Vertex
 // does NOT close with 1007 (c).
 //
-// It needs a running Kanban server AND a Vertex credential, so it SKIPS cleanly
-// when either is absent and runs when both are present. It targets an external
+// It needs a running Kanban server AND a Vertex credential configured on that
+// server (the SA JSON now lives in the server's credential store, not a host
+// file the test can read), so it SKIPS cleanly unless the operator asserts the
+// target is configured via JARVIS_E2E_VERTEX_CONFIGURED=1. It targets an external
 // server by env (not the playwright `baseURL`/`webServer`); it launches its own
 // Chromium with fake media + ignoreHTTPSErrors rather than the shared fixtures.
 //
 // To run it locally against the live server (mirrors the board agent's harness):
 //   JARVIS_E2E_BASE_URL=https://127.0.0.1:3484 \
 //   JARVIS_E2E_WORKSPACE_ID=<workspaceId> \
+//   JARVIS_E2E_VERTEX_CONFIGURED=1 \
 //   JARVIS_E2E_PASSCODE=<passcode-if-remote-mode> \
 //   npm --prefix web-ui run e2e -- jarvis-live
-// (the target server must have Jarvis enabled with the gemini-live provider).
-import { existsSync } from "node:fs";
-
+// (the target server must have Jarvis enabled with the gemini-live provider and
+// its Vertex service-account key pasted into Settings).
 import { chromium, expect, test } from "@playwright/test";
 
-/** Default Vertex SA key path — source of truth: JARVIS_DEFAULT_VERTEX_KEY_FILE. */
-const DEFAULT_VERTEX_KEY_FILE = "/home/support/gcr_key.json";
 const DEFAULT_LIVE_MODEL = "gemini-live-2.5-flash-native-audio";
 
 interface E2eConfig {
@@ -44,10 +44,14 @@ interface E2eConfig {
 
 type E2eGate = { ok: true; config: E2eConfig } | { ok: false; reason: string };
 
-/** True when a Vertex service-account key is present (server-side credential). */
-function hasVertexCredential(): boolean {
-	const fromEnv = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-	return existsSync(fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_VERTEX_KEY_FILE);
+/**
+ * True when the operator asserts the target server has its Vertex credential
+ * configured. The SA JSON lives in the server's credential store now, so the
+ * test process cannot introspect it from the filesystem.
+ */
+function serverVertexConfigured(): boolean {
+	const flag = process.env.JARVIS_E2E_VERTEX_CONFIGURED?.trim().toLowerCase();
+	return flag === "1" || flag === "true" || flag === "yes";
 }
 
 /** Resolve run-vs-skip from env + credential presence, with an actionable reason. */
@@ -58,13 +62,14 @@ function resolveGate(): E2eGate {
 		return {
 			ok: false,
 			reason:
-				"Set JARVIS_E2E_BASE_URL and JARVIS_E2E_WORKSPACE_ID (and a Vertex credential) to run the Jarvis Live e2e.",
+				"Set JARVIS_E2E_BASE_URL and JARVIS_E2E_WORKSPACE_ID (and JARVIS_E2E_VERTEX_CONFIGURED=1) to run the Jarvis Live e2e.",
 		};
 	}
-	if (!hasVertexCredential()) {
+	if (!serverVertexConfigured()) {
 		return {
 			ok: false,
-			reason: `No Vertex credential found (GOOGLE_APPLICATION_CREDENTIALS or ${DEFAULT_VERTEX_KEY_FILE}); skipping Jarvis Live e2e.`,
+			reason:
+				"Set JARVIS_E2E_VERTEX_CONFIGURED=1 once the target server has its Vertex service-account key configured; skipping Jarvis Live e2e.",
 		};
 	}
 	return {

@@ -8,11 +8,17 @@ import {
 	type JarvisVertexAuthClientFactory,
 } from "../../../src/jarvis/jarvis-realtime-service";
 
-const VERTEX_KEY_FILE = "/tmp/fake-gcr_key.json";
+const SERVICE_ACCOUNT_JSON = JSON.stringify({
+	type: "service_account",
+	project_id: "bermuda-office",
+	client_email: "jarvis@bermuda-office.iam.gserviceaccount.com",
+	private_key: "-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n",
+});
 
 function createCredentialServiceStub(overrides: Partial<JarvisCredentialService> = {}): JarvisCredentialService {
 	return {
-		getVertexKeyFilePath: () => VERTEX_KEY_FILE,
+		getVertexServiceAccountJson: async () => SERVICE_ACCOUNT_JSON,
+		setVertexServiceAccountKey: async () => {},
 		isVertexConfigured: async () => true,
 		getProjectId: async () => "bermuda-office",
 		getOpenAiApiKey: async () => null,
@@ -69,7 +75,7 @@ describe("createJarvisRealtimeService", () => {
 			expect(result.voice).toBe("Aoede");
 		}
 		expect(createVertexAuthClient).toHaveBeenCalledWith({
-			keyFile: VERTEX_KEY_FILE,
+			credentialsJson: SERVICE_ACCOUNT_JSON,
 			scopes: JARVIS_VERTEX_OAUTH_SCOPE,
 		});
 	});
@@ -77,7 +83,7 @@ describe("createJarvisRealtimeService", () => {
 	it("fails closed when the Vertex credential is not configured", async () => {
 		const createVertexAuthClient = vi.fn();
 		const service = createJarvisRealtimeService({
-			credentialService: createCredentialServiceStub({ isVertexConfigured: async () => false }),
+			credentialService: createCredentialServiceStub({ getVertexServiceAccountJson: async () => null }),
 			createVertexAuthClient: createVertexAuthClient as unknown as JarvisVertexAuthClientFactory,
 		});
 

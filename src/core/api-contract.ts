@@ -1291,6 +1291,11 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	// secondary openai-realtime provider and stripped before any config write;
 	// it is never echoed back in runtimeConfigResponseSchema.
 	jarvisApiKey: z.string().nullable().optional(),
+	// Write-only. The primary gemini-live provider's Vertex service-account JSON,
+	// stored server-side via the Jarvis credential service (mode 600) and stripped
+	// before any config write; never echoed back. Only `jarvisCredentialConfigured`
+	// reflects its presence.
+	jarvisVertexServiceAccountKey: z.string().nullable().optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
 

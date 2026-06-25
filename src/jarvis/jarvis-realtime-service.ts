@@ -1,17 +1,20 @@
 // Mints the short-lived realtime access token for a Jarvis voice session.
 //
-// PRIMARY (gemini-live): resolves the Vertex service account via ADC and mints a
-// short-lived OAuth2 access token (scope cloud-platform) using google-auth-library.
-// This token is broadly scoped, so it is consumed ONLY by the backend Live
-// WebSocket proxy (built in the realtime task) and is NEVER returned to the
-// browser. The tRPC layer maps the result through
-// runtimeJarvisRealtimeSessionResponseSchema, which intentionally omits the token.
+// PRIMARY (gemini-live): reads the stored Vertex service-account JSON (entered in
+// Settings, never a host file) and mints a short-lived OAuth2 access token (scope
+// cloud-platform) using google-auth-library inline `credentials`. This token is
+// broadly scoped, so it is consumed ONLY by the backend Live WebSocket proxy
+// (built in the realtime task) and is NEVER returned to the browser. The tRPC
+// layer maps the result through runtimeJarvisRealtimeSessionResponseSchema, which
+// intentionally omits the token.
 //
 // SECONDARY (openai-realtime): a clearly-marked branch behind the same seam that
 // exchanges the stored API key for an OpenAI ephemeral client secret via fetch.
 //
 // Enforcement: jarvisEnabled gate + a per-workspace mint rate limit (modeled on
 // the passcode-manager limiter shape). Secrets and audio are never logged.
+
+import type { JWTInput } from "google-auth-library";
 import { GoogleAuth } from "google-auth-library";
 import type { RuntimeJarvisRealtimeProvider } from "../core/api-contract";
 import type { JarvisCredentialService } from "./jarvis-credential-service";
@@ -68,7 +71,10 @@ export interface JarvisVertexAuthClient {
 	mintAccessToken(): Promise<JarvisVertexAccessToken>;
 }
 
-export type JarvisVertexAuthClientFactory = (input: { keyFile: string; scopes: string }) => JarvisVertexAuthClient;
+export type JarvisVertexAuthClientFactory = (input: {
+	credentialsJson: string;
+	scopes: string;
+}) => JarvisVertexAuthClient;
 
 export interface CreateJarvisRealtimeServiceOptions {
 	credentialService: JarvisCredentialService;
@@ -95,8 +101,8 @@ export interface JarvisRealtimeService {
 	resetRateLimit(workspaceId?: string): void;
 }
 
-const defaultVertexAuthClientFactory: JarvisVertexAuthClientFactory = ({ keyFile, scopes }) => {
-	const auth = new GoogleAuth({ keyFile, scopes });
+const defaultVertexAuthClientFactory: JarvisVertexAuthClientFactory = ({ credentialsJson, scopes }) => {
+	const auth = new GoogleAuth({ credentials: JSON.parse(credentialsJson) as JWTInput, scopes });
 	return {
 		mintAccessToken: async (): Promise<JarvisVertexAccessToken> => {
 			const client = await auth.getClient();
@@ -169,11 +175,12 @@ export function createJarvisRealtimeService(options: CreateJarvisRealtimeService
 	});
 
 	const mintVertexToken = async (base: JarvisRealtimeMintBase): Promise<JarvisRealtimeMintResult> => {
-		if (!(await credentialService.isVertexConfigured())) {
+		const credentialsJson = await credentialService.getVertexServiceAccountJson();
+		if (!credentialsJson) {
 			return { ...base, ok: false, error: "Vertex credential is not configured." };
 		}
 		const authClient = createVertexAuthClient({
-			keyFile: credentialService.getVertexKeyFilePath(),
+			credentialsJson,
 			scopes: JARVIS_VERTEX_OAUTH_SCOPE,
 		});
 		const { token, expiresAt } = await authClient.mintAccessToken();

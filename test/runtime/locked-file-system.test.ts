@@ -1,3 +1,4 @@
+import { chmodSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -178,6 +179,30 @@ describe("LockedFileSystem", () => {
 			).rejects.toThrow("EACCES");
 			expect(lockfileMocks.lock).toHaveBeenCalledTimes(1);
 			expect(onWaiting).not.toHaveBeenCalled();
+		} finally {
+			tempDir.cleanup();
+		}
+	});
+
+	it("writeJsonFileAtomic honors the mode option so a secret is never created at a looser mode", async () => {
+		if (process.platform === "win32") {
+			return;
+		}
+		const tempDir = createTempDir("kanban-locked-fs-");
+		try {
+			const filePath = join(tempDir.path, "secret.json");
+			const lockedFileSystem = new LockedFileSystem();
+
+			// Fresh create: the file must end up at exactly 0o600 (and, because the temp
+			// file is created with the mode up front, never transiently at 0o644).
+			await lockedFileSystem.writeJsonFileAtomic(filePath, { apiKey: "sk-secret" }, { lock: null, mode: 0o600 });
+			expect(statSync(filePath).mode & 0o777).toBe(0o600);
+
+			// Unchanged-content fast path re-asserts the mode: loosen it, write the same
+			// content, and it must be tightened back to 0o600 without a content rewrite.
+			chmodSync(filePath, 0o644);
+			await lockedFileSystem.writeJsonFileAtomic(filePath, { apiKey: "sk-secret" }, { lock: null, mode: 0o600 });
+			expect(statSync(filePath).mode & 0o777).toBe(0o600);
 		} finally {
 			tempDir.cleanup();
 		}

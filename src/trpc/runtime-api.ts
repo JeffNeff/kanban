@@ -188,12 +188,24 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		},
 		saveConfig: async (workspaceScope, input) => {
 			const parsed = parseRuntimeConfigSaveRequest(input);
-			// The realtime API key (secondary openai-realtime provider) is write-only:
-			// store it via the credential service and STRIP it before it can reach
-			// writeRuntimeGlobalConfigFile / config.json. `null` clears it.
-			const { jarvisApiKey, ...configUpdates } = parsed;
+			// The realtime credentials are write-only: store them via the credential
+			// service and STRIP them before they can reach writeRuntimeGlobalConfigFile /
+			// config.json. `null` clears them.
+			//   - jarvisApiKey: secondary openai-realtime provider's API key.
+			//   - jarvisVertexServiceAccountKey: primary gemini-live provider's SA JSON.
+			const { jarvisApiKey, jarvisVertexServiceAccountKey, ...configUpdates } = parsed;
 			if (jarvisApiKey !== undefined) {
 				await jarvisCredentialService.setOpenAiApiKey(jarvisApiKey);
+			}
+			if (jarvisVertexServiceAccountKey !== undefined) {
+				try {
+					await jarvisCredentialService.setVertexServiceAccountKey(jarvisVertexServiceAccountKey);
+				} catch (error) {
+					throw new TRPCError({
+						code: "BAD_REQUEST",
+						message: error instanceof Error ? error.message : "Invalid Vertex service-account key.",
+					});
+				}
 			}
 			let nextRuntimeConfig: RuntimeConfigState;
 			if (workspaceScope) {

@@ -83,6 +83,13 @@ function delay(ms: number): Promise<void> {
 export interface AtomicTextWriteOptions {
 	lock?: LockRequest | null;
 	executable?: boolean;
+	/**
+	 * POSIX permission bits applied to the file. The temp file is created with this
+	 * mode (so a secret never lands on disk at the umask-default 0o644 before a
+	 * later chmod), and the mode is re-asserted after rename and on the
+	 * unchanged-content fast path. Use 0o600 for credential files.
+	 */
+	mode?: number;
 }
 
 const compromisedLockfilePaths = new Set<string>();
@@ -219,14 +226,28 @@ export class LockedFileSystem {
 				if (options.executable) {
 					await chmod(path, 0o755);
 				}
+				// Re-assert the restricted mode even when the content is unchanged, so a
+				// legacy file written before `mode` was honored gets tightened.
+				if (options.mode !== undefined) {
+					await chmod(path, options.mode);
+				}
 				return;
 			}
 			await mkdir(dirname(path), { recursive: true });
 			const tempPath = `${path}.tmp.${process.pid}.${Date.now()}.${randomUUID()}`;
-			await writeFile(tempPath, content, "utf8");
+			// Create the temp file with the target mode up front (0o600 is umask-safe)
+			// so a secret is never briefly readable at 0o644 before a post-hoc chmod.
+			await writeFile(
+				tempPath,
+				content,
+				options.mode !== undefined ? { encoding: "utf8", mode: options.mode } : "utf8",
+			);
 			await rename(tempPath, path);
 			if (options.executable) {
 				await chmod(path, 0o755);
+			}
+			if (options.mode !== undefined) {
+				await chmod(path, options.mode);
 			}
 		};
 		if (lockRequest) {

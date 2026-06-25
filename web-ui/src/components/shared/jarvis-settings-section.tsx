@@ -2,9 +2,9 @@
 //
 // All state and persistence live in use-runtime-settings-jarvis-controller.ts;
 // this renders the enable/provider/model/voice controls, the per-provider
-// credential affordance (read-only Vertex status for gemini-live, masked
-// write-only API key for openai-realtime), and the proactivity + destructive
-// action toggles. Styling uses design tokens, Radix Switch/Select and lucide.
+// write-only credential affordance (Vertex service-account JSON for gemini-live,
+// masked API key for openai-realtime), and the proactivity + destructive action
+// toggles. Styling uses design tokens, Radix Switch/Select and lucide.
 import * as RadixSelect from "@radix-ui/react-select";
 import * as RadixSwitch from "@radix-ui/react-switch";
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ShieldCheck, ShieldQuestion } from "lucide-react";
@@ -126,7 +126,7 @@ function VertexCredentialRow({ configured, known }: { configured: boolean; known
 		<div className="flex items-center gap-2 rounded-md border border-status-orange/30 bg-status-orange/5 px-3 py-2">
 			<AlertTriangle size={16} className="text-status-orange shrink-0" />
 			<span className="text-[13px] text-text-primary">
-				Vertex credential: not configured — add the service-account key on the host.
+				Vertex credential: not configured — paste the service-account JSON below.
 			</span>
 		</div>
 	);
@@ -194,6 +194,53 @@ function OpenAiKeyField({
 	);
 }
 
+function VertexServiceAccountKeyField({
+	serviceAccountKey,
+	onServiceAccountKeyChange,
+	configured,
+	known,
+	disabled,
+}: {
+	serviceAccountKey: string;
+	onServiceAccountKeyChange: (value: string) => void;
+	configured: boolean;
+	known: boolean;
+	disabled: boolean;
+}): ReactElement {
+	const showConfigured = known && configured;
+	return (
+		<div className="min-w-0">
+			<div className="mb-1 flex items-center justify-between gap-2">
+				<p className="text-text-secondary text-[12px] m-0">Vertex service-account key</p>
+				{!known ? (
+					<span className="inline-flex items-center gap-1 text-[12px] text-text-tertiary">Save to verify</span>
+				) : showConfigured ? (
+					<span className="inline-flex items-center gap-1 text-[12px] text-status-green">
+						<CheckCircle2 size={13} /> Configured
+					</span>
+				) : (
+					<span className="inline-flex items-center gap-1 text-[12px] text-text-tertiary">
+						<AlertTriangle size={13} className="text-status-orange" /> Not set
+					</span>
+				)}
+			</div>
+			<textarea
+				value={serviceAccountKey}
+				onChange={(event) => onServiceAccountKeyChange(event.target.value)}
+				placeholder={showConfigured ? "Saved — paste a new key to replace" : "Paste service-account JSON"}
+				disabled={disabled}
+				autoComplete="off"
+				spellCheck={false}
+				rows={4}
+				className="w-full resize-y rounded-md border border-border bg-surface-2 px-2 py-1.5 font-mono text-[12px] text-text-primary placeholder:text-text-tertiary focus:border-border-focus focus:outline-none disabled:opacity-40"
+			/>
+			<p className="text-text-tertiary text-[11px] mt-1 mb-0">
+				Stored server-side (never returned to the browser). Write-only and clears after saving.
+			</p>
+		</div>
+	);
+}
+
 export function JarvisSettingsSection({
 	controller,
 	controlsDisabled,
@@ -244,6 +291,13 @@ export function JarvisSettingsSection({
 			) : (
 				<>
 					<VertexCredentialRow configured={controller.credentialConfigured} known={credentialKnownForProvider} />
+					<VertexServiceAccountKeyField
+						serviceAccountKey={controller.vertexServiceAccountKey}
+						onServiceAccountKeyChange={controller.setVertexServiceAccountKey}
+						configured={controller.credentialConfigured}
+						known={credentialKnownForProvider}
+						disabled={controlsDisabled}
+					/>
 					<div className="min-w-0">
 						<p className="text-text-secondary text-[12px] mt-0 mb-1">Vertex region</p>
 						<JarvisSelect

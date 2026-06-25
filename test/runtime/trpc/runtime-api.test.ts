@@ -3172,8 +3172,8 @@ describe("createRuntimeApi Jarvis config + realtime", () => {
 		cleanupHome = created.cleanup;
 		process.env.HOME = tempHome;
 		process.env.USERPROFILE = tempHome;
-		// Point ADC at a non-existent key so vertex resolution is deterministic.
-		process.env.GOOGLE_APPLICATION_CREDENTIALS = join(tempHome, "no-such-key.json");
+		// Vertex credentials are store-based now: with an empty temp home nothing is
+		// stored, so isVertexConfigured() is deterministically false.
 		delete process.env.JARVIS_REALTIME_API_KEY;
 	});
 
@@ -3223,6 +3223,50 @@ describe("createRuntimeApi Jarvis config + realtime", () => {
 
 		const credsRaw = readFileSync(join(tempHome, ".cline", "kanban", "jarvis-credentials.json"), "utf8");
 		expect(credsRaw).toContain("sk-realtime-secret");
+	});
+
+	it("stores jarvisVertexServiceAccountKey via the credential file, strips it from config.json, and reports configured", async () => {
+		const serviceAccountJson = JSON.stringify({
+			type: "service_account",
+			project_id: "bermuda-office",
+			client_email: "jarvis@bermuda-office.iam.gserviceaccount.com",
+			private_key: "-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n",
+		});
+		const api = createJarvisApi();
+		// buildRuntimeConfigResponse is mocked in this suite, so the credential
+		// status surfaces as the boolean argument it is called with (computed from
+		// the real credential service), not via the (mocked) return value.
+		agentRegistryMocks.buildRuntimeConfigResponse.mockClear();
+		await api.saveConfig(null, {
+			jarvisEnabled: true,
+			jarvisRealtimeProvider: "gemini-live",
+			jarvisVertexServiceAccountKey: serviceAccountJson,
+		});
+
+		// The response builder is told the gemini-live credential is configured, and
+		// never receives the raw key material.
+		expect(agentRegistryMocks.buildRuntimeConfigResponse).toHaveBeenCalledTimes(1);
+		const builderCall = agentRegistryMocks.buildRuntimeConfigResponse.mock.calls.at(-1) ?? [];
+		expect(builderCall[2]).toBe(true);
+		expect(JSON.stringify(builderCall)).not.toContain("private_key");
+
+		const configRaw = readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8");
+		expect(configRaw).not.toContain("private_key");
+		expect(configRaw).not.toContain("jarvisVertexServiceAccountKey");
+
+		const credsRaw = readFileSync(join(tempHome, ".cline", "kanban", "jarvis-credentials.json"), "utf8");
+		expect(JSON.parse(credsRaw)).toMatchObject({
+			providers: { "gemini-live": { serviceAccountJson } },
+		});
+	});
+
+	it("rejects an invalid jarvisVertexServiceAccountKey with a 400 and writes nothing", async () => {
+		const api = createJarvisApi();
+		await expect(
+			api.saveConfig(null, { jarvisRealtimeProvider: "gemini-live", jarvisVertexServiceAccountKey: "not json" }),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+		expect(existsSync(join(tempHome, ".cline", "kanban", "jarvis-credentials.json"))).toBe(false);
 	});
 
 	it("mintJarvisRealtimeToken refuses when Jarvis is disabled and returns no token", async () => {

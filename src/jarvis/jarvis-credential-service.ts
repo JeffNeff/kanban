@@ -1,27 +1,24 @@
 // Server-only resolution and storage of the Jarvis realtime credential.
 //
-// Two provider credentials live behind one seam:
-//   - gemini-live (primary): a Google service-account key resolved via
-//     Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, default
-//     /home/support/gcr_key.json). The SA JSON is read ONLY to derive the
-//     non-secret project id; the key material is never returned or logged.
-//   - openai-realtime (secondary): a user-entered API key persisted to
-//     ~/.cline/kanban/jarvis-credentials.json (mode 600), env fallback
+// Two provider credentials live behind one seam, BOTH persisted to
+// ~/.cline/kanban/jarvis-credentials.json (mode 600) and never read from any
+// host key file:
+//   - gemini-live (primary): a Google service-account JSON pasted into Settings.
+//     The stored JSON is read server-side to mint a Vertex OAuth token (inline
+//     `credentials`, no temp file) and to derive the non-secret project id; the
+//     key material is never returned or logged.
+//   - openai-realtime (secondary): a user-entered API key, env fallback
 //     JARVIS_REALTIME_API_KEY. getOpenAiApiKey is only ever called server-side
 //     by the realtime token mint; the key is never added to a response schema.
 //
 // Nothing here is ever serialized into config.json or any browser-facing
 // response — the only browser-visible signal is the `isConfigured` boolean.
-import { chmod, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeJarvisRealtimeProvider } from "../core/api-contract";
 import { lockedFileSystem } from "../fs/locked-file-system";
 
-/** Default Vertex service-account key path when GOOGLE_APPLICATION_CREDENTIALS is unset. */
-export const JARVIS_DEFAULT_VERTEX_KEY_FILE = "/home/support/gcr_key.json";
-
-const VERTEX_KEY_FILE_ENV = "GOOGLE_APPLICATION_CREDENTIALS";
 const VERTEX_PROJECT_ENV_VARS = ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GCP_PROJECT"] as const;
 const OPENAI_API_KEY_ENV = "JARVIS_REALTIME_API_KEY";
 
@@ -31,21 +28,27 @@ const CREDENTIALS_FILENAME = "jarvis-credentials.json";
 const CREDENTIALS_FILE_MODE = 0o600;
 const CREDENTIALS_VERSION = 1 as const;
 
-// Persisted shape, keyed per provider so additional secondary providers can be
-// added without a migration. Only the openai-realtime branch is written today.
+// Persisted shape, keyed per provider so additional providers can be added
+// without a migration.
 interface JarvisCredentialsFileShape {
 	version: typeof CREDENTIALS_VERSION;
 	providers?: {
+		"gemini-live"?: { serviceAccountJson?: string };
 		"openai-realtime"?: { apiKey?: string };
 	};
 }
 
 export interface JarvisCredentialService {
-	/** Resolved absolute path to the Vertex SA key file (existence not guaranteed). */
-	getVertexKeyFilePath(): string;
-	/** True when the Vertex SA key file is present and readable. */
+	/** Server-only: the stored Vertex service-account JSON, or null. Never expose to the browser. */
+	getVertexServiceAccountJson(): Promise<string | null>;
+	/**
+	 * Persist (or clear, when null/empty) the Vertex service-account JSON at mode 600.
+	 * Throws if the value is not parseable service-account JSON.
+	 */
+	setVertexServiceAccountKey(serviceAccountJson: string | null): Promise<void>;
+	/** True when a Vertex service-account JSON is stored. */
 	isVertexConfigured(): Promise<boolean>;
-	/** Non-secret Vertex project id (from the SA JSON or a GCP project env var), or null. */
+	/** Non-secret Vertex project id (from the stored SA JSON or a GCP project env var), or null. */
 	getProjectId(): Promise<string | null>;
 	/** Server-only: the stored OpenAI realtime key (file or env), or null. Never expose to the browser. */
 	getOpenAiApiKey(): Promise<string | null>;
@@ -59,11 +62,6 @@ export interface JarvisCredentialService {
 
 function getCredentialsFilePath(): string {
 	return join(homedir(), RUNTIME_HOME_PARENT_DIR, RUNTIME_HOME_DIR, CREDENTIALS_FILENAME);
-}
-
-function resolveVertexKeyFilePath(): string {
-	const fromEnv = process.env[VERTEX_KEY_FILE_ENV]?.trim();
-	return fromEnv && fromEnv.length > 0 ? fromEnv : JARVIS_DEFAULT_VERTEX_KEY_FILE;
 }
 
 function readProjectIdFromEnv(): string | null {
@@ -93,26 +91,80 @@ function normalizeApiKey(value: unknown): string | null {
 	return trimmed.length > 0 ? trimmed : null;
 }
 
-export function createJarvisCredentialService(): JarvisCredentialService {
-	const getVertexKeyFilePath = (): string => resolveVertexKeyFilePath();
+/**
+ * Validate and normalize a pasted Vertex service-account key. Returns the
+ * trimmed JSON string, or throws with a user-facing message when it is not
+ * parseable service-account JSON (surfaced by saveConfig as a 400). An empty
+ * value normalizes to null (clear the stored credential).
+ */
+function normalizeServiceAccountJson(value: string | null): string | null {
+	const trimmed = value?.trim();
+	if (!trimmed) {
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed);
+	} catch {
+		throw new Error("Service-account key must be valid JSON.");
+	}
+	if (!parsed || typeof parsed !== "object") {
+		throw new Error("Service-account key must be a JSON object.");
+	}
+	const { client_email, private_key } = parsed as { client_email?: unknown; private_key?: unknown };
+	if (typeof client_email !== "string" || client_email.trim().length === 0) {
+		throw new Error('Service-account key is missing "client_email".');
+	}
+	if (typeof private_key !== "string" || private_key.trim().length === 0) {
+		throw new Error('Service-account key is missing "private_key".');
+	}
+	return trimmed;
+}
 
-	const isVertexConfigured = async (): Promise<boolean> => {
-		// Reading the file (rather than statting it) also confirms readability,
-		// which is what the realtime mint actually needs.
-		try {
-			await readFile(getVertexKeyFilePath(), "utf8");
-			return true;
-		} catch {
-			return false;
-		}
+export function createJarvisCredentialService(): JarvisCredentialService {
+	const getVertexServiceAccountJson = async (): Promise<string | null> => {
+		const stored = await readJsonFile<JarvisCredentialsFileShape>(getCredentialsFilePath());
+		const value = stored?.providers?.["gemini-live"]?.serviceAccountJson;
+		return typeof value === "string" && value.trim().length > 0 ? value : null;
 	};
 
+	const setVertexServiceAccountKey = async (serviceAccountJson: string | null): Promise<void> => {
+		const path = getCredentialsFilePath();
+		const normalized = normalizeServiceAccountJson(serviceAccountJson);
+		await lockedFileSystem.withLock({ path, type: "file" }, async () => {
+			const existing = (await readJsonFile<JarvisCredentialsFileShape>(path)) ?? {
+				version: CREDENTIALS_VERSION,
+			};
+			const providers = { ...existing.providers };
+			if (normalized) {
+				providers["gemini-live"] = { serviceAccountJson: normalized };
+			} else {
+				delete providers["gemini-live"];
+			}
+			const next: JarvisCredentialsFileShape = {
+				version: CREDENTIALS_VERSION,
+				...(Object.keys(providers).length > 0 ? { providers } : {}),
+			};
+			await lockedFileSystem.writeJsonFileAtomic(path, next, { lock: null, mode: CREDENTIALS_FILE_MODE });
+		});
+	};
+
+	const isVertexConfigured = async (): Promise<boolean> => (await getVertexServiceAccountJson()) !== null;
+
 	const getProjectId = async (): Promise<string | null> => {
-		const fromFile = await readJsonFile<{ project_id?: unknown; quota_project_id?: unknown }>(getVertexKeyFilePath());
-		const candidates = [fromFile?.project_id, fromFile?.quota_project_id];
-		for (const candidate of candidates) {
-			if (typeof candidate === "string" && candidate.trim().length > 0) {
-				return candidate.trim();
+		const raw = await getVertexServiceAccountJson();
+		if (raw) {
+			let parsed: { project_id?: unknown; quota_project_id?: unknown } | null = null;
+			try {
+				parsed = JSON.parse(raw) as { project_id?: unknown; quota_project_id?: unknown };
+			} catch {
+				parsed = null;
+			}
+			const candidates = [parsed?.project_id, parsed?.quota_project_id];
+			for (const candidate of candidates) {
+				if (typeof candidate === "string" && candidate.trim().length > 0) {
+					return candidate.trim();
+				}
 			}
 		}
 		return readProjectIdFromEnv();
@@ -144,8 +196,7 @@ export function createJarvisCredentialService(): JarvisCredentialService {
 				version: CREDENTIALS_VERSION,
 				...(Object.keys(providers).length > 0 ? { providers } : {}),
 			};
-			await lockedFileSystem.writeJsonFileAtomic(path, next, { lock: null });
-			await chmod(path, CREDENTIALS_FILE_MODE);
+			await lockedFileSystem.writeJsonFileAtomic(path, next, { lock: null, mode: CREDENTIALS_FILE_MODE });
 		});
 	};
 
@@ -156,7 +207,8 @@ export function createJarvisCredentialService(): JarvisCredentialService {
 	};
 
 	return {
-		getVertexKeyFilePath,
+		getVertexServiceAccountJson,
+		setVertexServiceAccountKey,
 		isVertexConfigured,
 		getProjectId,
 		getOpenAiApiKey,
