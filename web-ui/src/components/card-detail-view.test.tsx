@@ -3,8 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CardDetailView } from "@/components/card-detail-view";
+import { getTerminalThemeColors } from "@/hooks/use-theme";
 import { LocalStorageKey } from "@/storage/local-storage-store";
-import { TERMINAL_THEME_COLORS } from "@/terminal/theme-colors";
 import type { BoardCard, BoardColumn, CardSelection } from "@/types";
 
 const mockUseRuntimeWorkspaceChanges = vi.fn();
@@ -647,7 +647,7 @@ describe("CardDetailView", () => {
 		const lastCall = mockAgentTerminalPanel.mock.calls.at(-1);
 		expect(lastCall?.[0]).toMatchObject({
 			panelBackgroundColor: "var(--color-surface-0)",
-			terminalBackgroundColor: TERMINAL_THEME_COLORS.surfacePrimary,
+			terminalBackgroundColor: getTerminalThemeColors().surfacePrimary,
 		});
 	});
 

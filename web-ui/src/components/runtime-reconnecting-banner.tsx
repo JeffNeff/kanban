@@ -17,7 +17,7 @@ export function RuntimeReconnectingBanner(): ReactElement {
 		>
 			<div className="pointer-events-auto flex items-center gap-2 rounded-md border border-border-bright bg-surface-2 px-3 py-1.5 text-[13px] text-text-secondary shadow-lg">
 				<Spinner size={14} />
-				<span>Reconnecting to Cline…</span>
+				<span>Reconnecting to VibeMogMaxxer…</span>
 			</div>
 		</div>
 	);

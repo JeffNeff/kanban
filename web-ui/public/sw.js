@@ -1,4 +1,4 @@
-// Service worker for the Cline PWA.
+// Service worker for the VibeMogMaxxer PWA.
 // Catches navigation failures (server not running / crashed) and serves a
 // branded fallback page that auto-refreshes once the server is reachable.
 
@@ -7,11 +7,11 @@ const FALLBACK_HTML = `<!doctype html>
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
-<title>Cline</title>
+<title>VibeMogMaxxer</title>
 <style>
   *{margin:0;padding:0;box-sizing:border-box}
   body{
-    background:#1F2428;
+    background:#0A1326;
     color:#6E7681;
     font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;
     display:flex;
@@ -49,7 +49,7 @@ const FALLBACK_HTML = `<!doctype html>
     <line x1="12" x2="12" y1="8" y2="12"/>
     <line x1="12" x2="12.01" y1="16" y2="16"/>
   </svg>
-  <h3>Waiting for Cline</h3>
+  <h3>Waiting for VibeMogMaxxer</h3>
   <p>Run <code style="background:#2D3339;padding:2px 6px;border-radius:4px;font-size:13px">cline</code> in your terminal to start the server.</p>
   <div class="spinner"></div>
   <p id="cert-hint" style="display:none;margin-top:12px;color:#D29922;font-size:13px;line-height:1.5;max-width:420px">

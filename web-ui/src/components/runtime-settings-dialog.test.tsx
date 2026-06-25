@@ -338,7 +338,9 @@ describe("RuntimeSettingsDialog", () => {
 
 		expect(handleOpenChange).toHaveBeenCalledWith(false);
 		expect(window.localStorage.getItem("kanban.theme")).toBeNull();
-		expect(document.documentElement.getAttribute("data-theme")).toBeNull();
+		// Reverting restores the default theme, which is now VibeMogMaxxer (a
+		// named theme that sets the data-theme attribute, rather than clearing it).
+		expect(document.documentElement.getAttribute("data-theme")).toBe("vibemogmaxxer");
 	});
 
 	it("persists theme selection only after clicking save", async () => {

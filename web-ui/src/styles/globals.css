@@ -59,6 +59,60 @@
 
 /* --- Dark themes ----------------------------------------------------- */
 
+/* VibeMogMaxxer — old-school Windows Media Player 8/9: glossy blue-black
+   chrome, aqua/cyan glow, silver bevels, gel buttons, rounder corners.
+   This is the default look; the glossy chrome skin lives in the scoped
+   section further down so the other themes stay flat and correct. */
+[data-theme="vibemogmaxxer"] {
+	/* Surfaces — deep blue-black chrome */
+	--color-surface-0: #0A1326;
+	--color-surface-1: #0F1B33;
+	--color-surface-2: #15223D;
+	--color-surface-3: #1C2C4C;
+	--color-surface-4: #25385E;
+
+	/* Borders — chrome silver / aqua focus */
+	--color-border: #243456;
+	--color-border-bright: #3A5488;
+	--color-border-focus: #33CCFF;
+	--color-divider: #060B17;
+
+	/* Text — blue-white */
+	--color-text-primary: #EAF4FF;
+	--color-text-secondary: #93AFD4;
+	--color-text-tertiary: #5E739B;
+
+	/* Accent — WMP aqua; accent-2 — visualizer teal-green */
+	--color-accent: #2FB7FF;
+	--color-accent-hover: #5FCBFF;
+	--color-accent-fg: #04121F;
+	--color-accent-2: #44E0B0;
+	--color-accent-2-hover: #6BEDC4;
+	--color-accent-2-fg: #04121F;
+
+	/* Rounder, organic feel */
+	--radius-md: 8px;
+	--radius-lg: 12px;
+	--radius-xl: 16px;
+
+	/* Era-appropriate type via system fonts (no font loading) */
+	--font-sans: "Trebuchet MS", "Tahoma", "Segoe UI", Verdana, sans-serif;
+
+	/* Skin vars — consumed only by the scoped glossy chrome below */
+	--wmp-chrome: linear-gradient(180deg, #1B2E52 0%, #13213D 50%, #0C1730 100%);
+	--wmp-glass: linear-gradient(
+		180deg,
+		rgba(255, 255, 255, 0.18) 0%,
+		rgba(255, 255, 255, 0.05) 48%,
+		rgba(0, 0, 0, 0.1) 52%,
+		rgba(0, 0, 0, 0.26) 100%
+	);
+	--wmp-bevel-raised: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+		0 1px 2px rgba(0, 0, 0, 0.45);
+	--wmp-bevel-inset: inset 0 1px 3px rgba(0, 0, 0, 0.6);
+	--wmp-glow: 0 0 0 1px rgba(51, 204, 255, 0.4), 0 0 12px rgba(51, 204, 255, 0.45);
+}
+
 [data-theme="graphite"] {
 	--color-surface-0: #1E1E1E;
 	--color-surface-1: #252526;
@@ -393,6 +447,61 @@ body,
 
 .kb-board-card-dependency-target {
 	box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+/* -- VibeMogMaxxer (WMP 8/9) glossy chrome skin ------------------------- */
+/* Every selector is scoped to the theme so the other themes stay flat. */
+
+[data-theme="vibemogmaxxer"] body {
+	background-image: radial-gradient(120% 80% at 50% -10%, rgba(47, 183, 255, 0.12), transparent 60%);
+}
+
+[data-theme="vibemogmaxxer"] .kb-top-bar {
+	background-image: var(--wmp-chrome);
+	box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.1);
+}
+
+/* `section[data-column-id]` (not bare [data-column-id]): card shells and the
+   inline-task-editor wrapper also carry data-column-id, and must keep their own
+   card styling rather than inherit the column chrome + bevel. */
+[data-theme="vibemogmaxxer"] section[data-column-id] {
+	background-image: var(--wmp-chrome);
+	box-shadow: var(--wmp-bevel-raised);
+}
+
+[data-theme="vibemogmaxxer"] .kb-board-card-shell > div {
+	background-image: var(--wmp-glass);
+	box-shadow: var(--wmp-bevel-raised);
+}
+
+[data-theme="vibemogmaxxer"] .kb-board-card-shell > div:hover,
+[data-theme="vibemogmaxxer"] .kb-board-card-shell[data-selected="true"] > div {
+	box-shadow: var(--wmp-bevel-raised), var(--wmp-glow);
+}
+
+/* Restore the drag-lift: Tailwind's `.shadow-lg` (added while dragging) would
+   otherwise be overridden by the resting bevel rule above. */
+[data-theme="vibemogmaxxer"] .kb-board-card-shell > div.shadow-lg {
+	box-shadow: var(--wmp-bevel-raised), 0 12px 28px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="vibemogmaxxer"] .kb-btn {
+	background-image: var(--wmp-glass);
+	box-shadow: var(--wmp-bevel-raised);
+}
+
+[data-theme="vibemogmaxxer"] .kb-btn:active:not(:disabled) {
+	box-shadow: var(--wmp-bevel-inset);
+}
+
+[data-theme="vibemogmaxxer"] [role="dialog"] {
+	background-image: var(--wmp-chrome);
+	box-shadow: var(--wmp-bevel-raised), 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+
+[data-theme="vibemogmaxxer"] *::-webkit-scrollbar-thumb {
+	background: var(--wmp-chrome);
+	border-radius: 6px;
 }
 
 /* -- Dependency overlay -- */
@@ -1226,5 +1335,72 @@ body.kb-dependency-link-mode {
 	.kb-top-bar [data-radix-collection-item] {
 		-webkit-app-region: no-drag;
 		app-region: no-drag;
+	}
+}
+
+/* -- Nyan Cat easter egg ------------------------------------------------ */
+/* A cat occasionally flies across the whole screen. Pointer-events are off so
+   it never blocks interaction; spawning is gated on prefers-reduced-motion in
+   the overlay component. */
+
+.nyan-overlay {
+	position: fixed;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: 9999;
+}
+
+.nyan-flyer {
+	position: absolute;
+	left: 0;
+	will-change: transform;
+	animation-name: nyan-fly;
+	animation-timing-function: linear;
+	animation-fill-mode: forwards;
+	animation-iteration-count: 1;
+}
+
+@keyframes nyan-fly {
+	from {
+		transform: translateX(-300px) scale(var(--nyan-scale, 1));
+	}
+	to {
+		transform: translateX(calc(100vw + 60px)) scale(var(--nyan-scale, 1));
+	}
+}
+
+.nyan-cat-sprite {
+	display: block;
+	animation: nyan-bob 0.28s steps(2) infinite;
+}
+
+@keyframes nyan-bob {
+	from {
+		transform: translateY(0);
+	}
+	to {
+		transform: translateY(3px);
+	}
+}
+
+.nyan-cat-sprite .nyan-legs {
+	animation: nyan-step 0.22s steps(2) infinite;
+}
+
+.nyan-cat-sprite .nyan-trail {
+	animation: nyan-step 0.24s steps(2) infinite;
+}
+
+.nyan-cat-sprite .nyan-tail {
+	animation: nyan-step 0.3s steps(2) infinite;
+}
+
+@keyframes nyan-step {
+	from {
+		transform: translateY(-2px);
+	}
+	to {
+		transform: translateY(2px);
 	}
 }

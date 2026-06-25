@@ -17,6 +17,7 @@ import { FeedbackDialog } from "@/components/feedback-dialog";
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { LanePersonaPickerDialog } from "@/components/lane-persona-picker-dialog";
+import { NyanCatOverlay } from "@/components/nyan-cat/nyan-cat-overlay";
 import { ProjectNavigationPanel } from "@/components/project-navigation-panel";
 import { RuntimeReconnectingBanner } from "@/components/runtime-reconnecting-banner";
 import { RuntimeSettingsDialog, type RuntimeSettingsSection } from "@/components/runtime-settings-dialog";
@@ -1096,7 +1097,7 @@ export default function App(): ReactElement {
 										<FolderOpen size={48} strokeWidth={1} />
 										<h3 className="text-sm font-semibold text-text-primary">No projects yet</h3>
 										<p className="text-[13px] text-text-secondary">
-											Add a git repository to start using Kanban.
+											Add a git repository to start using VibeMogMaxxer.
 										</p>
 										<Button
 											variant="primary"
@@ -1413,6 +1414,7 @@ export default function App(): ReactElement {
 					</AlertDialogFooter>
 				</AlertDialog>
 			</div>
+			<NyanCatOverlay />
 		</LayoutCustomizationsProvider>
 	);
 }

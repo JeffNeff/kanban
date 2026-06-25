@@ -7,6 +7,7 @@ import { LocalStorageKey, readLocalStorageItem, writeLocalStorageItem } from "@/
 // ---------------------------------------------------------------------------
 
 export type ThemeId =
+	| "vibemogmaxxer"
 	| "default"
 	| "graphite"
 	| "midnight"
@@ -39,6 +40,16 @@ export interface ThemeDefinition {
 
 export const THEMES: readonly ThemeDefinition[] = [
 	/* Dark */
+	{
+		id: "vibemogmaxxer",
+		label: "VibeMogMaxxer",
+		group: "dark",
+		accent: "#2FB7FF",
+		accent2: "#44E0B0",
+		surface: "#0A1326",
+		accentFg: "#04121F",
+		accent2Fg: "#04121F",
+	},
 	{
 		id: "default",
 		label: "Default",
@@ -181,6 +192,15 @@ export interface ThemeTerminalColors {
 
 /** Terminal hex colors keyed by theme id. */
 const TERMINAL_COLORS_BY_THEME: Record<ThemeId, ThemeTerminalColors> = {
+	vibemogmaxxer: {
+		textPrimary: "#EAF4FF",
+		surfacePrimary: "#0A1326",
+		surfaceRaised: "#0F1B33",
+		selectionBackground: "#2FB7FF4D",
+		selectionForeground: "#ffffff",
+		selectionInactiveBackground: "#15223D66",
+		isLightBackground: false,
+	},
 	default: {
 		textPrimary: "#E6EDF3",
 		surfacePrimary: "#1F2428",
@@ -338,7 +358,7 @@ function applyThemeChange(themeId: ThemeId): void {
 
 export function readStoredThemeId(): ThemeId {
 	const stored = readLocalStorageItem(LocalStorageKey.Theme);
-	return isThemeId(stored) ? stored : "default";
+	return isThemeId(stored) ? stored : "vibemogmaxxer";
 }
 
 export function applyThemeToDocument(themeId: ThemeId): void {
