@@ -23,6 +23,7 @@ import {
 	parseWorktreeDeleteRequest,
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
+import { attachThreadPersonas } from "../core/board-thread-personas";
 import {
 	addBoardThread,
 	removeBoardThread,
@@ -30,6 +31,7 @@ import {
 	reorderBoardThreads,
 	setCardThreadId,
 } from "../core/task-board-mutations";
+import { getLanePersona } from "../prompts/lane-personas";
 import {
 	invalidateGitRepositoryInfoCache,
 	mutateWorkspaceState,
@@ -247,8 +249,12 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 			const { board, thread } = mutate(state.board);
 			return { board, value: thread };
 		});
-		broadcastWorkspaceStateUpdated(workspaceScope, result.state);
-		return { state: result.state, thread: result.value };
+		// Board→client boundary: attach the resolved compact persona for rendering.
+		// The mutation wrote a persona-free board to disk; only this outbound copy
+		// (broadcast + returned to the caller) carries `persona`.
+		const state = { ...result.state, board: attachThreadPersonas(result.state.board) };
+		broadcastWorkspaceStateUpdated(workspaceScope, state);
+		return { state, thread: result.value };
 	};
 
 	return {
@@ -257,10 +263,16 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 			input: RuntimeBoardThreadCreateRequest,
 		): Promise<RuntimeBoardThreadMutationResponse> => {
 			return await mutateBoardThread(workspaceScope, (board) => {
+				// When the picker passes a persona key, default name/color from the
+				// persona (an empty/omitted name or color falls back to it) and store
+				// the key on the lane so the persona survives a later rename.
+				const personaKey = input.personaKey?.trim();
+				const persona = personaKey ? getLanePersona(personaKey) : null;
 				const { board: nextBoard, thread } = addBoardThread(board, {
-					name: input.name,
-					color: input.color,
+					name: input.name.trim() || persona?.title || input.name,
+					color: input.color.trim() || persona?.color || input.color,
 					...(input.agentId ? { agentId: input.agentId } : {}),
+					...(persona ? { personaKey: persona.key } : {}),
 				});
 				return { board: nextBoard, thread };
 			});
@@ -481,10 +493,13 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 				for (const summary of terminalManager.listSummaries()) {
 					input.sessions[summary.taskId] = summary;
 				}
-				const response = await saveWorkspaceState(workspaceScope.workspacePath, input);
+				const saved = await saveWorkspaceState(workspaceScope.workspacePath, input);
 				// The saved response already carries the board and the live-session
 				// overlay we just wrote, so hand it to the broadcast directly instead
 				// of forcing it to re-read and re-parse the same state from disk.
+				// Attach personas at this board→client boundary (disk stays
+				// persona-free).
+				const response = { ...saved, board: attachThreadPersonas(saved.board) };
 				broadcastWorkspaceStateUpdated(workspaceScope, response);
 				return response;
 			} catch (error) {

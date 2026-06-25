@@ -1717,6 +1717,7 @@ describe("createRuntimeApi startTaskSession", () => {
 				threadId: "sprint-default",
 				name: "sprint-default",
 				taskIds: [],
+				siblings: [],
 			},
 		});
 	});

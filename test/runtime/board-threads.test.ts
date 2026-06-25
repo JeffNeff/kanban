@@ -119,11 +119,18 @@ describe("normalizeBoardThreads — legacy migration", () => {
 describe("buildDefaultSprintThreads — genesis seed", () => {
 	it("seeds the named default sprint lanes with the protected fallback first", () => {
 		const seeded = buildDefaultSprintThreads();
-		expect(seeded.map((thread) => ({ id: thread.id, name: thread.name, order: thread.order }))).toEqual([
-			{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", order: 1 },
-			{ id: "sprint-qa", name: "QA", order: 2 },
-			{ id: "sprint-docs", name: "Documentation", order: 3 },
-			{ id: "sprint-compliance", name: "Compliance Audit", order: 4 },
+		expect(
+			seeded.map((thread) => ({
+				id: thread.id,
+				name: thread.name,
+				order: thread.order,
+				personaKey: thread.personaKey,
+			})),
+		).toEqual([
+			{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", order: 1, personaKey: "devops" },
+			{ id: "sprint-qa", name: "QA", order: 2, personaKey: "qa" },
+			{ id: "sprint-docs", name: "Documentation", order: 3, personaKey: "documentation" },
+			{ id: "sprint-compliance", name: "Compliance Audit", order: 4, personaKey: "compliance-audit" },
 		]);
 		expect(seeded.every((thread) => thread.role === "sprint")).toBe(true);
 	});
@@ -180,13 +187,84 @@ describe("normalizeBoardThreads — idempotency", () => {
 			dependencies: [],
 			threads: [
 				{ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
-				{ id: DEFAULT_SPRINT_THREAD_ID, name: "Sprint 1", role: "sprint", color: "#4C9AFF", order: 1 },
+				// sprint-default already carries its persona key, and sprint-2 is a custom
+				// lane outside the seed map — so normalization is a true no-op.
+				{
+					id: DEFAULT_SPRINT_THREAD_ID,
+					name: "Sprint 1",
+					role: "sprint",
+					color: "#4C9AFF",
+					order: 1,
+					personaKey: "devops",
+				},
 				{ id: "sprint-2", name: "Sprint 2", role: "sprint", color: "#4C9AFF", order: 2 },
 			],
 		};
 		const result = normalizeBoardThreads(board);
 		expect(result).toBe(board);
 		expect(allCards(result)[0]?.threadId).toBe("sprint-2");
+	});
+
+	it("backfills personaKey for the seeded lanes on the first pass, then stabilizes", () => {
+		// A legacy board with the seeded lane ids but no personaKey (created before
+		// personas were first-class). sprint-custom is outside the seed map.
+		const legacy: RuntimeBoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+			threads: [
+				{ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+				{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", role: "sprint", color: "#4C9AFF", order: 1 },
+				{ id: "sprint-qa", name: "QA", role: "sprint", color: "#3FB950", order: 2 },
+				{ id: "sprint-custom", name: "Frontend", role: "sprint", color: "#4C9AFF", order: 3 },
+			],
+		};
+		const personaKeyById = (board: RuntimeBoardData) =>
+			Object.fromEntries(board.threads.map((thread) => [thread.id, thread.personaKey]));
+
+		// First pass: the two seeded ids gain their persona; custom + review/merge stay
+		// untouched. A new board object is emitted (backfill changed it).
+		const once = normalizeBoardThreads(legacy);
+		expect(once).not.toBe(legacy);
+		expect(personaKeyById(once)).toEqual({
+			[REVIEW_MERGE_THREAD_ID]: undefined,
+			[DEFAULT_SPRINT_THREAD_ID]: "devops",
+			"sprint-qa": "qa",
+			"sprint-custom": undefined,
+		});
+
+		// Second pass is a true no-op (reference-equal) — backfill never re-fires.
+		expect(normalizeBoardThreads(once)).toBe(once);
+	});
+
+	it("never overwrites an explicit persona key on a renamed seeded lane", () => {
+		// The drift fix: a seeded lane renamed away from its persona name keeps the key.
+		const board: RuntimeBoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+			threads: [
+				{ id: REVIEW_MERGE_THREAD_ID, name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+				{
+					id: "sprint-qa",
+					name: "Hardening Crew",
+					role: "sprint",
+					color: "#3FB950",
+					order: 1,
+					personaKey: "qa",
+				},
+			],
+		};
+		const result = normalizeBoardThreads(board);
+		expect(result.threads.find((thread) => thread.id === "sprint-qa")?.personaKey).toBe("qa");
 	});
 
 	it("backfills cards that reference an unknown thread", () => {

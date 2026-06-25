@@ -29,13 +29,24 @@ const DEFAULT_SPRINT_THREAD_COLOR = "#4C9AFF"; // status-blue
 // the protected fallback home for cards that don't name a (known) thread —
 // normalizeBoardThreads guarantees it always exists. The remaining named lanes are
 // seeded once at genesis, so they can be renamed or deleted later without
-// normalization re-adding them.
-const DEFAULT_SPRINT_THREAD_SPECS: ReadonlyArray<{ id: string; name: string; color: string }> = [
-	{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", color: DEFAULT_SPRINT_THREAD_COLOR },
-	{ id: "sprint-qa", name: "QA", color: "#3FB950" }, // status-green
-	{ id: "sprint-docs", name: "Documentation", color: "#A371F7" }, // status-purple
-	{ id: "sprint-compliance", name: "Compliance Audit", color: "#D29922" }, // status-orange
+// normalization re-adding them. `personaKey` binds each seeded lane to a curated
+// persona as a first-class stored property (so the persona survives a rename).
+const DEFAULT_SPRINT_THREAD_SPECS: ReadonlyArray<{ id: string; name: string; color: string; personaKey: string }> = [
+	{ id: DEFAULT_SPRINT_THREAD_ID, name: "Devops", color: DEFAULT_SPRINT_THREAD_COLOR, personaKey: "devops" },
+	{ id: "sprint-qa", name: "QA", color: "#3FB950", personaKey: "qa" }, // status-green
+	{ id: "sprint-docs", name: "Documentation", color: "#A371F7", personaKey: "documentation" }, // status-purple
+	{ id: "sprint-compliance", name: "Compliance Audit", color: "#D29922", personaKey: "compliance-audit" }, // status-orange
 ];
+
+// The personaKey backfill map, derived from the seed specs so it stays in lockstep
+// with them. normalizeBoardThreads uses it to lazily bind the four known seeded
+// lane ids to their persona on legacy boards — and ONLY those ids, ONLY when the
+// key is absent, so an explicit/renamed persona is never overwritten and custom
+// lanes are never touched. This is a plain string map (no persona-registry import)
+// so task-board-mutations stays browser-bundle-safe.
+const SEEDED_PERSONA_KEY_BY_ID: Readonly<Record<string, string>> = Object.fromEntries(
+	DEFAULT_SPRINT_THREAD_SPECS.map((spec) => [spec.id, spec.personaKey]),
+);
 
 export interface RuntimeCreateTaskInput {
 	taskId?: string;
@@ -729,7 +740,24 @@ export function buildDefaultSprintThreads(): RuntimeBoardThread[] {
 		role: "sprint",
 		color: spec.color,
 		order: index + 1,
+		personaKey: spec.personaKey,
 	}));
+}
+
+// Idempotent personaKey backfill for a single thread: bind one of the four known
+// seeded lane ids to its persona when (and only when) it has no key yet. Returns
+// the same reference when nothing changes so normalizeBoardThreads stabilizes on a
+// second pass. Never overwrites an explicit/renamed key and never touches custom
+// lanes (ids outside SEEDED_PERSONA_KEY_BY_ID).
+function backfillThreadPersonaKey(thread: RuntimeBoardThread): RuntimeBoardThread {
+	if (thread.personaKey !== undefined) {
+		return thread;
+	}
+	const seededKey = SEEDED_PERSONA_KEY_BY_ID[thread.id];
+	if (!seededKey) {
+		return thread;
+	}
+	return { ...thread, personaKey: seededKey };
 }
 
 function countCardsInThread(board: RuntimeBoardData, threadId: string): number {
@@ -764,12 +792,14 @@ export function normalizeBoardThreads(board: RuntimeBoardData): RuntimeBoardData
 
 	// At least one sprint lane, and always the default sprint lane specifically so
 	// the card backfill below has a valid home. Existing sprint lanes keep their
-	// identity and order.
+	// identity and order. The personaKey backfill binds the four known seeded lanes
+	// to their persona without disturbing custom/renamed lanes; mapping reuses the
+	// same thread reference when nothing changes so a second pass is a no-op.
 	const existingSprintThreads = existingThreads.filter((thread) => thread.role === "sprint");
 	const hasDefaultSprint = existingSprintThreads.some((thread) => thread.id === DEFAULT_SPRINT_THREAD_ID);
-	const sprintThreads = hasDefaultSprint
-		? existingSprintThreads
-		: [buildDefaultSprintThread(), ...existingSprintThreads];
+	const sprintThreads = (
+		hasDefaultSprint ? existingSprintThreads : [buildDefaultSprintThread(), ...existingSprintThreads]
+	).map(backfillThreadPersonaKey);
 
 	const threads = [reviewMergeThread, ...sprintThreads];
 	const knownThreadIds = new Set(threads.map((thread) => thread.id));
@@ -811,6 +841,10 @@ export interface RuntimeAddBoardThreadInput {
 	color: string;
 	agentId?: RuntimeAgentId;
 	threadId?: string;
+	// Curated persona binding for the new lane. The caller (createBoardThread)
+	// resolves the persona and defaults name/color from it before calling here; this
+	// module only stores the key (no persona-registry import keeps it browser-safe).
+	personaKey?: string;
 }
 
 export interface RuntimeAddBoardThreadResult {
@@ -839,6 +873,7 @@ export function addBoardThread(
 	}
 	const id = explicitId || createUniqueThreadId(existingIds, randomId);
 	const maxOrder = board.threads.reduce((max, thread) => Math.max(max, thread.order), 0);
+	const personaKey = input.personaKey?.trim();
 	const thread: RuntimeBoardThread = {
 		id,
 		name,
@@ -846,6 +881,7 @@ export function addBoardThread(
 		color,
 		order: maxOrder + 1,
 		...(input.agentId ? { agentId: input.agentId } : {}),
+		...(personaKey ? { personaKey } : {}),
 	};
 	return {
 		board: {

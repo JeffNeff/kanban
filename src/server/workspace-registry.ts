@@ -7,6 +7,7 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
+import { attachThreadPersonas } from "../core/board-thread-personas";
 import {
 	listWorkspaceIndexEntries,
 	loadWorkspaceBoardByIdCached,
@@ -360,7 +361,11 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		for (const summary of terminalManager.listSummaries()) {
 			response.sessions[summary.taskId] = summary;
 		}
-		return response;
+		// Board→client boundary: resolve each lane's persona for rendering. The
+		// persisted board (loadWorkspaceState) keeps only `personaKey`; the snapshot
+		// and every state-stream broadcast that falls back to it carry the compact
+		// `persona`.
+		return { ...response, board: attachThreadPersonas(response.board) };
 	};
 
 	const buildProjectsPayload = async (preferredCurrentProjectId: string | null) => {

@@ -158,6 +158,29 @@ function normalizeRuntimeTaskClineSettings(input: {
 export const runtimeBoardThreadRoleSchema = z.enum(["sprint", "review_merge"]);
 export type RuntimeBoardThreadRole = z.infer<typeof runtimeBoardThreadRoleSchema>;
 
+// The compact, browser-safe view of a curated lane persona. The full persona
+// registry (`src/prompts/lane-personas.ts`) is server-only — it pulls the long
+// prompt sections and the bundled compliance corpus — so the server resolves each
+// lane's persona and ships this small shape to clients on the thread snapshot. This
+// schema is the single source of truth for the wire shape; the registry's
+// `toCompactPersona` produces it and `LanePersona` enriches it with server-only
+// fields.
+export const compactLanePersonaSchema = z.object({
+	/** Persona key, e.g. "qa" (matches the registry `LanePersona.key`). */
+	key: z.string(),
+	/** Human-readable specialty label, e.g. "QA & Test Engineering". */
+	title: z.string(),
+	/** Short tagline (≤ ~60 chars) for compact UI surfaces. */
+	tagline: z.string(),
+	/** Lucide icon name, e.g. "FlaskConical". */
+	icon: z.string(),
+	/** Design-token name, e.g. "status-green". */
+	colorToken: z.string(),
+	/** Hex color (matches the seed lane color), e.g. "#3FB950". */
+	color: z.string(),
+});
+export type CompactLanePersona = z.infer<typeof compactLanePersonaSchema>;
+
 export const runtimeBoardThreadSchema = z.object({
 	id: z.string().regex(/^[A-Za-z0-9_-]+$/),
 	name: z.string(),
@@ -165,6 +188,14 @@ export const runtimeBoardThreadSchema = z.object({
 	color: z.string(),
 	order: z.number(),
 	agentId: runtimeAgentIdSchema.optional(),
+	// First-class, stored persona binding. Seeded/backfilled for the curated default
+	// lanes; survives a lane rename (unlike name-matching). Optional so legacy boards
+	// and custom lanes parse unchanged.
+	personaKey: z.string().optional(),
+	// Resolved compact persona, attached at the board→client snapshot boundary for
+	// rendering. NEVER persisted — the server derives it from `personaKey`/name on
+	// the way out and strips it on the way in.
+	persona: compactLanePersonaSchema.optional(),
 });
 export type RuntimeBoardThread = z.infer<typeof runtimeBoardThreadSchema>;
 
@@ -490,6 +521,9 @@ export const runtimeBoardThreadCreateRequestSchema = z.object({
 	name: z.string(),
 	color: z.string(),
 	agentId: runtimeAgentIdSchema.optional(),
+	// When set to a curated persona key, the server defaults name/color from the
+	// persona and stores the key on the new lane (see createBoardThread).
+	personaKey: z.string().optional(),
 });
 export type RuntimeBoardThreadCreateRequest = z.infer<typeof runtimeBoardThreadCreateRequestSchema>;
 

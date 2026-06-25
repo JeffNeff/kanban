@@ -443,10 +443,40 @@ describe("createWorkspaceApi board-thread mutations", () => {
 		const response = await api.createBoardThread(workspaceScope, { name: "Sprint 2", color: "#4C9AFF" });
 
 		expect(response.thread).toMatchObject({ name: "Sprint 2", role: "sprint" });
+		expect(response.thread?.personaKey).toBeUndefined();
 		expect(response.state.board.threads.some((thread) => thread.id === response.thread?.id)).toBe(true);
 		expect(workspaceStateMocks.mutateWorkspaceState).toHaveBeenCalledWith("/tmp/repo", expect.any(Function));
 		expect(broadcastState).toHaveBeenCalledWith("ws-1", "/tmp/repo", { workspaceState: response.state });
 		expect(broadcastProjects).toHaveBeenCalledWith("ws-1");
+	});
+
+	it("createBoardThread with a personaKey derives name/color and stores the key", async () => {
+		const { api } = makeApi();
+		// Picker flow: only a persona key is supplied; the server fills name + color
+		// from the persona and stores the key as a first-class property.
+		const response = await api.createBoardThread(workspaceScope, { name: "", color: "", personaKey: "qa" });
+
+		expect(response.thread).toMatchObject({
+			role: "sprint",
+			name: "QA & Test Engineering",
+			color: "#3FB950",
+			personaKey: "qa",
+		});
+		// The created lane resolves its persona at the snapshot boundary for rendering.
+		const created = response.state.board.threads.find((thread) => thread.id === response.thread?.id);
+		expect(created?.persona).toMatchObject({ key: "qa", title: "QA & Test Engineering", icon: "FlaskConical" });
+	});
+
+	it("createBoardThread ignores an unknown personaKey and keeps the explicit name/color", async () => {
+		const { api } = makeApi();
+		const response = await api.createBoardThread(workspaceScope, {
+			name: "Frontend",
+			color: "#4C9AFF",
+			personaKey: "bogus",
+		});
+
+		expect(response.thread).toMatchObject({ name: "Frontend", color: "#4C9AFF" });
+		expect(response.thread?.personaKey).toBeUndefined();
 	});
 
 	it("renameBoardThread returns the renamed lane", async () => {

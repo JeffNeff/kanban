@@ -40,7 +40,7 @@ import type { RuntimeConfigState } from "../config/runtime-config";
 import type { RuntimeBoardCard, RuntimeBoardColumn, RuntimeBoardData } from "../core/api-contract";
 import { type HomeAgentScope, synthesizeHomeAgentScope } from "../core/home-agent-scope";
 import { DEFAULT_SPRINT_THREAD_ID } from "../core/task-board-mutations";
-import { resolveLanePersona } from "../prompts/lane-personas";
+import { resolveThreadPersona } from "../prompts/lane-personas";
 import { loadWorkspaceBoardByIdCached } from "../state/workspace-state";
 import { type ResolvedAgentCommand, resolveAgentCommand } from "../terminal/agent-registry";
 
@@ -316,7 +316,8 @@ function buildReviewMergeSnapshot(board: RuntimeBoardData): string {
  */
 export function buildJarvisAskSystemPrompt(input: { scope: HomeAgentScope; board: RuntimeBoardData | null }): string {
 	const { scope, board } = input;
-	const lanePersona = scope.role === "review_merge" ? null : resolveLanePersona(scope.name);
+	const lanePersona =
+		scope.role === "review_merge" ? null : resolveThreadPersona({ name: scope.name, personaKey: scope.personaKey });
 	const identity =
 		scope.role === "review_merge"
 			? "the global review/merge agent on this Kanban board"

@@ -67,6 +67,39 @@ describe("resolveHomeAgentScope", () => {
 		expect(scope?.name).toBe("ghost-thread");
 		expect(scope?.taskIds).toEqual([]);
 	});
+
+	it("carries the lane's stored personaKey and a persona-resolved sibling roster", () => {
+		// A board whose lanes are bound to personas by key (one renamed away from its
+		// persona name, to prove the roster resolves by key not name).
+		const board: RuntimeBoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+			threads: [
+				{ id: "review-merge", name: "Review / Merge", role: "review_merge", color: "#D4A72C", order: 0 },
+				{ id: "sprint-default", name: "Devops", role: "sprint", color: "#4C9AFF", order: 1, personaKey: "devops" },
+				{ id: "sprint-qa", name: "Hardening Crew", role: "sprint", color: "#3FB950", order: 2, personaKey: "qa" },
+			],
+		};
+		const scope = resolveHomeAgentScope(createHomeAgentSessionId("workspace-1", "sprint-default", "cline"), board);
+		expect(scope?.personaKey).toBe("devops");
+		// Siblings exclude self + the review/merge lane, and resolve persona by key.
+		expect(scope?.siblings).toEqual([
+			{
+				threadId: "sprint-qa",
+				name: "Hardening Crew",
+				persona: {
+					key: "qa",
+					title: "QA & Test Engineering",
+					tagline: "Verification-first: repro, cover, regress.",
+				},
+			},
+		]);
+	});
 });
 
 describe("resolveHomeAgentScopeEnv", () => {

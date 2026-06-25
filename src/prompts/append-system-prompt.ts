@@ -8,7 +8,7 @@ import { isHomeAgentSessionId, parseHomeAgentSessionId } from "../core/home-agen
 import { resolveKanbanCommandParts } from "../core/kanban-command";
 import { buildShellCommandLine } from "../core/shell";
 import { detectAutoUpdateInstallation, UpdatePackageManager } from "../update/update";
-import { resolveLanePersona } from "./lane-personas";
+import { resolveThreadPersona } from "./lane-personas";
 
 const DEFAULT_COMMAND_PREFIX = "kanban";
 const KANBAN_VERSION = typeof packageJson.version === "string" ? packageJson.version : "0.1.0";
@@ -107,11 +107,12 @@ export function resolveAppendSystemPromptCommandPrefix(
 }
 
 // Hard scope wall for a sprint lane agent: it may only touch its own lane. When
-// the lane name matches a curated role (DevOps, QA, Documentation, Compliance
-// Audit), its persona section is layered on after the division-of-labor block.
+// the lane resolves to a curated persona (DevOps, QA, Documentation, Compliance
+// Audit) — by its stored personaKey first, then name — that persona section is
+// layered on after the division-of-labor block.
 function renderSprintScopeSection(scope: HomeAgentScope): string {
 	const laneTasks = scope.taskIds.length > 0 ? scope.taskIds.map((id) => `\`${id}\``).join(", ") : "none yet";
-	const persona = resolveLanePersona(scope.name);
+	const persona = resolveThreadPersona({ name: scope.name, personaKey: scope.personaKey });
 	const personaSection = persona ? `\n\n${persona.section}` : "";
 	return `
 
