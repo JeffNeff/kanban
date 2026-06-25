@@ -26,6 +26,19 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	areDancersConfigsEqual,
+	DANCE_SPEEDS,
+	DANCERS_COLOR_PRESETS,
+	DANCERS_MAX_COUNT,
+	DANCERS_MAX_SIZE,
+	DANCERS_MIN_COUNT,
+	DANCERS_MIN_SIZE,
+	DANCERS_SIZE_STEP,
+	type DanceSpeed,
+	type DancersConfig,
+	isHexColor,
+} from "@/components/dancers/dancers-config";
 import { NYAN_CAT_FREQUENCIES, type NyanCatFrequency } from "@/components/nyan-cat/nyan-cat-frequency";
 import { AccountOrganizationSection } from "@/components/shared/account-organization-section";
 import { ClineSetupSection } from "@/components/shared/cline-setup-section";
@@ -374,6 +387,8 @@ export function RuntimeSettingsDialog({
 	onReviewMergeEnabledChange,
 	nyanCatFrequency,
 	onNyanCatFrequencyChange,
+	dancersConfig,
+	onDancersConfigChange,
 }: {
 	open: boolean;
 	workspaceId: string | null;
@@ -393,6 +408,11 @@ export function RuntimeSettingsDialog({
 	// other appearance controls.
 	nyanCatFrequency: NyanCatFrequency;
 	onNyanCatFrequencyChange: (frequency: NyanCatFrequency) => void;
+	// Client-side preference (localStorage-backed in App) controlling the Disco
+	// Dancers easter egg. Edited as a draft here and committed on Save, like the
+	// other appearance controls.
+	dancersConfig: DancersConfig;
+	onDancersConfigChange: (config: DancersConfig) => void;
 }): React.ReactElement {
 	const { config, isLoading, isSaving, save, refresh } = useRuntimeConfig(open, workspaceId, initialConfig);
 	const { resetLayoutCustomizations } = useLayoutCustomizations();
@@ -401,6 +421,7 @@ export function RuntimeSettingsDialog({
 	const [readyForReviewNotificationsEnabled, setReadyForReviewNotificationsEnabled] = useState(true);
 	const [draftReviewMergeEnabled, setDraftReviewMergeEnabled] = useState(reviewMergeEnabled);
 	const [draftNyanCatFrequency, setDraftNyanCatFrequency] = useState(nyanCatFrequency);
+	const [draftDancersConfig, setDraftDancersConfig] = useState(dancersConfig);
 	const [initialThemeId, setInitialThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [draftThemeId, setDraftThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>("unsupported");
@@ -513,6 +534,9 @@ export function RuntimeSettingsDialog({
 		if (draftNyanCatFrequency !== nyanCatFrequency) {
 			return true;
 		}
+		if (!areDancersConfigsEqual(draftDancersConfig, dancersConfig)) {
+			return true;
+		}
 		if (clineSettings.hasUnsavedChanges) {
 			return true;
 		}
@@ -547,6 +571,7 @@ export function RuntimeSettingsDialog({
 		config,
 		draftReviewMergeEnabled,
 		draftNyanCatFrequency,
+		draftDancersConfig,
 		draftThemeId,
 		initialAgentAutonomousModeEnabled,
 		initialCommitPromptTemplate,
@@ -559,6 +584,7 @@ export function RuntimeSettingsDialog({
 		readyForReviewNotificationsEnabled,
 		reviewMergeEnabled,
 		nyanCatFrequency,
+		dancersConfig,
 		selectedAgentId,
 		shortcuts,
 	]);
@@ -572,6 +598,7 @@ export function RuntimeSettingsDialog({
 		setReadyForReviewNotificationsEnabled(config?.readyForReviewNotificationsEnabled ?? true);
 		setDraftReviewMergeEnabled(reviewMergeEnabled);
 		setDraftNyanCatFrequency(nyanCatFrequency);
+		setDraftDancersConfig(dancersConfig);
 		setShortcuts(config?.shortcuts ?? []);
 		setCommitPromptTemplate(config?.commitPromptTemplate ?? "");
 		setOpenPrPromptTemplate(config?.openPrPromptTemplate ?? "");
@@ -587,6 +614,7 @@ export function RuntimeSettingsDialog({
 		open,
 		reviewMergeEnabled,
 		nyanCatFrequency,
+		dancersConfig,
 	]);
 
 	useEffect(() => {
@@ -787,6 +815,9 @@ export function RuntimeSettingsDialog({
 		}
 		if (draftNyanCatFrequency !== nyanCatFrequency) {
 			onNyanCatFrequencyChange(draftNyanCatFrequency);
+		}
+		if (!areDancersConfigsEqual(draftDancersConfig, dancersConfig)) {
+			onDancersConfigChange(draftDancersConfig);
 		}
 		onSaved?.();
 		handleDialogOpenChange(false);
@@ -1203,6 +1234,162 @@ export function RuntimeSettingsDialog({
 						</div>
 						<p className="text-text-secondary text-[13px] mt-2 mb-0">
 							How often a Nyan Cat flies across the screen. Set to Off to disable the easter egg.
+						</p>
+
+						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">
+							Disco Dancers
+						</h6>
+						<div className="rounded-lg border border-border bg-surface-0 px-4 py-3">
+							<div className="flex items-center gap-2">
+								<RadixSwitch.Root
+									checked={draftDancersConfig.enabled}
+									onCheckedChange={(checked) =>
+										setDraftDancersConfig((prev) => ({ ...prev, enabled: checked }))
+									}
+									className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer"
+									aria-label="Enable disco dancers"
+								>
+									<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
+								</RadixSwitch.Root>
+								<span className="text-[13px] text-text-primary">Show dancing silhouettes on the board</span>
+							</div>
+
+							<div
+								className={cn(
+									"mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2",
+									!draftDancersConfig.enabled && "pointer-events-none opacity-40",
+								)}
+								aria-hidden={!draftDancersConfig.enabled}
+							>
+								<label className="flex flex-col gap-1.5">
+									<span className="flex items-center justify-between text-[12px] text-text-secondary">
+										<span>Dancers</span>
+										<span className="tabular-nums text-text-primary">{draftDancersConfig.count}</span>
+									</span>
+									<input
+										type="range"
+										min={DANCERS_MIN_COUNT}
+										max={DANCERS_MAX_COUNT}
+										step={1}
+										value={draftDancersConfig.count}
+										disabled={!draftDancersConfig.enabled}
+										onChange={(event) =>
+											setDraftDancersConfig((prev) => ({ ...prev, count: Number(event.target.value) }))
+										}
+										className="w-full cursor-pointer accent-accent"
+										aria-label="Number of dancers"
+									/>
+								</label>
+
+								<label className="flex flex-col gap-1.5">
+									<span className="flex items-center justify-between text-[12px] text-text-secondary">
+										<span>Size</span>
+										<span className="tabular-nums text-text-primary">
+											{draftDancersConfig.size.toFixed(1)}×
+										</span>
+									</span>
+									<input
+										type="range"
+										min={DANCERS_MIN_SIZE}
+										max={DANCERS_MAX_SIZE}
+										step={DANCERS_SIZE_STEP}
+										value={draftDancersConfig.size}
+										disabled={!draftDancersConfig.enabled}
+										onChange={(event) =>
+											setDraftDancersConfig((prev) => ({ ...prev, size: Number(event.target.value) }))
+										}
+										className="w-full cursor-pointer accent-accent"
+										aria-label="Dancer size"
+									/>
+								</label>
+
+								<div className="flex flex-col gap-1.5">
+									<span className="text-[12px] text-text-secondary">Tempo</span>
+									<RadixSelect.Root
+										value={draftDancersConfig.speed}
+										onValueChange={(value) =>
+											setDraftDancersConfig((prev) => ({ ...prev, speed: value as DanceSpeed }))
+										}
+										disabled={!draftDancersConfig.enabled}
+									>
+										<RadixSelect.Trigger
+											className="flex h-9 w-full cursor-pointer items-center justify-between rounded-md border border-border-bright bg-surface-2 px-3 text-[13px] text-text-primary outline-none hover:bg-surface-3 hover:border-border-bright focus:border-border-focus focus:outline-none disabled:cursor-not-allowed"
+											aria-label="Dance tempo"
+										>
+											<RadixSelect.Value />
+											<RadixSelect.Icon>
+												<ChevronDown size={14} className="text-text-tertiary" />
+											</RadixSelect.Icon>
+										</RadixSelect.Trigger>
+										<RadixSelect.Portal>
+											<RadixSelect.Content
+												className="z-50 max-h-72 w-(--radix-select-trigger-width) overflow-auto rounded-lg border border-border bg-surface-1 p-1 shadow-xl"
+												position="popper"
+												sideOffset={4}
+												align="start"
+											>
+												<RadixSelect.Viewport>
+													{DANCE_SPEEDS.map((preset) => (
+														<RadixSelect.Item
+															key={preset.id}
+															value={preset.id}
+															className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] text-text-secondary outline-none data-highlighted:bg-surface-3 data-highlighted:text-text-primary data-[state=checked]:text-text-primary"
+														>
+															<RadixSelect.ItemText>{preset.label}</RadixSelect.ItemText>
+															<span className="text-[11px] text-text-tertiary">
+																{preset.description}
+															</span>
+															<RadixSelect.ItemIndicator className="ml-auto">
+																<Check size={14} className="text-accent-2" />
+															</RadixSelect.ItemIndicator>
+														</RadixSelect.Item>
+													))}
+												</RadixSelect.Viewport>
+											</RadixSelect.Content>
+										</RadixSelect.Portal>
+									</RadixSelect.Root>
+								</div>
+
+								<div className="flex flex-col gap-1.5">
+									<span className="text-[12px] text-text-secondary">Colour</span>
+									<div className="flex items-center gap-2">
+										<input
+											type="color"
+											value={isHexColor(draftDancersConfig.color) ? draftDancersConfig.color : "#FF3DA5"}
+											disabled={!draftDancersConfig.enabled}
+											onChange={(event) =>
+												setDraftDancersConfig((prev) => ({ ...prev, color: event.target.value }))
+											}
+											className="h-8 w-10 shrink-0 cursor-pointer rounded border border-border-bright bg-surface-2 p-0.5"
+											aria-label="Dancer colour"
+										/>
+										<div className="flex flex-wrap items-center gap-1.5">
+											{DANCERS_COLOR_PRESETS.map((swatch) => (
+												<button
+													key={swatch}
+													type="button"
+													disabled={!draftDancersConfig.enabled}
+													onClick={() =>
+														setDraftDancersConfig((prev) => ({ ...prev, color: swatch }))
+													}
+													className={cn(
+														"h-5 w-5 cursor-pointer rounded-full border transition-transform hover:scale-110",
+														draftDancersConfig.color.toLowerCase() === swatch.toLowerCase()
+															? "border-text-primary"
+															: "border-border-bright",
+													)}
+													style={{ backgroundColor: swatch }}
+													aria-label={`Use colour ${swatch}`}
+												/>
+											))}
+										</div>
+									</div>
+								</div>
+							</div>
+						</div>
+						<p className="text-text-secondary text-[13px] mt-2 mb-0">
+							A tasteful troupe of silhouette dancers grooves along the bottom of the board. Tune how many,
+							their size, colour and tempo. Hidden automatically when you prefer reduced motion.
 						</p>
 
 						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">

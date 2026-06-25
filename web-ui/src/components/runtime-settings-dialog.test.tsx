@@ -3,6 +3,7 @@ import { act, createContext, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_DANCERS_CONFIG } from "@/components/dancers/dancers-config";
 import { RuntimeSettingsDialog } from "@/components/runtime-settings-dialog";
 import type { RuntimeConfigResponse } from "@/runtime/types";
 
@@ -162,6 +163,8 @@ const defaultClientPreferenceProps = {
 	onReviewMergeEnabledChange: () => {},
 	nyanCatFrequency: "occasional" as const,
 	onNyanCatFrequencyChange: () => {},
+	dancersConfig: DEFAULT_DANCERS_CONFIG,
+	onDancersConfigChange: () => {},
 };
 
 function findButtonByText(container: ParentNode, text: string): HTMLButtonElement | null {

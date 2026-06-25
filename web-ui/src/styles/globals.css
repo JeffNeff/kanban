@@ -1404,3 +1404,113 @@ body.kb-dependency-link-mode {
 		transform: translateY(2px);
 	}
 }
+
+/* -- Disco Dancers easter egg ------------------------------------------- */
+/* A configurable troupe of single-colour silhouette dancers grooves along the
+   bottom of the screen. Pointer-events are off so they never block the board;
+   the overlay component gates rendering on prefers-reduced-motion and the
+   user's enabled/count preference. Per-dancer colour, scale, tempo and phase
+   arrive as CSS custom properties (`--dancer-color`, `--dance-duration`,
+   `--dance-delay`) set inline on `.dancer-stage`. */
+
+.dancers-overlay {
+	position: fixed;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+	/* Just below the Nyan Cat overlay (9999). */
+	z-index: 9998;
+}
+
+.dancer-stage {
+	position: absolute;
+	bottom: 0;
+	/* `transform` (translate/scale/flip) is set inline per dancer; keep the
+	   figures planted on the floor as they scale. */
+	transform-origin: bottom center;
+	will-change: transform;
+}
+
+.dancer-sprite {
+	display: block;
+	color: var(--dancer-color, #ff3da5);
+	animation-name: dancer-bob;
+	animation-duration: var(--dance-duration, 850ms);
+	animation-delay: var(--dance-delay, 0ms);
+	animation-timing-function: ease-in-out;
+	animation-iteration-count: infinite;
+	animation-direction: alternate;
+}
+
+@keyframes dancer-bob {
+	from {
+		transform: translateY(0) rotate(-3deg);
+	}
+	to {
+		transform: translateY(-6px) rotate(3deg);
+	}
+}
+
+.dancer-sprite .dancer-arms {
+	transform-box: fill-box;
+	transform-origin: center bottom;
+	animation: dancer-wave var(--dance-duration, 850ms) ease-in-out infinite alternate;
+	animation-delay: var(--dance-delay, 0ms);
+}
+
+@keyframes dancer-wave {
+	from {
+		transform: rotate(-9deg);
+	}
+	to {
+		transform: rotate(9deg);
+	}
+}
+
+.dancer-sprite .dancer-hair {
+	transform-box: fill-box;
+	transform-origin: right top;
+	animation: dancer-hair-swing calc(var(--dance-duration, 850ms) * 1.3) ease-in-out infinite alternate;
+	animation-delay: var(--dance-delay, 0ms);
+}
+
+@keyframes dancer-hair-swing {
+	from {
+		transform: rotate(6deg);
+	}
+	to {
+		transform: rotate(-11deg);
+	}
+}
+
+.dancer-sprite .dancer-hips {
+	transform-box: fill-box;
+	transform-origin: center top;
+	animation: dancer-hips-sway var(--dance-duration, 850ms) ease-in-out infinite alternate;
+	animation-delay: var(--dance-delay, 0ms);
+}
+
+@keyframes dancer-hips-sway {
+	from {
+		transform: translateX(-2px) rotate(-2deg);
+	}
+	to {
+		transform: translateX(2px) rotate(2deg);
+	}
+}
+
+.dancer-sprite .dancer-legs {
+	transform-box: fill-box;
+	transform-origin: center top;
+	animation: dancer-step calc(var(--dance-duration, 850ms) * 0.5) ease-in-out infinite alternate;
+	animation-delay: var(--dance-delay, 0ms);
+}
+
+@keyframes dancer-step {
+	from {
+		transform: translateX(-2px);
+	}
+	to {
+		transform: translateX(2px);
+	}
+}

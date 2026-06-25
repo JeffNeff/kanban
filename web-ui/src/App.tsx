@@ -15,6 +15,12 @@ import { DebugDialog } from "@/components/debug-dialog";
 import { DeleteLaneDialog } from "@/components/delete-lane-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
 import { FeedbackDialog } from "@/components/feedback-dialog";
+import { DancersOverlay } from "@/components/dancers/dancers-overlay";
+import {
+	DEFAULT_DANCERS_CONFIG,
+	type DancersConfig,
+	normalizeDancersConfig,
+} from "@/components/dancers/dancers-config";
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { LanePersonaPickerDialog } from "@/components/lane-persona-picker-dialog";
@@ -95,7 +101,7 @@ import {
 } from "@/stores/workspace-metadata-store";
 import { useTerminalThemeColors } from "@/terminal/theme-colors";
 import type { BoardData } from "@/types";
-import { useBooleanLocalStorageValue, useRawLocalStorageValue } from "@/utils/react-use";
+import { useBooleanLocalStorageValue, useJsonLocalStorageValue, useRawLocalStorageValue } from "@/utils/react-use";
 
 // How many failed reconnect attempts to ride out behind the non-blocking
 // "Reconnecting" banner before falling back to the full-screen dead end. The
@@ -124,6 +130,11 @@ export default function App(): ReactElement {
 		LocalStorageKey.NyanCatFrequency,
 		DEFAULT_NYAN_CAT_FREQUENCY,
 		(value) => (isNyanCatFrequency(value) ? value : null),
+	);
+	const [dancersConfig, setDancersConfig] = useJsonLocalStorageValue<DancersConfig>(
+		LocalStorageKey.DancersConfig,
+		DEFAULT_DANCERS_CONFIG,
+		normalizeDancersConfig,
 	);
 	const reviewEscalationByTaskId = useReviewEscalationByTaskId();
 	const escalatedTaskIds = useMemo(() => new Set(Object.keys(reviewEscalationByTaskId)), [reviewEscalationByTaskId]);
@@ -1362,6 +1373,8 @@ export default function App(): ReactElement {
 					onReviewMergeEnabledChange={setReviewMergeEnabled}
 					nyanCatFrequency={nyanCatFrequency}
 					onNyanCatFrequencyChange={setNyanCatFrequency}
+					dancersConfig={dancersConfig}
+					onDancersConfigChange={setDancersConfig}
 					onOpenChange={(nextOpen) => {
 						setIsSettingsOpen(nextOpen);
 						if (!nextOpen) {
@@ -1493,6 +1506,7 @@ export default function App(): ReactElement {
 				</AlertDialog>
 			</div>
 			<NyanCatOverlay frequency={nyanCatFrequency} />
+			<DancersOverlay config={dancersConfig} />
 		</LayoutCustomizationsProvider>
 	);
 }

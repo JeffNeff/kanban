@@ -104,6 +104,35 @@ export function useRawLocalStorageValue<T extends string>(
 	return [value, setValue];
 }
 
+/**
+ * localStorage-backed state for a JSON-serialisable object. `normalize` coerces
+ * the parsed (possibly malformed/partial/stale) value into a valid `T`, filling
+ * defaults — so reads are always well-formed and writes round-trip through it
+ * too. Pass a stable (module-level) `normalize` so the setter identity is stable.
+ */
+export function useJsonLocalStorageValue<T>(
+	key: string,
+	initialValue: T,
+	normalize: (value: unknown) => T,
+): [T, StateSetter<T>] {
+	const [storedValue, setStoredValue] = useReactUseLocalStorage<T>(key, initialValue, {
+		raw: false,
+		serializer: (value) => JSON.stringify(value),
+		deserializer: (value) => JSON.parse(value) as T,
+	});
+	const value = normalize(storedValue ?? initialValue);
+	const setValue: StateSetter<T> = useCallback(
+		(nextValue) => {
+			setStoredValue((currentValue) => {
+				const resolvedCurrent = normalize(currentValue ?? initialValue);
+				return resolveNextValue(nextValue, resolvedCurrent);
+			});
+		},
+		[initialValue, normalize, setStoredValue],
+	);
+	return [value, setValue];
+}
+
 export function useDocumentTitle(title: string): void {
 	useReactUseTitle(title);
 }

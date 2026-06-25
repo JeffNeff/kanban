@@ -27,6 +27,7 @@ export enum LocalStorageKey {
 	TabVisibilityPresence = "kanban.tab-visibility-presence.v1",
 	Theme = "kanban.theme",
 	NyanCatFrequency = "kanban.nyan-cat-frequency",
+	DancersConfig = "kanban.dancers-config",
 }
 
 export const LAYOUT_CUSTOMIZATION_LOCAL_STORAGE_KEYS = [
