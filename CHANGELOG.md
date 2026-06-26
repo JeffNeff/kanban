@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0]
+
+- New "Jarvis" realtime voice assistant -- talk to your board hands-free. Jarvis narrates board activity proactively, answers questions about task status, and takes voice commands to start, stop, and delete tasks and to message agents. Powered by Gemini Live on Vertex (with an OpenAI fallback), configurable in a new Voice settings tab, including a write-only field for your Vertex service-account key. Voice responses are fast read-only one-shots, with a hardened session lifecycle for reliability and cost control.
+- Sprint swimlanes -- organize your board into multiple lanes, each with its own persistent home agent, so several agents can drive different workstreams in parallel. Includes a tabbed home-agent sidebar, per-lane drag-and-drop columns, inline tab rename, name-on-create, and the ability to delete a lane and its agent.
+- Lane personas -- every lane gets a first-class persona (DevOps, QA, Documentation, Compliance Audit, and more) surfaced across board headers, tabs, and cards. New boards are seeded with curated default lanes out of the box, and the Compliance lane is grounded on a bundled Nevada-gaming compliance corpus (with a new `kanban compliance` CLI).
+- Embedded VS Code editor -- a new Editor tab runs a full browser-based VS Code (code-server) inside Kanban, with a multi-root workspace of all your projects and clickable file references that jump straight from chat and diffs to the editor.
+- Review & merge agent -- a global agent that takes finished work to review and merge, with a manual "Review & merge now" button, a Jarvis voice tool, and an opt-in automation toggle that routes review cards automatically.
+- Agent-to-agent messaging -- home agents can now consult and delegate to each other via the new `kanban agent message` command.
+- Automatic session recovery -- Kanban detects unhealthy in-progress agents and recovers them (continue, then replace, then fail), and restores In Progress / Review sessions after a server crash or restart.
+- Agents survive rate and session limits -- rate-limited and session-limited agents (both Cline and Claude Code terminal agents) now stay In Progress and auto-continue instead of stalling in the Review column.
+- Major stability and performance work for busy boards -- eliminated blocking git operations from the server hot path, bounded server-side memory growth that was causing out-of-memory crashes, cut sustained background git load from workspace polling, and added websocket backpressure and heartbeats so clients stay connected through disconnects instead of going dead.
+- Smoother chat at scale -- chat streaming for large conversations is significantly faster and lighter via virtualization and memoization.
+- More reliable task startup -- launching many tasks at once is now reliable, terminal sockets reconnect cleanly, and restart configuration is preserved across `/clear` so tasks can resume.
+- Send feedback from inside Kanban -- a new feedback dialog (and `kanban feedback` CLI) files a GitHub issue with context automatically.
+- Fresh look: rebranded as VibeMoggingMaxxer5000, with a Windows Media Player 8/9-inspired glossy theme and a retro '90s smiley mark.
+- "Now Playing" board visualizers -- Windows Media Player-style canvas visualizers (Bars and Waves, Ambience, Battery) driven by live board activity, available in the top bar and as a full-screen overlay.
+- Easter eggs -- a configurable Nyan Cat fly-by and a "Disco Dancers" silhouette overlay, both adjustable (enable, frequency, size, color, tempo) in Appearance settings.
+
 ## [0.1.68]
 
 - Codex hooks are now pre-trusted, eliminating permission prompts when Kanban manages Codex sessions
