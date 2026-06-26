@@ -321,6 +321,7 @@ export function TopBar({
 	canOpenWorkspace,
 	isOpeningWorkspace,
 	hideProjectDependentActions = false,
+	nowPlaying,
 }: {
 	onToggleSidebar?: () => void;
 	onBack?: () => void;
@@ -360,6 +361,8 @@ export function TopBar({
 	canOpenWorkspace: boolean;
 	isOpeningWorkspace: boolean;
 	hideProjectDependentActions?: boolean;
+	/** Optional "Now Playing" visualizer strip rendered in the right action cluster. */
+	nowPlaying?: React.ReactNode;
 }): React.ReactElement {
 	const isMobile = useIsMobile();
 	const displayWorkspacePath = workspacePath ? formatPathForDisplay(workspacePath) : null;
@@ -531,7 +534,8 @@ export function TopBar({
 
 				{/* ---- Right side: actions ---- */}
 				<div className="flex flex-nowrap items-center h-10 pr-0.5 shrink-0">
-					{/* Desktop: inline shortcut, terminal, debug buttons */}
+					{/* Desktop: "Now Playing" visualizer strip, then shortcut/terminal/debug */}
+					{!isMobile && nowPlaying ? <div className="mr-1.5 shrink-0">{nowPlaying}</div> : null}
 					{!isMobile ? (
 						<>
 							{!hideProjectDependentActions && onRunShortcut ? (

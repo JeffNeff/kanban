@@ -1514,3 +1514,40 @@ body.kb-dependency-link-mode {
 		transform: translateX(2px);
 	}
 }
+
+/* -- WMP "Now Playing" visualizer -------------------------------------- */
+/* The canvas is self-animating; these rules only style the containers. The
+   glossy treatment is scoped to vibemogmaxxer, exactly like the chrome skin
+   above, so other themes get a flat frame (the palette still adapts in JS). */
+
+.kb-now-playing-strip {
+	cursor: pointer;
+}
+
+.kb-now-playing-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 9999;
+	display: grid;
+	place-items: center;
+	background: rgba(4, 18, 31, 0.72);
+	animation: kb-nowplaying-in 160ms ease;
+}
+
+@keyframes kb-nowplaying-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+[data-theme="vibemogmaxxer"] .kb-now-playing-strip {
+	background-image: var(--wmp-glass);
+	box-shadow: var(--wmp-bevel-inset);
+}
+
+[data-theme="vibemogmaxxer"] .kb-now-playing-overlay > * {
+	box-shadow: var(--wmp-bevel-raised), var(--wmp-glow);
+}

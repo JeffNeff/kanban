@@ -35,8 +35,8 @@ import {
 	DANCERS_MIN_COUNT,
 	DANCERS_MIN_SIZE,
 	DANCERS_SIZE_STEP,
-	type DanceSpeed,
 	type DancersConfig,
+	type DanceSpeed,
 	isHexColor,
 } from "@/components/dancers/dancers-config";
 import { NYAN_CAT_FREQUENCIES, type NyanCatFrequency } from "@/components/nyan-cat/nyan-cat-frequency";
@@ -60,6 +60,11 @@ import { useRuntimeSettingsClineController } from "@/hooks/use-runtime-settings-
 import { useRuntimeSettingsClineMcpController } from "@/hooks/use-runtime-settings-cline-mcp-controller";
 import { useRuntimeSettingsJarvisController } from "@/hooks/use-runtime-settings-jarvis-controller";
 import { previewThemeId, readStoredThemeId, saveThemeId, THEME_GROUPS, THEMES, type ThemeId } from "@/hooks/use-theme";
+import {
+	previewVisualizerPreferences,
+	readStoredVisualizerPreferences,
+	saveVisualizerPreferences,
+} from "@/hooks/use-visualizer-preferences";
 import { useLayoutCustomizations } from "@/resize/layout-customizations";
 import { openFileOnHost } from "@/runtime/runtime-config-query";
 import type {
@@ -76,6 +81,14 @@ import {
 } from "@/utils/notification-permission";
 import { formatPathForDisplay } from "@/utils/path-display";
 import { useUnmount, useWindowEvent } from "@/utils/react-use";
+import { VISUALIZERS } from "@/visualizer/registry";
+import type { VisualizerId, VisualizerPreferences, VisualizerSurface } from "@/visualizer/types";
+
+const VISUALIZER_SURFACE_OPTIONS: readonly { value: VisualizerSurface; label: string }[] = [
+	{ value: "both", label: "Top bar + full screen" },
+	{ value: "strip", label: "Top bar only" },
+	{ value: "overlay", label: "Full screen only" },
+];
 
 interface RuntimeSettingsAgentRowModel {
 	id: RuntimeAgentId;
@@ -424,6 +437,12 @@ export function RuntimeSettingsDialog({
 	const [draftDancersConfig, setDraftDancersConfig] = useState(dancersConfig);
 	const [initialThemeId, setInitialThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [draftThemeId, setDraftThemeId] = useState<ThemeId>(readStoredThemeId);
+	const [initialVisualizerPrefs, setInitialVisualizerPrefs] = useState<VisualizerPreferences>(
+		readStoredVisualizerPreferences,
+	);
+	const [draftVisualizerPrefs, setDraftVisualizerPrefs] = useState<VisualizerPreferences>(
+		readStoredVisualizerPreferences,
+	);
 	const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>("unsupported");
 	const [shortcuts, setShortcuts] = useState<RuntimeProjectShortcut[]>([]);
 	const [commitPromptTemplate, setCommitPromptTemplate] = useState("");
@@ -549,6 +568,13 @@ export function RuntimeSettingsDialog({
 		if (draftThemeId !== initialThemeId) {
 			return true;
 		}
+		if (
+			draftVisualizerPrefs.enabled !== initialVisualizerPrefs.enabled ||
+			draftVisualizerPrefs.visualizerId !== initialVisualizerPrefs.visualizerId ||
+			draftVisualizerPrefs.surface !== initialVisualizerPrefs.surface
+		) {
+			return true;
+		}
 		if (!areRuntimeProjectShortcutsEqual(shortcuts, initialShortcuts)) {
 			return true;
 		}
@@ -573,6 +599,8 @@ export function RuntimeSettingsDialog({
 		draftNyanCatFrequency,
 		draftDancersConfig,
 		draftThemeId,
+		draftVisualizerPrefs,
+		initialVisualizerPrefs,
 		initialAgentAutonomousModeEnabled,
 		initialCommitPromptTemplate,
 		initialOpenPrPromptTemplate,
@@ -624,6 +652,9 @@ export function RuntimeSettingsDialog({
 		const persistedThemeId = readStoredThemeId();
 		setInitialThemeId(persistedThemeId);
 		setDraftThemeId(persistedThemeId);
+		const persistedVisualizerPrefs = readStoredVisualizerPreferences();
+		setInitialVisualizerPrefs(persistedVisualizerPrefs);
+		setDraftVisualizerPrefs(persistedVisualizerPrefs);
 	}, [open]);
 
 	useEffect(() => {
@@ -810,6 +841,8 @@ export function RuntimeSettingsDialog({
 			saveThemeId(draftThemeId);
 			setInitialThemeId(draftThemeId);
 		}
+		saveVisualizerPreferences(draftVisualizerPrefs);
+		setInitialVisualizerPrefs(draftVisualizerPrefs);
 		if (draftReviewMergeEnabled !== reviewMergeEnabled) {
 			onReviewMergeEnabledChange(draftReviewMergeEnabled);
 		}
@@ -855,6 +888,10 @@ export function RuntimeSettingsDialog({
 				}
 				setDraftThemeId(persistedThemeId);
 				setInitialThemeId(persistedThemeId);
+				const persistedVisualizerPrefs = readStoredVisualizerPreferences();
+				previewVisualizerPreferences(persistedVisualizerPrefs);
+				setDraftVisualizerPrefs(persistedVisualizerPrefs);
+				setInitialVisualizerPrefs(persistedVisualizerPrefs);
 			}
 			onOpenChange(nextOpen);
 		},
@@ -862,6 +899,11 @@ export function RuntimeSettingsDialog({
 	);
 
 	const currentThemeDef = THEMES.find((t) => t.id === draftThemeId);
+
+	const updateVisualizerPrefs = useCallback((next: VisualizerPreferences) => {
+		setDraftVisualizerPrefs(next);
+		previewVisualizerPreferences(next);
+	}, []);
 
 	return (
 		<Dialog open={open} onOpenChange={handleDialogOpenChange} contentClassName="!max-w-[780px]">
@@ -1190,6 +1232,121 @@ export function RuntimeSettingsDialog({
 						</div>
 
 						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">
+							Visualizer
+						</h6>
+						<div className="flex items-center gap-2">
+							<RadixSwitch.Root
+								checked={draftVisualizerPrefs.enabled}
+								onCheckedChange={(checked) =>
+									updateVisualizerPrefs({ ...draftVisualizerPrefs, enabled: checked })
+								}
+								className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer"
+								aria-label="Enable visualizer"
+							>
+								<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
+							</RadixSwitch.Root>
+							<span className="text-[13px] text-text-primary">Show the Windows Media Player visualizer</span>
+						</div>
+						<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
+							A glossy "Now Playing" strip in the toolbar — click it to expand full screen. Driven by live board
+							activity, and the colors follow your theme.
+						</p>
+
+						{draftVisualizerPrefs.enabled ? (
+							<div className="mt-3 flex flex-col gap-3 sm:flex-row">
+								<div className="min-w-0 flex-1">
+									<span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-text-tertiary">
+										Style
+									</span>
+									<RadixSelect.Root
+										value={draftVisualizerPrefs.visualizerId}
+										onValueChange={(value) =>
+											updateVisualizerPrefs({ ...draftVisualizerPrefs, visualizerId: value as VisualizerId })
+										}
+									>
+										<RadixSelect.Trigger
+											className="flex h-9 w-full cursor-pointer items-center justify-between rounded-md border border-border-bright bg-surface-2 px-3 text-[13px] text-text-primary outline-none hover:bg-surface-3 hover:border-border-bright focus:border-border-focus focus:outline-none"
+											aria-label="Visualizer style"
+										>
+											<RadixSelect.Value />
+											<RadixSelect.Icon>
+												<ChevronDown size={14} className="text-text-tertiary" />
+											</RadixSelect.Icon>
+										</RadixSelect.Trigger>
+										<RadixSelect.Portal>
+											<RadixSelect.Content
+												className="z-50 max-h-72 w-(--radix-select-trigger-width) overflow-auto rounded-lg border border-border bg-surface-1 p-1 shadow-xl"
+												position="popper"
+												sideOffset={4}
+												align="start"
+											>
+												<RadixSelect.Viewport>
+													{VISUALIZERS.map((visualizer) => (
+														<RadixSelect.Item
+															key={visualizer.id}
+															value={visualizer.id}
+															className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] text-text-secondary outline-none data-highlighted:bg-surface-3 data-highlighted:text-text-primary data-[state=checked]:text-text-primary"
+														>
+															<RadixSelect.ItemText>{visualizer.label}</RadixSelect.ItemText>
+															<RadixSelect.ItemIndicator className="ml-auto">
+																<Check size={14} className="text-accent-2" />
+															</RadixSelect.ItemIndicator>
+														</RadixSelect.Item>
+													))}
+												</RadixSelect.Viewport>
+											</RadixSelect.Content>
+										</RadixSelect.Portal>
+									</RadixSelect.Root>
+								</div>
+
+								<div className="min-w-0 flex-1">
+									<span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-text-tertiary">
+										Show in
+									</span>
+									<RadixSelect.Root
+										value={draftVisualizerPrefs.surface}
+										onValueChange={(value) =>
+											updateVisualizerPrefs({ ...draftVisualizerPrefs, surface: value as VisualizerSurface })
+										}
+									>
+										<RadixSelect.Trigger
+											className="flex h-9 w-full cursor-pointer items-center justify-between rounded-md border border-border-bright bg-surface-2 px-3 text-[13px] text-text-primary outline-none hover:bg-surface-3 hover:border-border-bright focus:border-border-focus focus:outline-none"
+											aria-label="Visualizer placement"
+										>
+											<RadixSelect.Value />
+											<RadixSelect.Icon>
+												<ChevronDown size={14} className="text-text-tertiary" />
+											</RadixSelect.Icon>
+										</RadixSelect.Trigger>
+										<RadixSelect.Portal>
+											<RadixSelect.Content
+												className="z-50 max-h-72 w-(--radix-select-trigger-width) overflow-auto rounded-lg border border-border bg-surface-1 p-1 shadow-xl"
+												position="popper"
+												sideOffset={4}
+												align="start"
+											>
+												<RadixSelect.Viewport>
+													{VISUALIZER_SURFACE_OPTIONS.map((option) => (
+														<RadixSelect.Item
+															key={option.value}
+															value={option.value}
+															className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] text-text-secondary outline-none data-highlighted:bg-surface-3 data-highlighted:text-text-primary data-[state=checked]:text-text-primary"
+														>
+															<RadixSelect.ItemText>{option.label}</RadixSelect.ItemText>
+															<RadixSelect.ItemIndicator className="ml-auto">
+																<Check size={14} className="text-accent-2" />
+															</RadixSelect.ItemIndicator>
+														</RadixSelect.Item>
+													))}
+												</RadixSelect.Viewport>
+											</RadixSelect.Content>
+										</RadixSelect.Portal>
+									</RadixSelect.Root>
+								</div>
+							</div>
+						) : null}
+
+						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">
 							Nyan Cat
 						</h6>
 						<div className="min-w-0 w-1/2 max-w-full">
@@ -1369,9 +1526,7 @@ export function RuntimeSettingsDialog({
 													key={swatch}
 													type="button"
 													disabled={!draftDancersConfig.enabled}
-													onClick={() =>
-														setDraftDancersConfig((prev) => ({ ...prev, color: swatch }))
-													}
+													onClick={() => setDraftDancersConfig((prev) => ({ ...prev, color: swatch }))}
 													className={cn(
 														"h-5 w-5 cursor-pointer rounded-full border transition-transform hover:scale-110",
 														draftDancersConfig.color.toLowerCase() === swatch.toLowerCase()
@@ -1388,8 +1543,8 @@ export function RuntimeSettingsDialog({
 							</div>
 						</div>
 						<p className="text-text-secondary text-[13px] mt-2 mb-0">
-							A tasteful troupe of silhouette dancers grooves along the bottom of the board. Tune how many,
-							their size, colour and tempo. Hidden automatically when you prefer reduced motion.
+							A tasteful troupe of silhouette dancers grooves along the bottom of the board. Tune how many, their
+							size, colour and tempo. Hidden automatically when you prefer reduced motion.
 						</p>
 
 						<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary mt-5 mb-2">

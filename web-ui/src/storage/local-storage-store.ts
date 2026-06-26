@@ -28,6 +28,9 @@ export enum LocalStorageKey {
 	Theme = "kanban.theme",
 	NyanCatFrequency = "kanban.nyan-cat-frequency",
 	DancersConfig = "kanban.dancers-config",
+	VisualizerEnabled = "kanban.visualizer.enabled",
+	VisualizerId = "kanban.visualizer.id",
+	VisualizerSurface = "kanban.visualizer.surface",
 }
 
 export const LAYOUT_CUSTOMIZATION_LOCAL_STORAGE_KEYS = [

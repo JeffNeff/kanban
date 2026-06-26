@@ -11,16 +11,16 @@ import { notifyError, showAppToast } from "@/components/app-toaster";
 import { CardDetailView } from "@/components/card-detail-view";
 import { ClearTrashDialog } from "@/components/clear-trash-dialog";
 import { CodeServerView } from "@/components/code-server-view";
+import {
+	type DancersConfig,
+	DEFAULT_DANCERS_CONFIG,
+	normalizeDancersConfig,
+} from "@/components/dancers/dancers-config";
+import { DancersOverlay } from "@/components/dancers/dancers-overlay";
 import { DebugDialog } from "@/components/debug-dialog";
 import { DeleteLaneDialog } from "@/components/delete-lane-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
 import { FeedbackDialog } from "@/components/feedback-dialog";
-import { DancersOverlay } from "@/components/dancers/dancers-overlay";
-import {
-	DEFAULT_DANCERS_CONFIG,
-	type DancersConfig,
-	normalizeDancersConfig,
-} from "@/components/dancers/dancers-config";
 import { GitHistoryView } from "@/components/git-history-view";
 import { KanbanBoard } from "@/components/kanban-board";
 import { LanePersonaPickerDialog } from "@/components/lane-persona-picker-dialog";
@@ -48,10 +48,13 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { UpdateNotificationController } from "@/components/update-notification-controller";
+import { NowPlayingOverlay } from "@/components/visualizer/now-playing-overlay";
+import { NowPlayingStrip } from "@/components/visualizer/now-playing-strip";
 import { createInitialBoardData } from "@/data/board-data";
 import { createIdleTaskSession } from "@/hooks/app-utils";
 import { KanbanAccessBlockedFallback } from "@/hooks/kanban-access-blocked-fallback";
 import { RuntimeDisconnectedFallback } from "@/hooks/runtime-disconnected-fallback";
+import { VisualizerActivityProvider } from "@/hooks/use-activity-energy";
 import { useAppHotkeys } from "@/hooks/use-app-hotkeys";
 import { useBoardInteractions } from "@/hooks/use-board-interactions";
 import { useDebugTools } from "@/hooks/use-debug-tools";
@@ -120,6 +123,7 @@ export default function App(): ReactElement {
 	const [canPersistWorkspaceState, setCanPersistWorkspaceState] = useState(false);
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 	const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+	const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
 	const [settingsInitialSection, setSettingsInitialSection] = useState<RuntimeSettingsSection | null>(null);
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
 	const [reviewMergeEnabled, setReviewMergeEnabled] = useBooleanLocalStorageValue(
@@ -1061,452 +1065,458 @@ export default function App(): ReactElement {
 
 	return (
 		<LayoutCustomizationsProvider onResetBottomTerminalLayoutCustomizations={resetBottomTerminalLayoutCustomizations}>
-			{isRuntimeDisconnected ? <RuntimeReconnectingBanner /> : null}
-			<div className="flex h-[100svh] min-w-0 overflow-hidden">
-				{!selectedCard ? (
-					<ProjectNavigationPanel
-						projects={displayedProjects}
-						isLoadingProjects={isProjectListLoading}
-						currentProjectId={navigationCurrentProjectId}
-						removingProjectId={removingProjectId}
-						activeSection={homeSidebarSection}
-						onActiveSectionChange={setHomeSidebarSection}
-						canShowAgentSection={!hasNoProjects && Boolean(currentProjectId)}
-						agentSectionContent={homeSidebarAgentPanel}
-						selectedAgentId={settingsRuntimeProjectConfig?.selectedAgentId ?? null}
-						threads={board.threads}
-						activeThreadId={effectiveActiveThreadId}
-						onActiveThreadIdChange={setActiveThreadId}
-						onCreateThread={() => {
-							void handleCreateThread();
-						}}
-						onRenameThread={handleRenameThread}
-						onDeleteThread={handleRequestDeleteThread}
-						autoEditThreadId={threadPendingRename}
-						onAutoEditConsumed={handleThreadRenameEditConsumed}
-						isCreatingThread={isCreatingThread}
-						laneStatusByThreadId={laneStatuses}
-						onSendFeedback={() => setIsFeedbackOpen(true)}
-						onSelectProject={(projectId) => {
-							void handleSelectProject(projectId);
-						}}
-						onRemoveProject={handleRemoveProject}
-						onAddProject={() => {
-							void handleAddProject();
-						}}
-						sidebarWidth={sidebarLayout.sidebarWidth}
-						setExpandedSidebarWidth={sidebarLayout.setExpandedSidebarWidth}
-						isCollapsed={sidebarLayout.isCollapsed}
-						setSidebarCollapsed={sidebarLayout.setSidebarCollapsed}
-					/>
-				) : null}
-				<div className="flex flex-col flex-1 min-w-0 overflow-hidden">
-					<TopBar
-						onToggleSidebar={!selectedCard ? handleToggleSidebar : undefined}
-						onBack={selectedCard ? handleBack : undefined}
-						workspacePath={navbarWorkspacePath}
-						isWorkspacePathLoading={shouldShowProjectLoadingState}
-						workspaceHint={navbarWorkspaceHint}
-						runtimeHint={navbarRuntimeHint}
-						selectedTaskId={selectedCard?.card.id ?? null}
-						selectedTaskBaseRef={selectedCard?.card.baseRef ?? null}
-						showHomeGitSummary={!hasNoProjects && !selectedCard}
-						runningGitAction={selectedCard || hasNoProjects ? null : runningGitAction}
-						onGitFetch={
-							selectedCard
-								? undefined
-								: () => {
-										void runGitAction("fetch");
-									}
-						}
-						onGitPull={
-							selectedCard
-								? undefined
-								: () => {
-										void runGitAction("pull");
-									}
-						}
-						onGitPush={
-							selectedCard
-								? undefined
-								: () => {
-										void runGitAction("push");
-									}
-						}
-						onToggleTerminal={
-							hasNoProjects ? undefined : selectedCard ? handleToggleDetailTerminal : handleToggleHomeTerminal
-						}
-						isTerminalOpen={selectedCard ? isDetailTerminalOpen : showHomeBottomTerminal}
-						isTerminalLoading={selectedCard ? isDetailTerminalStarting : isHomeTerminalStarting}
-						onToggleJarvis={handleToggleJarvis}
-						isJarvisEnabled={isJarvisEnabled}
-						onOpenSettings={handleOpenSettings}
-						showDebugButton={debugModeEnabled}
-						onOpenDebugDialog={debugModeEnabled ? handleOpenDebugDialog : undefined}
-						shortcuts={shortcuts}
-						selectedShortcutLabel={selectedShortcutLabel}
-						onSelectShortcutLabel={handleSelectShortcutLabel}
-						runningShortcutLabel={runningShortcutLabel}
-						onRunShortcut={handleRunShortcut}
-						onCreateFirstShortcut={currentProjectId ? handleCreateShortcut : undefined}
-						openTargetOptions={openTargetOptions}
-						selectedOpenTargetId={selectedOpenTargetId}
-						onSelectOpenTarget={onSelectOpenTarget}
-						onOpenWorkspace={onOpenWorkspace}
-						canOpenWorkspace={canOpenWorkspace}
-						isOpeningWorkspace={isOpeningWorkspace}
-						onToggleGitHistory={hasNoProjects ? undefined : handleToggleGitHistory}
-						isGitHistoryOpen={isGitHistoryOpen}
-						onToggleEditor={hasNoProjects ? undefined : handleToggleEditor}
-						isEditorOpen={isEditorOpen}
-						hideProjectDependentActions={shouldHideProjectDependentTopBarActions}
-					/>
-					<div className="relative flex flex-1 min-h-0 min-w-0 overflow-hidden">
-						<div
-							className="kb-home-layout"
-							aria-hidden={selectedCard ? true : undefined}
-							style={selectedCard ? { visibility: "hidden" } : undefined}
-						>
-							{shouldShowProjectLoadingState ? (
-								<div className="flex flex-1 min-h-0 items-center justify-center bg-surface-0">
-									<Spinner size={30} />
-								</div>
-							) : hasNoProjects ? (
-								<div className="flex flex-1 min-h-0 items-center justify-center bg-surface-0 p-6">
-									<div className="flex flex-col items-center justify-center gap-3 text-text-tertiary">
-										<FolderOpen size={48} strokeWidth={1} />
-										<h3 className="text-sm font-semibold text-text-primary">No projects yet</h3>
-										<p className="text-[13px] text-text-secondary">
-											Add a git repository to start using VibeMoggingMaxxer5000.
-										</p>
-										<Button
-											variant="primary"
-											onClick={() => {
-												void handleAddProject();
-											}}
-										>
-											Add Project
-										</Button>
+			<VisualizerActivityProvider sessions={sessions} laneStatuses={laneStatuses}>
+				{isRuntimeDisconnected ? <RuntimeReconnectingBanner /> : null}
+				<div className="flex h-[100svh] min-w-0 overflow-hidden">
+					{!selectedCard ? (
+						<ProjectNavigationPanel
+							projects={displayedProjects}
+							isLoadingProjects={isProjectListLoading}
+							currentProjectId={navigationCurrentProjectId}
+							removingProjectId={removingProjectId}
+							activeSection={homeSidebarSection}
+							onActiveSectionChange={setHomeSidebarSection}
+							canShowAgentSection={!hasNoProjects && Boolean(currentProjectId)}
+							agentSectionContent={homeSidebarAgentPanel}
+							selectedAgentId={settingsRuntimeProjectConfig?.selectedAgentId ?? null}
+							threads={board.threads}
+							activeThreadId={effectiveActiveThreadId}
+							onActiveThreadIdChange={setActiveThreadId}
+							onCreateThread={() => {
+								void handleCreateThread();
+							}}
+							onRenameThread={handleRenameThread}
+							onDeleteThread={handleRequestDeleteThread}
+							autoEditThreadId={threadPendingRename}
+							onAutoEditConsumed={handleThreadRenameEditConsumed}
+							isCreatingThread={isCreatingThread}
+							laneStatusByThreadId={laneStatuses}
+							onSendFeedback={() => setIsFeedbackOpen(true)}
+							onSelectProject={(projectId) => {
+								void handleSelectProject(projectId);
+							}}
+							onRemoveProject={handleRemoveProject}
+							onAddProject={() => {
+								void handleAddProject();
+							}}
+							sidebarWidth={sidebarLayout.sidebarWidth}
+							setExpandedSidebarWidth={sidebarLayout.setExpandedSidebarWidth}
+							isCollapsed={sidebarLayout.isCollapsed}
+							setSidebarCollapsed={sidebarLayout.setSidebarCollapsed}
+						/>
+					) : null}
+					<div className="flex flex-col flex-1 min-w-0 overflow-hidden">
+						<TopBar
+							onToggleSidebar={!selectedCard ? handleToggleSidebar : undefined}
+							onBack={selectedCard ? handleBack : undefined}
+							workspacePath={navbarWorkspacePath}
+							isWorkspacePathLoading={shouldShowProjectLoadingState}
+							workspaceHint={navbarWorkspaceHint}
+							runtimeHint={navbarRuntimeHint}
+							selectedTaskId={selectedCard?.card.id ?? null}
+							selectedTaskBaseRef={selectedCard?.card.baseRef ?? null}
+							showHomeGitSummary={!hasNoProjects && !selectedCard}
+							runningGitAction={selectedCard || hasNoProjects ? null : runningGitAction}
+							onGitFetch={
+								selectedCard
+									? undefined
+									: () => {
+											void runGitAction("fetch");
+										}
+							}
+							onGitPull={
+								selectedCard
+									? undefined
+									: () => {
+											void runGitAction("pull");
+										}
+							}
+							onGitPush={
+								selectedCard
+									? undefined
+									: () => {
+											void runGitAction("push");
+										}
+							}
+							onToggleTerminal={
+								hasNoProjects ? undefined : selectedCard ? handleToggleDetailTerminal : handleToggleHomeTerminal
+							}
+							isTerminalOpen={selectedCard ? isDetailTerminalOpen : showHomeBottomTerminal}
+							isTerminalLoading={selectedCard ? isDetailTerminalStarting : isHomeTerminalStarting}
+							onToggleJarvis={handleToggleJarvis}
+							isJarvisEnabled={isJarvisEnabled}
+							nowPlaying={<NowPlayingStrip onExpand={() => setIsNowPlayingOpen(true)} />}
+							onOpenSettings={handleOpenSettings}
+							showDebugButton={debugModeEnabled}
+							onOpenDebugDialog={debugModeEnabled ? handleOpenDebugDialog : undefined}
+							shortcuts={shortcuts}
+							selectedShortcutLabel={selectedShortcutLabel}
+							onSelectShortcutLabel={handleSelectShortcutLabel}
+							runningShortcutLabel={runningShortcutLabel}
+							onRunShortcut={handleRunShortcut}
+							onCreateFirstShortcut={currentProjectId ? handleCreateShortcut : undefined}
+							openTargetOptions={openTargetOptions}
+							selectedOpenTargetId={selectedOpenTargetId}
+							onSelectOpenTarget={onSelectOpenTarget}
+							onOpenWorkspace={onOpenWorkspace}
+							canOpenWorkspace={canOpenWorkspace}
+							isOpeningWorkspace={isOpeningWorkspace}
+							onToggleGitHistory={hasNoProjects ? undefined : handleToggleGitHistory}
+							isGitHistoryOpen={isGitHistoryOpen}
+							onToggleEditor={hasNoProjects ? undefined : handleToggleEditor}
+							isEditorOpen={isEditorOpen}
+							hideProjectDependentActions={shouldHideProjectDependentTopBarActions}
+						/>
+						<div className="relative flex flex-1 min-h-0 min-w-0 overflow-hidden">
+							<div
+								className="kb-home-layout"
+								aria-hidden={selectedCard ? true : undefined}
+								style={selectedCard ? { visibility: "hidden" } : undefined}
+							>
+								{shouldShowProjectLoadingState ? (
+									<div className="flex flex-1 min-h-0 items-center justify-center bg-surface-0">
+										<Spinner size={30} />
 									</div>
-								</div>
-							) : (
-								<div className="flex flex-1 flex-col min-h-0 min-w-0">
-									<div className="flex flex-1 min-h-0 min-w-0">
-										{isEditorOpen ? (
-											<CodeServerView onOpenSettings={() => handleOpenSettings("editor")} />
-										) : isGitHistoryOpen ? (
-											<GitHistoryView
-												workspaceId={currentProjectId}
-												gitHistory={gitHistory}
-												onCheckoutBranch={(branch) => {
-													void switchHomeBranch(branch);
-												}}
-												onDiscardWorkingChanges={() => {
-													void discardHomeWorkingChanges();
-												}}
-												isDiscardWorkingChangesPending={isDiscardingHomeWorkingChanges}
-											/>
-										) : (
-											<KanbanBoard
-												data={board}
-												taskSessions={sessions}
-												laneStatuses={laneStatuses}
-												workspacePath={workspacePath}
-												onCardSelect={handleCardSelect}
-												onCreateTask={handleOpenCreateTask}
-												onStartTask={handleStartTaskFromBoard}
-												onStartAllTasks={handleStartAllBacklogTasksFromBoard}
-												onClearTrash={handleOpenClearTrash}
-												editingTaskId={editingTaskId}
-												inlineTaskEditor={inlineTaskEditor}
-												onEditTask={handleOpenEditTask}
-												onSaveTaskTitle={handleSaveTaskTitle}
-												onCommitTask={handleCommitTask}
-												onOpenPrTask={handleOpenPrTask}
-												onReviewMergeNowTask={handleReviewMergeNow}
-												onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
-												commitTaskLoadingById={commitTaskLoadingById}
-												openPrTaskLoadingById={openPrTaskLoadingById}
-												reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
-												reviewMergeEnabled={reviewMergeEnabled}
-												moveToTrashLoadingById={moveToTrashLoadingById}
-												onMoveToTrashTask={handleMoveReviewCardToTrash}
-												onRestoreFromTrashTask={handleRestoreTaskFromTrash}
-												dependencies={board.dependencies}
-												onCreateDependency={handleCreateDependency}
-												onDeleteDependency={handleDeleteDependency}
-												onRequestProgrammaticCardMoveReady={
-													selectedCard ? undefined : handleProgrammaticCardMoveReady
-												}
-												onDragEnd={handleDragEnd}
-												defaultClineModelId={runtimeProjectConfig?.clineProviderSettings?.modelId ?? null}
-											/>
-										)}
-									</div>
-									{showHomeBottomTerminal ? (
-										<ResizableBottomPane
-											minHeight={200}
-											initialHeight={homeTerminalPaneHeight}
-											onHeightChange={setHomeTerminalPaneHeight}
-											onCollapse={collapseHomeTerminal}
-											isExpanded={isHomeTerminalExpanded}
-										>
-											<div
-												style={{
-													display: "flex",
-													flex: "1 1 0",
-													minWidth: 0,
-													paddingLeft: 12,
-													paddingRight: 12,
+								) : hasNoProjects ? (
+									<div className="flex flex-1 min-h-0 items-center justify-center bg-surface-0 p-6">
+										<div className="flex flex-col items-center justify-center gap-3 text-text-tertiary">
+											<FolderOpen size={48} strokeWidth={1} />
+											<h3 className="text-sm font-semibold text-text-primary">No projects yet</h3>
+											<p className="text-[13px] text-text-secondary">
+												Add a git repository to start using VibeMoggingMaxxer5000.
+											</p>
+											<Button
+												variant="primary"
+												onClick={() => {
+													void handleAddProject();
 												}}
 											>
-												<AgentTerminalPanel
-													key={`home-shell-${homeTerminalTaskId}`}
-													taskId={homeTerminalTaskId}
+												Add Project
+											</Button>
+										</div>
+									</div>
+								) : (
+									<div className="flex flex-1 flex-col min-h-0 min-w-0">
+										<div className="flex flex-1 min-h-0 min-w-0">
+											{isEditorOpen ? (
+												<CodeServerView onOpenSettings={() => handleOpenSettings("editor")} />
+											) : isGitHistoryOpen ? (
+												<GitHistoryView
 													workspaceId={currentProjectId}
-													summary={homeTerminalSummary}
-													onSummary={upsertSession}
-													showSessionToolbar={false}
-													autoFocus
-													onClose={closeHomeTerminal}
-													minimalHeaderTitle="Terminal"
-													minimalHeaderSubtitle={homeTerminalSubtitle}
-													panelBackgroundColor="var(--color-surface-1)"
-													terminalBackgroundColor={terminalThemeColors.surfaceRaised}
-													cursorColor={terminalThemeColors.textPrimary}
-													onConnectionReady={markTerminalConnectionReady}
-													agentCommand={agentCommand}
-													onSendAgentCommand={handleSendAgentCommandToHomeTerminal}
-													isExpanded={isHomeTerminalExpanded}
-													onToggleExpand={handleToggleExpandHomeTerminal}
+													gitHistory={gitHistory}
+													onCheckoutBranch={(branch) => {
+														void switchHomeBranch(branch);
+													}}
+													onDiscardWorkingChanges={() => {
+														void discardHomeWorkingChanges();
+													}}
+													isDiscardWorkingChangesPending={isDiscardingHomeWorkingChanges}
 												/>
-											</div>
-										</ResizableBottomPane>
-									) : null}
-								</div>
-							)}
-						</div>
-						{selectedCard && detailSession ? (
-							<div className="absolute inset-0 flex min-h-0 min-w-0">
-								<CardDetailView
-									selection={selectedCard}
-									currentProjectId={currentProjectId}
-									workspacePath={workspacePath}
-									selectedAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
-									runtimeConfig={runtimeProjectConfig ?? null}
-									sessionSummary={detailSession}
-									taskSessions={sessions}
-									onSessionSummary={upsertSession}
-									onCardSelect={handleCardSelect}
-									onTaskDragEnd={handleDetailTaskDragEnd}
-									onCreateTask={handleOpenCreateTask}
-									onStartTask={handleStartTaskFromBoard}
-									onStartAllTasks={handleStartAllBacklogTasksFromBoard}
-									onClearTrash={handleOpenClearTrash}
-									editingTaskId={editingTaskId}
-									inlineTaskEditor={inlineTaskEditor}
-									onEditTask={(task) => {
-										handleOpenEditTask(task, { preserveDetailSelection: true });
-									}}
-									onSaveTaskTitle={handleSaveTaskTitle}
-									onCommitTask={handleCommitTask}
-									onOpenPrTask={handleOpenPrTask}
-									onReviewMergeNowTask={handleReviewMergeNow}
-									onAgentCommitTask={handleAgentCommitTask}
-									onAgentOpenPrTask={handleAgentOpenPrTask}
-									commitTaskLoadingById={commitTaskLoadingById}
-									openPrTaskLoadingById={openPrTaskLoadingById}
-									reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
-									reviewMergeEnabled={reviewMergeEnabled}
-									agentCommitTaskLoadingById={agentCommitTaskLoadingById}
-									agentOpenPrTaskLoadingById={agentOpenPrTaskLoadingById}
-									moveToTrashLoadingById={moveToTrashLoadingById}
-									onMoveReviewCardToTrash={handleMoveReviewCardToTrash}
-									onRestoreTaskFromTrash={handleRestoreTaskFromTrash}
-									onResumeTask={handleResumeTask}
-									onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
-									onAddReviewComments={(taskId: string, text: string) => {
-										void handleAddReviewComments(taskId, text);
-									}}
-									onSendReviewComments={(taskId: string, text: string) => {
-										void handleSendReviewComments(taskId, text);
-									}}
-									onSendClineChatMessage={sendTaskChatMessage}
-									onCancelClineChatTurn={cancelTaskChatTurn}
-									onLoadClineChatMessages={fetchTaskChatMessages}
-									onMoveToTrash={handleMoveToTrash}
-									isMoveToTrashLoading={moveToTrashLoadingById[selectedCard.card.id] ?? false}
-									gitHistoryPanel={
-										isGitHistoryOpen ? (
-											<GitHistoryView workspaceId={currentProjectId} gitHistory={gitHistory} />
-										) : undefined
-									}
-									onCloseGitHistory={handleCloseGitHistory}
-									bottomTerminalOpen={isDetailTerminalOpen}
-									bottomTerminalTaskId={detailTerminalTaskId}
-									bottomTerminalSummary={detailTerminalSummary}
-									bottomTerminalSubtitle={detailTerminalSubtitle}
-									onBottomTerminalClose={closeDetailTerminal}
-									onBottomTerminalCollapse={collapseDetailTerminal}
-									bottomTerminalPaneHeight={detailTerminalPaneHeight}
-									onBottomTerminalPaneHeightChange={setDetailTerminalPaneHeight}
-									onBottomTerminalConnectionReady={markTerminalConnectionReady}
-									bottomTerminalAgentCommand={agentCommand}
-									onBottomTerminalSendAgentCommand={handleSendAgentCommandToDetailTerminal}
-									isBottomTerminalExpanded={isDetailTerminalExpanded}
-									onBottomTerminalToggleExpand={handleToggleExpandDetailTerminal}
-									isDocumentVisible={isDocumentVisible}
-									onClineSettingsSaved={refreshRuntimeProjectConfig}
-									onTaskClineSettingsChanged={handleClineTaskSettingsChangedForTask}
-								/>
+											) : (
+												<KanbanBoard
+													data={board}
+													taskSessions={sessions}
+													laneStatuses={laneStatuses}
+													workspacePath={workspacePath}
+													onCardSelect={handleCardSelect}
+													onCreateTask={handleOpenCreateTask}
+													onStartTask={handleStartTaskFromBoard}
+													onStartAllTasks={handleStartAllBacklogTasksFromBoard}
+													onClearTrash={handleOpenClearTrash}
+													editingTaskId={editingTaskId}
+													inlineTaskEditor={inlineTaskEditor}
+													onEditTask={handleOpenEditTask}
+													onSaveTaskTitle={handleSaveTaskTitle}
+													onCommitTask={handleCommitTask}
+													onOpenPrTask={handleOpenPrTask}
+													onReviewMergeNowTask={handleReviewMergeNow}
+													onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
+													commitTaskLoadingById={commitTaskLoadingById}
+													openPrTaskLoadingById={openPrTaskLoadingById}
+													reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
+													reviewMergeEnabled={reviewMergeEnabled}
+													moveToTrashLoadingById={moveToTrashLoadingById}
+													onMoveToTrashTask={handleMoveReviewCardToTrash}
+													onRestoreFromTrashTask={handleRestoreTaskFromTrash}
+													dependencies={board.dependencies}
+													onCreateDependency={handleCreateDependency}
+													onDeleteDependency={handleDeleteDependency}
+													onRequestProgrammaticCardMoveReady={
+														selectedCard ? undefined : handleProgrammaticCardMoveReady
+													}
+													onDragEnd={handleDragEnd}
+													defaultClineModelId={
+														runtimeProjectConfig?.clineProviderSettings?.modelId ?? null
+													}
+												/>
+											)}
+										</div>
+										{showHomeBottomTerminal ? (
+											<ResizableBottomPane
+												minHeight={200}
+												initialHeight={homeTerminalPaneHeight}
+												onHeightChange={setHomeTerminalPaneHeight}
+												onCollapse={collapseHomeTerminal}
+												isExpanded={isHomeTerminalExpanded}
+											>
+												<div
+													style={{
+														display: "flex",
+														flex: "1 1 0",
+														minWidth: 0,
+														paddingLeft: 12,
+														paddingRight: 12,
+													}}
+												>
+													<AgentTerminalPanel
+														key={`home-shell-${homeTerminalTaskId}`}
+														taskId={homeTerminalTaskId}
+														workspaceId={currentProjectId}
+														summary={homeTerminalSummary}
+														onSummary={upsertSession}
+														showSessionToolbar={false}
+														autoFocus
+														onClose={closeHomeTerminal}
+														minimalHeaderTitle="Terminal"
+														minimalHeaderSubtitle={homeTerminalSubtitle}
+														panelBackgroundColor="var(--color-surface-1)"
+														terminalBackgroundColor={terminalThemeColors.surfaceRaised}
+														cursorColor={terminalThemeColors.textPrimary}
+														onConnectionReady={markTerminalConnectionReady}
+														agentCommand={agentCommand}
+														onSendAgentCommand={handleSendAgentCommandToHomeTerminal}
+														isExpanded={isHomeTerminalExpanded}
+														onToggleExpand={handleToggleExpandHomeTerminal}
+													/>
+												</div>
+											</ResizableBottomPane>
+										) : null}
+									</div>
+								)}
 							</div>
-						) : null}
+							{selectedCard && detailSession ? (
+								<div className="absolute inset-0 flex min-h-0 min-w-0">
+									<CardDetailView
+										selection={selectedCard}
+										currentProjectId={currentProjectId}
+										workspacePath={workspacePath}
+										selectedAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
+										runtimeConfig={runtimeProjectConfig ?? null}
+										sessionSummary={detailSession}
+										taskSessions={sessions}
+										onSessionSummary={upsertSession}
+										onCardSelect={handleCardSelect}
+										onTaskDragEnd={handleDetailTaskDragEnd}
+										onCreateTask={handleOpenCreateTask}
+										onStartTask={handleStartTaskFromBoard}
+										onStartAllTasks={handleStartAllBacklogTasksFromBoard}
+										onClearTrash={handleOpenClearTrash}
+										editingTaskId={editingTaskId}
+										inlineTaskEditor={inlineTaskEditor}
+										onEditTask={(task) => {
+											handleOpenEditTask(task, { preserveDetailSelection: true });
+										}}
+										onSaveTaskTitle={handleSaveTaskTitle}
+										onCommitTask={handleCommitTask}
+										onOpenPrTask={handleOpenPrTask}
+										onReviewMergeNowTask={handleReviewMergeNow}
+										onAgentCommitTask={handleAgentCommitTask}
+										onAgentOpenPrTask={handleAgentOpenPrTask}
+										commitTaskLoadingById={commitTaskLoadingById}
+										openPrTaskLoadingById={openPrTaskLoadingById}
+										reviewMergeTaskLoadingById={reviewMergeTaskLoadingById}
+										reviewMergeEnabled={reviewMergeEnabled}
+										agentCommitTaskLoadingById={agentCommitTaskLoadingById}
+										agentOpenPrTaskLoadingById={agentOpenPrTaskLoadingById}
+										moveToTrashLoadingById={moveToTrashLoadingById}
+										onMoveReviewCardToTrash={handleMoveReviewCardToTrash}
+										onRestoreTaskFromTrash={handleRestoreTaskFromTrash}
+										onResumeTask={handleResumeTask}
+										onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
+										onAddReviewComments={(taskId: string, text: string) => {
+											void handleAddReviewComments(taskId, text);
+										}}
+										onSendReviewComments={(taskId: string, text: string) => {
+											void handleSendReviewComments(taskId, text);
+										}}
+										onSendClineChatMessage={sendTaskChatMessage}
+										onCancelClineChatTurn={cancelTaskChatTurn}
+										onLoadClineChatMessages={fetchTaskChatMessages}
+										onMoveToTrash={handleMoveToTrash}
+										isMoveToTrashLoading={moveToTrashLoadingById[selectedCard.card.id] ?? false}
+										gitHistoryPanel={
+											isGitHistoryOpen ? (
+												<GitHistoryView workspaceId={currentProjectId} gitHistory={gitHistory} />
+											) : undefined
+										}
+										onCloseGitHistory={handleCloseGitHistory}
+										bottomTerminalOpen={isDetailTerminalOpen}
+										bottomTerminalTaskId={detailTerminalTaskId}
+										bottomTerminalSummary={detailTerminalSummary}
+										bottomTerminalSubtitle={detailTerminalSubtitle}
+										onBottomTerminalClose={closeDetailTerminal}
+										onBottomTerminalCollapse={collapseDetailTerminal}
+										bottomTerminalPaneHeight={detailTerminalPaneHeight}
+										onBottomTerminalPaneHeightChange={setDetailTerminalPaneHeight}
+										onBottomTerminalConnectionReady={markTerminalConnectionReady}
+										bottomTerminalAgentCommand={agentCommand}
+										onBottomTerminalSendAgentCommand={handleSendAgentCommandToDetailTerminal}
+										isBottomTerminalExpanded={isDetailTerminalExpanded}
+										onBottomTerminalToggleExpand={handleToggleExpandDetailTerminal}
+										isDocumentVisible={isDocumentVisible}
+										onClineSettingsSaved={refreshRuntimeProjectConfig}
+										onTaskClineSettingsChanged={handleClineTaskSettingsChangedForTask}
+									/>
+								</div>
+							) : null}
+						</div>
 					</div>
+					<RuntimeSettingsDialog
+						open={isSettingsOpen}
+						workspaceId={settingsWorkspaceId}
+						initialConfig={settingsRuntimeProjectConfig}
+						liveMcpAuthStatuses={latestMcpAuthStatuses}
+						initialSection={settingsInitialSection}
+						reviewMergeEnabled={reviewMergeEnabled}
+						onReviewMergeEnabledChange={setReviewMergeEnabled}
+						nyanCatFrequency={nyanCatFrequency}
+						onNyanCatFrequencyChange={setNyanCatFrequency}
+						dancersConfig={dancersConfig}
+						onDancersConfigChange={setDancersConfig}
+						onOpenChange={(nextOpen) => {
+							setIsSettingsOpen(nextOpen);
+							if (!nextOpen) {
+								setSettingsInitialSection(null);
+							}
+						}}
+						onSaved={() => {
+							refreshRuntimeProjectConfig();
+							refreshSettingsRuntimeProjectConfig();
+						}}
+						onAccountSwitched={refreshKanbanAccess}
+					/>
+					<FeedbackDialog
+						open={isFeedbackOpen}
+						onOpenChange={setIsFeedbackOpen}
+						workspaceId={settingsWorkspaceId}
+						projectId={settingsWorkspaceId}
+					/>
+					<DebugDialog
+						open={isDebugDialogOpen}
+						onOpenChange={handleDebugDialogOpenChange}
+						isResetAllStatePending={isResetAllStatePending}
+						onShowStartupOnboardingDialog={handleShowStartupOnboardingDialog}
+						onResetAllState={handleResetAllState}
+					/>
+					<TaskCreateDialog
+						open={isInlineTaskCreateOpen}
+						onOpenChange={handleCreateDialogOpenChange}
+						prompt={newTaskPrompt}
+						onPromptChange={setNewTaskPrompt}
+						images={newTaskImages}
+						onImagesChange={setNewTaskImages}
+						onCreate={handleCreateTask}
+						onCreateAndStart={handleCreateAndStartTask}
+						onCreateStartAndOpen={handleCreateStartAndOpenTask}
+						onCreateMultiple={handleCreateTasks}
+						onCreateAndStartMultiple={handleCreateAndStartTasks}
+						startInPlanMode={newTaskStartInPlanMode}
+						onStartInPlanModeChange={setNewTaskStartInPlanMode}
+						startInPlanModeDisabled={isNewTaskStartInPlanModeDisabled}
+						autoReviewEnabled={newTaskAutoReviewEnabled}
+						onAutoReviewEnabledChange={setNewTaskAutoReviewEnabled}
+						autoReviewMode={newTaskAutoReviewMode}
+						onAutoReviewModeChange={setNewTaskAutoReviewMode}
+						workspaceId={currentProjectId}
+						branchRef={newTaskBranchRef}
+						branchOptions={createTaskBranchOptions}
+						onBranchRefChange={setNewTaskBranchRef}
+						agentId={newTaskAgentId}
+						onAgentIdChange={setNewTaskAgentId}
+						clineSettings={newTaskClineSettings}
+						onClineSettingsChange={setNewTaskClineSettings}
+						defaultAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
+						defaultProviderId={defaultTaskClineProviderId}
+						defaultModelId={runtimeProjectConfig?.clineProviderSettings?.modelId ?? null}
+						defaultReasoningEffort={runtimeProjectConfig?.clineProviderSettings?.reasoningEffort ?? null}
+					/>
+					<ClearTrashDialog
+						open={isClearTrashDialogOpen}
+						taskCount={trashTaskCount}
+						onCancel={() => setIsClearTrashDialogOpen(false)}
+						onConfirm={handleConfirmClearTrash}
+					/>
+					<LanePersonaPickerDialog
+						open={isLanePickerOpen}
+						onOpenChange={setIsLanePickerOpen}
+						onPick={(personaKey) => {
+							void handlePickLanePersona(personaKey);
+						}}
+						disabled={isCreatingThread}
+					/>
+					<DeleteLaneDialog
+						thread={pendingDeleteThread}
+						cardCount={pendingDeleteCardCount}
+						isPending={pendingDeleteThreadId !== null && deletingThreadId === pendingDeleteThreadId}
+						onCancel={handleCancelDeleteThread}
+						onConfirm={handleConfirmDeleteThread}
+					/>
+					<StartupOnboardingDialog
+						open={isStartupOnboardingDialogOpen}
+						onClose={handleCloseStartupOnboardingDialog}
+						selectedAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
+						agents={runtimeProjectConfig?.agents ?? []}
+						clineProviderSettings={runtimeProjectConfig?.clineProviderSettings ?? null}
+						workspaceId={currentProjectId}
+						runtimeConfig={runtimeProjectConfig ?? null}
+						onSelectAgent={handleSelectOnboardingAgent}
+						onClineSetupSaved={handleOnboardingClineSetupSaved}
+					/>
+
+					<AddProjectDialog
+						open={isAddProjectDialogOpen}
+						onOpenChange={setIsAddProjectDialogOpen}
+						onProjectAdded={handleAddProjectSuccess}
+						currentProjectId={currentProjectId}
+						initialGitInitPath={pendingNativeGitInitPath}
+					/>
+
+					<UpdateNotificationController />
+
+					{jarvisPanel}
+
+					<AlertDialog
+						open={gitActionError !== null}
+						onOpenChange={(open) => {
+							if (!open) {
+								clearGitActionError();
+							}
+						}}
+					>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{gitActionErrorTitle}</AlertDialogTitle>
+						</AlertDialogHeader>
+						<AlertDialogBody>
+							<p>{gitActionError?.message}</p>
+							{gitActionError?.output ? (
+								<pre className="max-h-[220px] overflow-auto rounded-md bg-surface-0 p-3 font-mono text-xs text-text-secondary whitespace-pre-wrap">
+									{gitActionError.output}
+								</pre>
+							) : null}
+						</AlertDialogBody>
+						<AlertDialogFooter className="justify-end">
+							<AlertDialogAction asChild>
+								<Button variant="default" onClick={clearGitActionError}>
+									Close
+								</Button>
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialog>
 				</div>
-				<RuntimeSettingsDialog
-					open={isSettingsOpen}
-					workspaceId={settingsWorkspaceId}
-					initialConfig={settingsRuntimeProjectConfig}
-					liveMcpAuthStatuses={latestMcpAuthStatuses}
-					initialSection={settingsInitialSection}
-					reviewMergeEnabled={reviewMergeEnabled}
-					onReviewMergeEnabledChange={setReviewMergeEnabled}
-					nyanCatFrequency={nyanCatFrequency}
-					onNyanCatFrequencyChange={setNyanCatFrequency}
-					dancersConfig={dancersConfig}
-					onDancersConfigChange={setDancersConfig}
-					onOpenChange={(nextOpen) => {
-						setIsSettingsOpen(nextOpen);
-						if (!nextOpen) {
-							setSettingsInitialSection(null);
-						}
-					}}
-					onSaved={() => {
-						refreshRuntimeProjectConfig();
-						refreshSettingsRuntimeProjectConfig();
-					}}
-					onAccountSwitched={refreshKanbanAccess}
-				/>
-				<FeedbackDialog
-					open={isFeedbackOpen}
-					onOpenChange={setIsFeedbackOpen}
-					workspaceId={settingsWorkspaceId}
-					projectId={settingsWorkspaceId}
-				/>
-				<DebugDialog
-					open={isDebugDialogOpen}
-					onOpenChange={handleDebugDialogOpenChange}
-					isResetAllStatePending={isResetAllStatePending}
-					onShowStartupOnboardingDialog={handleShowStartupOnboardingDialog}
-					onResetAllState={handleResetAllState}
-				/>
-				<TaskCreateDialog
-					open={isInlineTaskCreateOpen}
-					onOpenChange={handleCreateDialogOpenChange}
-					prompt={newTaskPrompt}
-					onPromptChange={setNewTaskPrompt}
-					images={newTaskImages}
-					onImagesChange={setNewTaskImages}
-					onCreate={handleCreateTask}
-					onCreateAndStart={handleCreateAndStartTask}
-					onCreateStartAndOpen={handleCreateStartAndOpenTask}
-					onCreateMultiple={handleCreateTasks}
-					onCreateAndStartMultiple={handleCreateAndStartTasks}
-					startInPlanMode={newTaskStartInPlanMode}
-					onStartInPlanModeChange={setNewTaskStartInPlanMode}
-					startInPlanModeDisabled={isNewTaskStartInPlanModeDisabled}
-					autoReviewEnabled={newTaskAutoReviewEnabled}
-					onAutoReviewEnabledChange={setNewTaskAutoReviewEnabled}
-					autoReviewMode={newTaskAutoReviewMode}
-					onAutoReviewModeChange={setNewTaskAutoReviewMode}
-					workspaceId={currentProjectId}
-					branchRef={newTaskBranchRef}
-					branchOptions={createTaskBranchOptions}
-					onBranchRefChange={setNewTaskBranchRef}
-					agentId={newTaskAgentId}
-					onAgentIdChange={setNewTaskAgentId}
-					clineSettings={newTaskClineSettings}
-					onClineSettingsChange={setNewTaskClineSettings}
-					defaultAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
-					defaultProviderId={defaultTaskClineProviderId}
-					defaultModelId={runtimeProjectConfig?.clineProviderSettings?.modelId ?? null}
-					defaultReasoningEffort={runtimeProjectConfig?.clineProviderSettings?.reasoningEffort ?? null}
-				/>
-				<ClearTrashDialog
-					open={isClearTrashDialogOpen}
-					taskCount={trashTaskCount}
-					onCancel={() => setIsClearTrashDialogOpen(false)}
-					onConfirm={handleConfirmClearTrash}
-				/>
-				<LanePersonaPickerDialog
-					open={isLanePickerOpen}
-					onOpenChange={setIsLanePickerOpen}
-					onPick={(personaKey) => {
-						void handlePickLanePersona(personaKey);
-					}}
-					disabled={isCreatingThread}
-				/>
-				<DeleteLaneDialog
-					thread={pendingDeleteThread}
-					cardCount={pendingDeleteCardCount}
-					isPending={pendingDeleteThreadId !== null && deletingThreadId === pendingDeleteThreadId}
-					onCancel={handleCancelDeleteThread}
-					onConfirm={handleConfirmDeleteThread}
-				/>
-				<StartupOnboardingDialog
-					open={isStartupOnboardingDialogOpen}
-					onClose={handleCloseStartupOnboardingDialog}
-					selectedAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
-					agents={runtimeProjectConfig?.agents ?? []}
-					clineProviderSettings={runtimeProjectConfig?.clineProviderSettings ?? null}
-					workspaceId={currentProjectId}
-					runtimeConfig={runtimeProjectConfig ?? null}
-					onSelectAgent={handleSelectOnboardingAgent}
-					onClineSetupSaved={handleOnboardingClineSetupSaved}
-				/>
-
-				<AddProjectDialog
-					open={isAddProjectDialogOpen}
-					onOpenChange={setIsAddProjectDialogOpen}
-					onProjectAdded={handleAddProjectSuccess}
-					currentProjectId={currentProjectId}
-					initialGitInitPath={pendingNativeGitInitPath}
-				/>
-
-				<UpdateNotificationController />
-
-				{jarvisPanel}
-
-				<AlertDialog
-					open={gitActionError !== null}
-					onOpenChange={(open) => {
-						if (!open) {
-							clearGitActionError();
-						}
-					}}
-				>
-					<AlertDialogHeader>
-						<AlertDialogTitle>{gitActionErrorTitle}</AlertDialogTitle>
-					</AlertDialogHeader>
-					<AlertDialogBody>
-						<p>{gitActionError?.message}</p>
-						{gitActionError?.output ? (
-							<pre className="max-h-[220px] overflow-auto rounded-md bg-surface-0 p-3 font-mono text-xs text-text-secondary whitespace-pre-wrap">
-								{gitActionError.output}
-							</pre>
-						) : null}
-					</AlertDialogBody>
-					<AlertDialogFooter className="justify-end">
-						<AlertDialogAction asChild>
-							<Button variant="default" onClick={clearGitActionError}>
-								Close
-							</Button>
-						</AlertDialogAction>
-					</AlertDialogFooter>
-				</AlertDialog>
-			</div>
-			<NyanCatOverlay frequency={nyanCatFrequency} />
-			<DancersOverlay config={dancersConfig} />
+				<NyanCatOverlay frequency={nyanCatFrequency} />
+				<DancersOverlay config={dancersConfig} />
+				<NowPlayingOverlay open={isNowPlayingOpen} onClose={() => setIsNowPlayingOpen(false)} />
+			</VisualizerActivityProvider>
 		</LayoutCustomizationsProvider>
 	);
 }
